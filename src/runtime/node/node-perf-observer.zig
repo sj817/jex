@@ -142,14 +142,21 @@ pub const PerfObserverOpsMod = struct {
             const st = findState(id) orelse return .undef;
             const opts = Builtins.arg(frame.args, 0);
             if (!opts.isCol() or opts.asCol().kind != .object) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                );
             }
             const ets_sl = opts.asCol().lookup("entryTypes");
             const typ_sl = opts.asCol().lookup("type");
             const has_ets = ets_sl != null and !ets_sl.?.isUndef();
             const has_typ = typ_sl != null and !typ_sl.?.isUndef();
             if (has_ets == has_typ) {
-                return Flow.throwError("TypeError", "PerformanceObserver.observe requires either entryTypes or type");
+                return Flow.throwError(
+                    "TypeError",
+                    "PerformanceObserver.observe requires either entryTypes or type",
+                );
             }
             if (has_ets) {
                 if (!Iterator.canIterate(ets_sl.?.*) or ets_sl.?.isStr()) {
@@ -162,14 +169,21 @@ pub const PerfObserverOpsMod = struct {
                 while (it.next()) |item| {
                     defer item.drop();
                     const s = RtHelpers.toWebString(item);
-                    if (eq(u8, s, "mark") or eq(u8, s, "measure") or eq(u8, s, "function")) pack.add(String.adopt(s)) else allocator.free(s);
+                    if (eq(u8, s, "mark") or eq(u8, s, "measure") or eq(u8, s, "function")) {
+                        pack.add(String.adopt(s));
+                    } else {
+                        allocator.free(s);
+                    }
                 }
                 if (pending != null) return .undef;
                 st.items[1].replace(Collection.make(true, pack.values.items));
             } else {
                 const ts = RtHelpers.toWebString(typ_sl.?.*);
                 defer allocator.free(ts);
-                if ((eq(u8, ts, "mark") or eq(u8, ts, "measure") or eq(u8, ts, "function")) and !hasType(st.items[1].asCol(), ts)) {
+                if ((eq(u8, ts, "mark") or eq(u8, ts, "measure") or eq(u8, ts, "function")) and !hasType(
+                    st.items[1].asCol(),
+                    ts,
+                )) {
                     appendV(st.items[1].asCol(), RtHelpers.makeStr(ts));
                 }
                 if (opts.asCol().lookup("buffered")) |bs| {
@@ -223,11 +237,25 @@ pub const PerfObserverOpsMod = struct {
             defer Builtins.release(args);
             const cb = Builtins.arg(args, 0);
             if (!cb.isCall()) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"callback\" argument must be of type function",
+                );
             }
             const id = next_id;
             next_id += 1;
-            const st = Collection.make(true, &.{ cb.read(), Collection.make(true, &.{}), Collection.make(true, &.{}), boolean(false), boolean(false) });
+            const st =
+                Collection.make(
+                    true,
+                    &.{
+                        cb.read(),
+                        Collection.make(true, &.{}),
+                        Collection.make(true, &.{}),
+                        boolean(false),
+                        boolean(false),
+                    },
+                );
             observers.append(allocator, .{ .id = id, .st = st.asCol() }) catch @panic("out of memory");
             return makeObserverObj(id);
         }

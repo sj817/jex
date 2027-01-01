@@ -60,9 +60,23 @@ pub const WebSocketRuntime = struct {
             },
             .message_text, .message_bin => {
                 if (ws.ready_state >= 3) return;
-                const data_v = if (ev.kind == .message_text) BufferBuiltin.decodeBytes(ev.data, .utf8) else if (ws.f.binary_type_ab) Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(allocator.dupe(u8, ev.data) catch @panic("out of memory")))) else blk: {
+                const data_v = if (ev.kind == .message_text)
+                    BufferBuiltin.decodeBytes(ev.data, .utf8)
+                else if (ws.f.binary_type_ab)
+                    Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(allocator.dupe(
+                        u8,
+                        ev.data,
+                    ) catch @panic("out of memory"))))
+                else blk: {
                     const b = allocator.create(BlobObj) catch @panic("out of memory");
-                    b.* = .{ .data = BlobObj.dupeBytes(ev.data), .mime = &.{}, .is_file = false, .name = &.{}, .last_modified = 0 };
+                    b.* =
+                        .{
+                            .data = BlobObj.dupeBytes(ev.data),
+                            .mime = &.{},
+                            .is_file = false,
+                            .name = &.{},
+                            .last_modified = 0,
+                        };
                     break :blk Collection.makeBlob(b);
                 };
                 emitObj(ws, 1, &.{ str("type"), str("message"), str("data"), data_v });
@@ -70,7 +84,20 @@ pub const WebSocketRuntime = struct {
             .err => emitObj(ws, 2, &.{ str("type"), str("error"), str("message"), RtHelpers.makeStr(ev.data) }),
             .close => {
                 ws.ready_state = 3;
-                emitObj(ws, 3, &.{ str("type"), str("close"), str("code"), num(@floatFromInt(ev.code)), str("reason"), RtHelpers.makeStr(ev.data), str("wasClean"), boolean(ev.was_clean) });
+                emitObj(
+                    ws,
+                    3,
+                    &.{
+                        str("type"),
+                        str("close"),
+                        str("code"),
+                        num(@floatFromInt(ev.code)),
+                        str("reason"),
+                        RtHelpers.makeStr(ev.data),
+                        str("wasClean"),
+                        boolean(ev.was_clean),
+                    },
+                );
             },
         }
     }
@@ -141,7 +168,11 @@ pub const WebSocketBuiltin = struct {
 
     fn appendProto(out: *std.ArrayList(u8), p: []const u8) bool {
         var valid = p.len > 0;
-        for (p) |c| if (c <= 0x20 or c >= 0x7F or std.mem.indexOfScalar(u8, "()<>@,;:\\\"/[]?={}", c) != null) {
+        for (p) |c| if (c <= 0x20 or c >= 0x7F or std.mem.indexOfScalar(
+            u8,
+            "()<>@,;:\\\"/[]?={}",
+            c,
+        ) != null) {
             valid = false;
         };
         if (!valid or WebSocketObj.hasToken(out.items, p, false)) {
@@ -177,7 +208,10 @@ pub const WebSocketBuiltin = struct {
             return null;
         }
 
-        const res: []u8 = if (out.items.len == 0) &.{} else out.toOwnedSlice(WebSocketObj.work_alloc) catch @panic("out of memory");
+        const res: []u8 = if (out.items.len == 0)
+            &.{}
+        else
+            out.toOwnedSlice(WebSocketObj.work_alloc) catch @panic("out of memory");
         return res;
     }
 
@@ -190,25 +224,59 @@ pub const WebSocketBuiltin = struct {
 
         const raw = RtHelpers.toWebString(args[0]);
         defer allocator.free(raw);
-        const u = UrlBuiltin.parseUrl(raw, null) orelse return throwDom("SyntaxError", "Invalid WebSocket URL", 12);
+        const u = UrlBuiltin.parseUrl(raw, null) orelse return throwDom(
+            "SyntaxError",
+            "Invalid WebSocket URL",
+            12,
+        );
         defer u.deinit();
         const is_wss = eq(u8, u.protocol, "wss:");
-        if ((!eq(u8, u.protocol, "ws:") and !is_wss) or u.hash.len > 0 or u.has_empty_hash or u.hostname.len == 0) {
+        if ((!eq(u8, u.protocol, "ws:") and !is_wss) or u.hash.len > 0 or u.has_empty_hash or
+            u.hostname.len == 0)
+        {
             return throwDom("SyntaxError", "WebSocket URL must use ws: or wss: without a fragment", 12);
         }
 
         const req_proto = parseProtocols(Builtins.arg(args, 1)) orelse return .undef;
-        const port: u16 = if (u.port.len > 0) std.fmt.parseInt(u16, u.port, 10) catch 0 else if (is_wss) 443 else 80;
-        const raw_host = if (u.hostname.len >= 2 and u.hostname[0] == '[' and u.hostname[u.hostname.len - 1] == ']') u.hostname[1 .. u.hostname.len - 1] else u.hostname;
+        const port: u16 = if (u.port.len > 0)
+            std.fmt.parseInt(u16, u.port, 10) catch 0
+        else if (is_wss)
+            443
+        else
+            80;
+        const raw_host =
+            if (u.hostname.len >= 2 and u.hostname[0] == '[' and u.hostname[u.hostname.len - 1] == ']')
+                u.hostname[1 .. u.hostname.len - 1]
+            else
+                u.hostname;
         const host_hdr = u.formatHost();
         defer allocator.free(host_hdr);
-        const path_parts = [_][]const u8{ if (u.pathname.len > 0) u.pathname else "/", if (u.search.len > 0) u.search else if (u.has_empty_query) "?" else "" };
+        const path_parts = [_][]const u8{ if (u.pathname.len > 0)
+            u.pathname
+        else
+            "/", if (u.search.len > 0)
+            u.search
+        else if (u.has_empty_query)
+            "?"
+        else
+            "" };
         const ws = allocator.create(WebSocketObj) catch @panic("out of memory");
-        ws.* = .{ .url = u.formatHref(), .f = .{ .is_tls = is_wss }, .host = RtHelpers.dupeBytes(WebSocketObj.work_alloc, raw_host), .host_header = RtHelpers.dupeBytes(WebSocketObj.work_alloc, host_hdr), .path = std.mem.concat(WebSocketObj.work_alloc, u8, &path_parts) catch @panic("out of memory"), .req_proto = req_proto, .port = port };
+        ws.* = .{ .url = u.formatHref(), .f = .{ .is_tls = is_wss }, .host = RtHelpers.dupeBytes(
+            WebSocketObj.work_alloc,
+            raw_host,
+        ), .host_header = RtHelpers.dupeBytes(WebSocketObj.work_alloc, host_hdr), .path = std.mem.concat(
+            WebSocketObj.work_alloc,
+            u8,
+            &path_parts,
+        ) catch @panic("out of memory"), .req_proto = req_proto, .port = port };
         WebSocketRuntime.all_ws.append(allocator, ws) catch @panic("out of memory");
         const ws_v = Collection.makeWebSocket(ws);
         WebSocketRuntime.active_ws.append(allocator, ws_v.read().asCol()) catch @panic("out of memory");
-        ws.worker_thread = std.Thread.spawn(.{}, WebSocketObj.workerRun, .{ws}) catch @panic("thread spawn failed");
+        ws.worker_thread = std.Thread.spawn(
+            .{},
+            WebSocketObj.workerRun,
+            .{ws},
+        ) catch @panic("thread spawn failed");
         return ws_v;
     }
 
@@ -218,7 +286,10 @@ pub const WebSocketBuiltin = struct {
     }
 
     fn onIndex(name: []const u8) ?usize {
-        return if (std.mem.startsWith(u8, name, "on")) evIndex(name[2..]) else null;
+        return if (std.mem.startsWith(u8, name, "on"))
+            evIndex(name[2..])
+        else
+            null;
     }
 
     fn getProperty(ws: *const WebSocketObj, name: []const u8) V {
@@ -231,16 +302,26 @@ pub const WebSocketBuiltin = struct {
             return str(if (ws.f.binary_type_ab) "arraybuffer" else "blob");
         }
 
-        inline for (.{ "CONNECTING", "OPEN", "CLOSING", "CLOSED" }, 0..) |c_name, i| if (eq(u8, name, c_name)) return num(@floatFromInt(i));
+        inline for (.{ "CONNECTING", "OPEN", "CLOSING", "CLOSED" }, 0..) |c_name, i| if (eq(
+            u8,
+            name,
+            c_name,
+        )) return num(@floatFromInt(i));
         if (onIndex(name)) |idx| return ws.on_handlers[idx].read();
-        for ([_][]const u8{ "send", "close", "addEventListener", "removeEventListener" }) |m| if (eq(u8, name, m)) fail("WebSocket methods require direct calls");
+        for (
+            [_][]const u8{ "send", "close", "addEventListener", "removeEventListener" },
+        ) |m| if (eq(u8, name, m)) fail("WebSocket methods require direct calls");
         return .undef;
     }
 
     fn setProperty(col: *Collection, name: []const u8, val: V) void {
         const ws = col.data.web_socket.?;
         if (eq(u8, name, "binaryType")) {
-            if (val.isStr() and (eq(u8, val.asStr().bytes, "blob") or eq(u8, val.asStr().bytes, "arraybuffer"))) {
+            if (val.isStr() and (eq(u8, val.asStr().bytes, "blob") or eq(
+                u8,
+                val.asStr().bytes,
+                "arraybuffer",
+            ))) {
                 ws.f.binary_type_ab = eq(u8, val.asStr().bytes, "arraybuffer");
             }
 
@@ -261,18 +342,29 @@ pub const WebSocketBuiltin = struct {
         if (args.len < 1) return Flow.throwError("TypeError", "WebSocket.send requires 1 argument");
         var owned_txt: ?[]u8 = null;
         defer if (owned_txt) |t| allocator.free(t);
-        const bin: ?[]const u8 = if (BinaryViews.extractBytes(args[0])) |b| b else if (args[0].isCol() and args[0].asCol().kind == .blob) args[0].asCol().data.blob.?.data else null;
-        const payload: []const u8 = bin orelse if (args[0].isStr()) args[0].asStr().bytes else blk: {
+        const bin: ?[]const u8 = if (BinaryViews.extractBytes(args[0])) |b|
+            b
+        else if (args[0].isCol() and args[0].asCol().kind == .blob)
+            args[0].asCol().data.blob.?.data
+        else
+            null;
+        const payload: []const u8 = bin orelse if (args[0].isStr())
+            args[0].asStr().bytes
+        else blk: {
             owned_txt = RtHelpers.toWebString(args[0]);
             break :blk owned_txt.?;
         };
         ws.io_mutex.lockUncancelable(global_io);
         defer ws.io_mutex.unlock(global_io);
-        if ((ws.tls != null or ws.stream != null) and !ws.stopping.load(.acquire)) ws.sendFrame(if (bin != null) 0x2 else 0x1, payload) catch {
-            if (ws.tls) |t| {
-                t.shutdownSocket();
-            } else if (ws.stream) |s| s.shutdown(global_io, .both) catch {};
-        };
+        if ((ws.tls != null or ws.stream != null) and !ws.stopping.load(.acquire))
+            ws.sendFrame(if (bin != null)
+                0x2
+            else
+                0x1, payload) catch {
+                if (ws.tls) |t| {
+                    t.shutdownSocket();
+                } else if (ws.stream) |s| s.shutdown(global_io, .both) catch {};
+            };
         return .undef;
     }
 
@@ -287,7 +379,10 @@ pub const WebSocketBuiltin = struct {
             code = @intFromFloat(tr);
         }
 
-        const reason_owned: ?[]u8 = if (args.len > 1 and !args[1].isUndef()) RtHelpers.toWebString(args[1]) else null;
+        const reason_owned: ?[]u8 = if (args.len > 1 and !args[1].isUndef())
+            RtHelpers.toWebString(args[1])
+        else
+            null;
         defer if (reason_owned) |r| allocator.free(r);
         const reason: []const u8 = reason_owned orelse "";
         if (reason.len > 123) {
@@ -309,7 +404,10 @@ pub const WebSocketBuiltin = struct {
             @memcpy(buf[2..][0..reason.len], reason);
         }
 
-        ws.sendCloseLocked(if (code != null) buf[0 .. 2 + reason.len] else &.{}, false);
+        ws.sendCloseLocked(if (code != null)
+            buf[0 .. 2 + reason.len]
+        else
+            &.{}, false);
         return .undef;
     }
 

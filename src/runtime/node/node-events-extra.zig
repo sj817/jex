@@ -90,7 +90,10 @@ pub const NodeEventsExtra = struct {
             while (i > 0) {
                 i -= 1;
                 if (e.listeners.items[i].key.matches(key))
-                    snap.append(allocator, e.listeners.items[i].fn_val.read()) catch @panic("out of memory");
+                    snap.append(
+                        allocator,
+                        e.listeners.items[i].fn_val.read(),
+                    ) catch @panic("out of memory");
             }
             for (snap.items) |f| if (pending == null) e.removeListener(receiver, key, f);
             return;
@@ -131,7 +134,11 @@ pub const NodeEventsExtra = struct {
             const pid = e.listeners.items[i].pair_id;
             if (pid != 0 and std.mem.indexOfScalar(u64, pair_ids, pid) != null) {
                 const it = e.listeners.orderedRemove(i);
-                if (e.hasStr("removeListener")) removed.append(allocator, it) catch @panic("out of memory") else EventEmitterObj.freeItem(it);
+                if (e.hasStr("removeListener")) {
+                    removed.append(allocator, it) catch @panic("out of memory");
+                } else {
+                    EventEmitterObj.freeItem(it);
+                }
             } else i += 1;
         }
         for (removed.items) |it| if (pending == null and e.hasStr("removeListener")) {
@@ -145,10 +152,14 @@ pub const NodeEventsExtra = struct {
         defer Builtins.release(args);
         const tv = Builtins.arg(args, 0);
         const ee_col = NodeEvents.unwrapEmitterCol(tv);
-        const is_target = tv.isCol() and (tv.asCol().kind == .event_target or tv.asCol().kind == .abort_signal);
+        const is_target = tv.isCol() and (tv.asCol().kind == .event_target or
+            tv.asCol().kind == .abort_signal);
         if (ee_col == null and !is_target)
             return errArg("The \"emitter\" argument must be an instance of EventEmitter or EventTarget");
-        if (ee_col) |ec| return NodeEvents.listenersList(ec.data.event_emitter.?, if (args.len > 1) args[1..] else &.{});
+        if (ee_col) |ec| return NodeEvents.listenersList(
+            ec.data.event_emitter.?,
+            if (args.len > 1) args[1..] else &.{},
+        );
         const ev_name = RtHelpers.toWebString(Builtins.arg(args, 1));
 
         defer allocator.free(ev_name);
@@ -176,10 +187,19 @@ pub const NodeEventsExtra = struct {
         var n_val: f64 = 10.0;
         if (args.len > 0 and !args[0].isUndef()) {
             if (!args[0].isNum() or std.math.isNan(args[0].asNum()) or args[0].asNum() < 0.0)
-                return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"n\" is out of range. It must be a non-negative number.");
+                return RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"n\" is out of range. It must be a non-negative number.",
+                );
             n_val = args[0].asNum();
         }
-        const max_val: usize = if (std.math.isInf(n_val)) std.math.maxInt(usize) else @intFromFloat(@trunc(@min(n_val, 9007199254740991.0)));
+        const max_val: usize = if_blk_1: {
+            if (std.math.isInf(n_val)) {
+                break :if_blk_1 std.math.maxInt(usize);
+            }
+            break :if_blk_1 @intFromFloat(@trunc(@min(n_val, 9007199254740991.0)));
+        };
         if (args.len <= 1) {
             NodeEvents.default_max_listeners = max_val;
             return .undef;
@@ -187,9 +207,15 @@ pub const NodeEventsExtra = struct {
         for (args[1..]) |target| {
             if (NodeEvents.unwrapEmitterCol(target)) |ec| {
                 ec.data.event_emitter.?.max_listeners = max_val;
-            } else if (target.isCol() and (target.asCol().kind == .event_target or target.asCol().kind == .abort_signal)) {
+            } else if (target.isCol() and (target.asCol().kind == .event_target or
+                target.asCol().kind == .abort_signal))
+            {
                 // EventTarget and AbortSignal do not cap listener counts.
-            } else return errArg("The \"eventTarget\" argument must be an instance of EventTarget or EventEmitter");
+            } else {
+                return errArg(
+                    "The \"eventTarget\" argument must be an instance of EventTarget or EventEmitter",
+                );
+            }
         }
         return .undef;
     }

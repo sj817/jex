@@ -1,4 +1,5 @@
-// Native node:querystring and Web/Node global APIs (URI codecs, atob/btoa, structuredClone, crypto.getRandomValues, console.*).
+// Native node:querystring and Web/Node global APIs (URI codecs, atob/btoa, structuredClone,
+// crypto.getRandomValues, console.*).
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -57,8 +58,14 @@ pub const WebGlobals = struct {
         if (v.isStr()) return dupe(v.asStr().bytes);
         if (v.isCol()) {
             return switch (v.asCol().kind) {
-                .url => if (comptime feat.url) v.asCol().data.url.?.formatHref() else dupe("[object Object]"),
-                .search_params => if (comptime feat.url) v.asCol().data.search_params.?.serialize() else dupe("[object Object]"),
+                .url => if (comptime feat.url)
+                    v.asCol().data.url.?.formatHref()
+                else
+                    dupe("[object Object]"),
+                .search_params => if (comptime feat.url)
+                    v.asCol().data.search_params.?.serialize()
+                else
+                    dupe("[object Object]"),
                 .regexp => if (comptime feat.regex) blk: {
                     const s = RegexBuiltin.formatRegex(v.asCol().data.regex.?);
                     defer s.drop();
@@ -98,7 +105,10 @@ pub const WebGlobals = struct {
             if (NodeQuerystring.isUnescaped(b) or (!component and isUriReservedOrHash(b)))
                 out.append(allocator, b) catch @panic("out of memory")
             else
-                out.appendSlice(allocator, &.{ '%', hex_upper[b >> 4], hex_upper[b & 0x0F] }) catch @panic("out of memory");
+                out.appendSlice(
+                    allocator,
+                    &.{ '%', hex_upper[b >> 4], hex_upper[b & 0x0F] },
+                ) catch @panic("out of memory");
         }
 
         return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
@@ -137,10 +147,23 @@ pub const WebGlobals = struct {
                 continue;
             }
 
-            const seq_len: usize = if (b0 >= 0xC2 and b0 <= 0xDF) 2 else if (b0 >= 0xE0 and b0 <= 0xEF) 3 else if (b0 >= 0xF0 and b0 <= 0xF4) 4 else return Flow.throwError("URIError", "URI malformed");
+            const seq_len: usize = if (b0 >= 0xC2 and b0 <= 0xDF)
+                2
+            else if (b0 >= 0xE0 and b0 <= 0xEF)
+                3
+            else if (b0 >= 0xF0 and b0 <= 0xF4)
+                4
+            else
+                return Flow.throwError("URIError", "URI malformed");
             var seq: [4]u8 = .{ b0, 0, 0, 0 };
             var k: usize = 1;
-            while (k < seq_len) : (k += 1) seq[k] = parseHexByte(raw, i + k * 3) orelse return Flow.throwError("URIError", "URI malformed");
+            while (k < seq_len) : (k += 1) seq[k] = parseHexByte(
+                raw,
+                i + k * 3,
+            ) orelse return Flow.throwError(
+                "URIError",
+                "URI malformed",
+            );
             if (!std.unicode.utf8ValidateSlice(seq[0..seq_len])) {
                 return Flow.throwError("URIError", "URI malformed");
             }
@@ -155,7 +178,11 @@ pub const WebGlobals = struct {
     fn btoa(args: []const V) V {
         defer Builtins.release(args);
         if (args.len == 0) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"input\" argument must be specified");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_MISSING_ARGS",
+                "The \"input\" argument must be specified",
+            );
         }
 
         const s = toStringOwned(args[0]);
@@ -172,7 +199,10 @@ pub const WebGlobals = struct {
             i += n;
         }
 
-        const out = allocator.alloc(u8, std.base64.standard.Encoder.calcSize(raw.items.len)) catch @panic("out of memory");
+        const out = allocator.alloc(
+            u8,
+            std.base64.standard.Encoder.calcSize(raw.items.len),
+        ) catch @panic("out of memory");
         _ = std.base64.standard.Encoder.encode(out, raw.items);
         return String.adopt(out);
     }
@@ -189,14 +219,21 @@ pub const WebGlobals = struct {
     fn atob(args: []const V) V {
         defer Builtins.release(args);
         if (args.len == 0) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"input\" argument must be specified");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_MISSING_ARGS",
+                "The \"input\" argument must be specified",
+            );
         }
 
         const s = toStringOwned(args[0]);
         defer allocator.free(s);
         var clean: std.ArrayList(u8) = .empty;
         defer clean.deinit(allocator);
-        for (s) |c| if (c != ' ' and c != '\t' and c != '\n' and c != '\r' and c != 0x0C) clean.append(allocator, c) catch @panic("out of memory");
+        for (s) |c| if (c != ' ' and c != '\t' and c != '\n' and c != '\r' and c != 0x0C) clean.append(
+            allocator,
+            c,
+        ) catch @panic("out of memory");
         if (clean.items.len % 4 == 0) {
             if (clean.items.len > 0 and clean.items[clean.items.len - 1] == '=') {
                 clean.items.len -= 1;
@@ -222,7 +259,10 @@ pub const WebGlobals = struct {
                 if (b < 0x80) {
                     out.append(allocator, b) catch @panic("out of memory");
                 } else {
-                    out.appendSlice(allocator, &.{ 0xC0 | (b >> 6), 0x80 | (b & 0x3F) }) catch @panic("out of memory");
+                    out.appendSlice(
+                        allocator,
+                        &.{ 0xC0 | (b >> 6), 0x80 | (b & 0x3F) },
+                    ) catch @panic("out of memory");
                 }
             }
         }
@@ -239,9 +279,15 @@ pub const WebGlobals = struct {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
         if (target.isCol() and (target.asCol().kind == .data_view or (target.asCol().kind == .typed_array and
-            (target.asCol().data.typed_array.?.elem_kind == .float16 or target.asCol().data.typed_array.?.elem_kind == .float32 or target.asCol().data.typed_array.?.elem_kind == .float64))))
+            (target.asCol().data.typed_array.?.elem_kind == .float16 or
+                target.asCol().data.typed_array.?.elem_kind == .float32 or
+                target.asCol().data.typed_array.?.elem_kind == .float64))))
         {
-            pending = RtHelpers.makeDomError("TypeMismatchError", "The ArrayBufferView's buffer type is not supported", 17);
+            pending = RtHelpers.makeDomError(
+                "TypeMismatchError",
+                "The ArrayBufferView's buffer type is not supported",
+                17,
+            );
             return .undef;
         }
 
@@ -250,9 +296,17 @@ pub const WebGlobals = struct {
         else if (target.isCol() and target.asCol().kind == .typed_array)
             target.asCol().data.typed_array.?.byteSlice()
         else
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"typedArray\" argument must be an instance of integer TypedArray");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"typedArray\" argument must be an instance of integer TypedArray",
+            );
         if (slice.len > 65536) {
-            pending = RtHelpers.makeDomError("QuotaExceededError", "The ArrayBufferView's byte length exceeds 65536", 22);
+            pending = RtHelpers.makeDomError(
+                "QuotaExceededError",
+                "The ArrayBufferView's byte length exceeds 65536",
+                22,
+            );
             return .undef;
         }
 
@@ -315,7 +369,10 @@ pub const WebGlobals = struct {
     }
 
     fn timerLabel(v: V) []u8 {
-        return if (v.isUndef()) dupe("default") else toStringOwned(v);
+        return if (v.isUndef())
+            dupe("default")
+        else
+            toStringOwned(v);
     }
 
     fn warnTimer(label: []const u8, suffix: []const u8) void {
@@ -331,7 +388,10 @@ pub const WebGlobals = struct {
         const elapsed_ms = @as(f64, @floatFromInt(EventLoop.monotonicNs() - start_ns)) / 1_000_000.0;
         var buf: [64]u8 = undefined;
         out.appendSlice(allocator, label) catch @panic("out of memory");
-        out.appendSlice(allocator, std.fmt.bufPrint(&buf, ": {d:.3}ms", .{elapsed_ms}) catch unreachable) catch @panic("out of memory");
+        out.appendSlice(
+            allocator,
+            std.fmt.bufPrint(&buf, ": {d:.3}ms", .{elapsed_ms}) catch unreachable,
+        ) catch @panic("out of memory");
     }
 
     fn consoleTime(args: []const V) V {
@@ -343,7 +403,10 @@ pub const WebGlobals = struct {
             return .undef;
         }
 
-        ConsoleTimers.items.append(allocator, .{ .label = label, .start_ns = EventLoop.monotonicNs() }) catch @panic("out of memory");
+        ConsoleTimers.items.append(
+            allocator,
+            .{ .label = label, .start_ns = EventLoop.monotonicNs() },
+        ) catch @panic("out of memory");
         return .undef;
     }
 

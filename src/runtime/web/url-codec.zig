@@ -27,7 +27,10 @@ pub const UrlCodec = struct {
     }
 
     fn punyDigit(d: u32) u8 {
-        return if (d < 26) @intCast('a' + d) else @intCast('0' + (d - 26));
+        return if (d < 26)
+            @intCast('a' + d)
+        else
+            @intCast('0' + (d - 26));
     }
 
     fn encodePunyLabel(label: []const u8, out: *std.ArrayList(u8)) bool {
@@ -71,7 +74,12 @@ pub const UrlCodec = struct {
                     var q: u32 = @intCast(delta);
                     var k: u32 = 36;
                     while (true) : (k += 36) {
-                        const t: u32 = if (k <= bias) 1 else if (k >= bias + 26) 26 else k - bias;
+                        const t: u32 = if (k <= bias)
+                            1
+                        else if (k >= bias + 26)
+                            26
+                        else
+                            k - bias;
                         if (q < t) break;
                         UrlObject.pushCh(out, punyDigit(t + ((q - t) % (36 - t))));
                         q = (q - t) / (36 - t);

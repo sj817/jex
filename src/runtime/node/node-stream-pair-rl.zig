@@ -59,7 +59,9 @@ pub const NodeStreamPair = struct {
             return false;
         }
         const env = obj.write_hook.asCall().env orelse return false;
-        return env.items.len >= 2 and env.items[0].isNum() and env.items[0].asNum() == @as(f64, @floatFromInt(pair_id)) and env.items[1].isBool() and env.items[1].asBool() == is_a;
+        return env.items.len >= 2 and env.items[0].isNum() and
+            env.items[0].asNum() == @as(f64, @floatFromInt(pair_id)) and env.items[1].isBool() and
+            env.items[1].asBool() == is_a;
     }
 
     fn findLivePeer(pair_id: u64, is_a: bool) ?*Collection {
@@ -83,7 +85,11 @@ pub const NodeStreamPair = struct {
                 _ = NodeStream.pushInternal(peer_col, Builtins.arg(frame.args, 0), .undef);
                 if (pending != null) {
                     const err = Flow.caught();
-                    if (cb.isCall()) cb.asCall().call(&.{err}).drop() else err.drop();
+                    if (cb.isCall()) {
+                        cb.asCall().call(&.{err}).drop();
+                    } else {
+                        err.drop();
+                    }
                     return .undef;
                 }
             }
@@ -155,7 +161,11 @@ pub const NodeStreamPair = struct {
 pub const NodeReadlineExtra = struct {
     fn scheduleCb(cb_v: V) void {
         if (!cb_v.isCall()) return;
-        if (use_arc) Microtasks.enqueue(.{ .callback = cb_v.read() }) else cb_v.asCall().call(&.{}).drop();
+        if (use_arc) {
+            Microtasks.enqueue(.{ .callback = cb_v.read() });
+        } else {
+            cb_v.asCall().call(&.{}).drop();
+        }
     }
 
     fn writeToObject(col: *Collection, text_v: V) void {
@@ -186,8 +196,16 @@ pub const NodeReadlineExtra = struct {
             defer text_v.drop();
             switch (stream_v.asCol().kind) {
                 .node_stream => _ = NodeStreamOps.writeChunk(stream_v.asCol(), text_v, .undef, null),
-                .net_socket => if (comptime feat.net) NodeNet.socketMethod("write", stream_v, &.{text_v}).drop(),
-                .child_stream => if (comptime feat.child_proc) NodeChildProcess.streamMethod("write", stream_v, &.{text_v}).drop(),
+                .net_socket => if (comptime feat.net) NodeNet.socketMethod(
+                    "write",
+                    stream_v,
+                    &.{text_v},
+                ).drop(),
+                .child_stream => if (comptime feat.child_proc) NodeChildProcess.streamMethod(
+                    "write",
+                    stream_v,
+                    &.{text_v},
+                ).drop(),
                 .object => writeToObject(stream_v.asCol(), text_v),
                 else => {},
             }
@@ -202,8 +220,19 @@ pub const NodeReadlineExtra = struct {
         const stream_v = Builtins.arg(args, 0);
         const dir_v = Builtins.arg(args, 1);
         const cb_v = Builtins.arg(args, 2);
-        const dir = if (dir_v.isUndef() or dir_v.isNil()) @as(f64, 0.0) else NumberBuiltin.toNumber(dir_v);
-        const seq: []const u8 = if (dir < 0.0) "\x1b[1K" else if (dir > 0.0) "\x1b[0K" else "\x1b[2K";
+        const dir = b215: {
+            if (dir_v.isUndef() or dir_v.isNil()) break :b215 @as(f64, 0.0);
+            break :b215 NumberBuiltin.toNumber(dir_v);
+        };
+        const seq: []const u8 = b219: {
+            if (dir < 0.0) {
+                break :b219;
+            } else if (dir > 0.0) {
+                break :b219;
+            } else {
+                break :b219;
+            }
+        };
         return writeAnsi(stream_v, seq, cb_v);
     }
 
@@ -224,10 +253,18 @@ pub const NodeReadlineExtra = struct {
             return boolean(false);
         }
         if (!x_v.isNum()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"x\" argument must be of type number");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"x\" argument must be of type number",
+            );
         }
         if (!std.math.isFinite(x_v.asNum())) {
-            return RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", "The argument 'x' must be a finite number");
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The argument 'x' must be a finite number",
+            );
         }
         const x_pos: i64 = @intFromFloat(@max(@min(@trunc(x_v.asNum()), 2147483647.0), 0.0));
         var y_opt: ?i64 = null;
@@ -236,10 +273,18 @@ pub const NodeReadlineExtra = struct {
             cb_v = a2;
         } else if (!a2.isUndef() and !a2.isNil()) {
             if (!a2.isNum()) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"y\" argument must be of type number");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"y\" argument must be of type number",
+                );
             }
             if (!std.math.isFinite(a2.asNum())) {
-                return RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", "The argument 'y' must be a finite number");
+                return RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_INVALID_ARG_VALUE",
+                    "The argument 'y' must be a finite number",
+                );
             }
             y_opt = @intFromFloat(@max(@min(@trunc(a2.asNum()), 2147483647.0), 0.0));
         }

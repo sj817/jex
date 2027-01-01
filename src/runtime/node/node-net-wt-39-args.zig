@@ -57,12 +57,19 @@ pub const WorkerArgs = if (feat.mc) struct {
 
     fn parseFileUrlPath(raw: []const u8) ?[]u8 {
         if (comptime feat.mod_builtin) return NodeModuleExtra.parseFileUrl(raw);
+
         if (raw.len < 5 or !std.ascii.eqlIgnoreCase(raw[0..5], "file:")) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_URL_SCHEME", "The URL must be of scheme file");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_URL_SCHEME",
+                "The URL must be of scheme file",
+            );
 
             return null;
         }
+
         const after = raw[5..];
+
         const body = after[0..(std.mem.indexOfAny(u8, after, "?#") orelse after.len)];
         var p: []const u8 = body;
         if (std.mem.startsWith(u8, body, "//")) {
@@ -76,11 +83,18 @@ pub const WorkerArgs = if (feat.mc) struct {
                 p = p[1..];
             }
         }
-        const decoded = if (comptime feat.url) SearchParams.decodePercent(p, false) else allocator.dupe(u8, p) catch @panic("out of memory");
-
-        if (comptime is_windows) for (decoded) |*ch| if (ch.* == '/') {
-            ch.* = '\\';
+        const decoded = b79: {
+            if (comptime feat.url) break :b79 SearchParams.decodePercent(p, false);
+            break :b79 allocator.dupe(u8, p) catch @panic("out of memory");
         };
+
+        if (comptime is_windows) {
+            for (decoded) |*ch| {
+                if (ch.* == '/') {
+                    ch.* = '\\';
+                }
+            }
+        }
         return decoded;
     }
 
@@ -93,7 +107,10 @@ pub const WorkerArgs = if (feat.mc) struct {
 
     fn optVal(opts: *Collection, k: []const u8) ?V {
         const s = opts.lookup(k) orelse return null;
-        return if (s.*.isUndef() or s.*.isNil()) null else s.*;
+        if (s.*.isUndef() or s.*.isNil()) {
+            return null;
+        }
+        return s.*;
     }
 
     fn parseEnvOpt(spec: *Spec, v: V) bool {
@@ -118,8 +135,12 @@ pub const WorkerArgs = if (feat.mc) struct {
         var nbuf: [64]u8 = undefined;
         for (order) |pos| {
             const ev = pairs[pos + 1];
-            if (!ev.isUndef() and !ev.isCol() and !ev.isCall() and std.process.Environ.Map.validateKeyForPut(pairs[pos].asStr().bytes))
-                spec.custom_env.?.put(pairs[pos].asStr().bytes, Builtins.asText(ev, &nbuf)) catch @panic("out of memory");
+            if (!ev.isUndef() and
+                !ev.isCol() and
+                !ev.isCall() and
+                std.process.Environ.Map.validateKeyForPut(pairs[pos].asStr().bytes))
+                spec.custom_env.?.put(pairs[pos].asStr().bytes, Builtins.asText(ev, &nbuf)) catch
+                    @panic("out of memory");
         }
         return true;
     }
@@ -131,12 +152,17 @@ pub const WorkerArgs = if (feat.mc) struct {
             defer allocator.free(href);
             spec.entry_path = parseFileUrlPath(href) orelse return false;
         } else if (a0.isStr()) {
-            spec.entry_path = if (a0.asStr().bytes.len >= 5 and std.ascii.eqlIgnoreCase(a0.asStr().bytes[0..5], "file:"))
-                (parseFileUrlPath(a0.asStr().bytes) orelse return false)
-            else
-                allocator.dupe(u8, a0.asStr().bytes) catch @panic("out of memory");
+            spec.entry_path =
+                if (a0.asStr().bytes.len >= 5 and std.ascii.eqlIgnoreCase(a0.asStr().bytes[0..5], "file:"))
+                    (parseFileUrlPath(a0.asStr().bytes) orelse return false)
+                else
+                    allocator.dupe(u8, a0.asStr().bytes) catch @panic("out of memory");
         } else return badType("The \"filename\" argument must be of type string or an instance of URL");
-        spec.argv.append(allocator, if (argv.len > 0) argv[0] else spec.entry_path) catch @panic("out of memory");
+        spec.argv.append(
+            allocator,
+            if (argv.len > 0) argv[0] else spec.entry_path,
+        ) catch
+            @panic("out of memory");
         const a1 = Builtins.arg(args, 1);
         if (a1.isUndef() or a1.isNil()) {
             spec.limits_v = Collection.make(false, &.{});
@@ -148,13 +174,21 @@ pub const WorkerArgs = if (feat.mc) struct {
         const opts = a1.asCol();
         if (optVal(opts, "eval")) |v| {
             if (v.truthy()) {
-                _ = RtHelpers.throwCodeError("Error", "ERR_WORKER_UNSUPPORTED_OPERATION", "Worker { eval: true } is not supported in Jex AOT mode");
+                _ = RtHelpers.throwCodeError(
+                    "Error",
+                    "ERR_WORKER_UNSUPPORTED_OPERATION",
+                    "Worker { eval: true } is not supported in Jex AOT mode",
+                );
                 return false;
             }
         }
         if (opts.lookup("workerData")) |sl| spec.worker_data = sl.*;
         if (optVal(opts, "transferList")) |v| spec.transfer_list = v;
-        if (optVal(opts, "name")) |v| spec.worker_name = if (v.isStr()) RtHelpers.dupeBytes(allocator, v.asStr().bytes) else RtHelpers.toWebString(v);
+        if (optVal(opts, "name")) |v| spec.worker_name =
+            if (v.isStr()) RtHelpers.dupeBytes(
+                allocator,
+                v.asStr().bytes,
+            ) else RtHelpers.toWebString(v);
         if (optVal(opts, "stdout")) |v| spec.cap_stdout = v.truthy();
         if (optVal(opts, "stderr")) |v| spec.cap_stderr = v.truthy();
         if (optVal(opts, "argv")) |v| {
@@ -163,7 +197,15 @@ pub const WorkerArgs = if (feat.mc) struct {
             }
             var nbuf: [64]u8 = undefined;
             for (v.asCol().items) |it| {
-                const dup = allocator.dupe(u8, if (it.isStr()) it.asStr().bytes else Builtins.asText(it, &nbuf)) catch @panic("out of memory");
+                const dup =
+                    allocator.dupe(
+                        u8,
+                        if (it.isStr())
+                            it.asStr().bytes
+                        else
+                            Builtins.asText(it, &nbuf),
+                    ) catch
+                        @panic("out of memory");
                 spec.owned_strs.append(allocator, dup) catch @panic("out of memory");
                 spec.argv.append(allocator, dup) catch @panic("out of memory");
             }
@@ -192,7 +234,12 @@ pub const WorkerArgs = if (feat.mc) struct {
             defer kb.deinit(allocator);
             var vb: std.ArrayList(u8) = .empty;
             defer vb.deinit(allocator);
-            if (!NodeWorkerWire.encodeMessage(ent.key, .undef, &kb, &dummy) or !NodeWorkerWire.encodeMessage(ent.val, .undef, &vb, &dummy)) {
+            if (!NodeWorkerWire.encodeMessage(
+                ent.key,
+                .undef,
+                &kb,
+                &dummy,
+            ) or !NodeWorkerWire.encodeMessage(ent.val, .undef, &vb, &dummy)) {
                 return false;
             }
             if (!NodeWorkerWire.putSlice(out, kb.items) or !NodeWorkerWire.putSlice(out, vb.items)) {
@@ -201,10 +248,17 @@ pub const WorkerArgs = if (feat.mc) struct {
         }
         var lb: std.ArrayList(u8) = .empty;
         defer lb.deinit(allocator);
-        return NodeWorkerWire.encodeMessage(limits_v, .undef, &lb, &dummy) and NodeWorkerWire.putSlice(out, lb.items);
+        return NodeWorkerWire.encodeMessage(limits_v, .undef, &lb, &dummy) and
+            NodeWorkerWire.putSlice(out, lb.items);
     }
 
-    fn packBootstrap(pids: []const u32, wd_bytes: []const u8, env_lim_bytes: []const u8, name_b: []const u8, entry_b: []const u8) []u8 {
+    fn packBootstrap(
+        pids: []const u32,
+        wd_bytes: []const u8,
+        env_lim_bytes: []const u8,
+        name_b: []const u8,
+        entry_b: []const u8,
+    ) []u8 {
         var out: std.ArrayList(u8) = .empty;
         NodeWorkerWire.putInt(&out, u32, @intCast(pids.len));
         for (pids) |pid| NodeWorkerWire.putInt(&out, u32, pid);
@@ -225,7 +279,13 @@ pub const WorkerArgs = if (feat.mc) struct {
         return s;
     }
 
-    fn decodeEnvAndMeta(buf: []const u8, pos: *usize, out_limits: *V, out_name: *[]u8, out_entry: *[]u8) void {
+    fn decodeEnvAndMeta(
+        buf: []const u8,
+        pos: *usize,
+        out_limits: *V,
+        out_name: *[]u8,
+        out_entry: *[]u8,
+    ) void {
         if (buf.len - pos.* < 4) return;
         const env_cnt = std.mem.readInt(u32, buf[pos.*..][0..4], .little);
         pos.* += 4;
@@ -245,7 +305,8 @@ pub const WorkerArgs = if (feat.mc) struct {
                 vv.drop();
                 continue;
             }
-            NodeNetWt39.env_entries.append(allocator, .{ .key = kv, .val = vv }) catch @panic("out of memory");
+            NodeNetWt39.env_entries.append(allocator, .{ .key = kv, .val = vv }) catch
+                @panic("out of memory");
         }
         if (readSliceAt(buf, pos)) |lb| {
             out_limits.* = NodeWorkerWire.decodeMessage(lb, &.{});
@@ -269,16 +330,33 @@ pub const WorkerArgs = if (feat.mc) struct {
         }
     }
 
-    fn putWorkerEnv(env_map: *std.process.Environ.Map, in_val: usize, out_val: usize, tid: u64, spec: *const Spec) void {
+    fn putWorkerEnv(
+        env_map: *std.process.Environ.Map,
+        in_val: usize,
+        out_val: usize,
+        tid: u64,
+        spec: *const Spec,
+    ) void {
         var bufs: [3][32]u8 = undefined;
-        env_map.put("JEX_WORKER_IN", std.fmt.bufPrint(&bufs[0], "{d}", .{in_val}) catch unreachable) catch @panic("out of memory");
-        env_map.put("JEX_WORKER_OUT", std.fmt.bufPrint(&bufs[1], "{d}", .{out_val}) catch unreachable) catch @panic("out of memory");
-        env_map.put("JEX_WORKER_TID", std.fmt.bufPrint(&bufs[2], "{d}", .{tid}) catch unreachable) catch @panic("out of memory");
+        env_map.put("JEX_WORKER_IN", std.fmt.bufPrint(&bufs[0], "{d}", .{in_val}) catch unreachable) catch
+            @panic("out of memory");
+        env_map.put("JEX_WORKER_OUT", std.fmt.bufPrint(&bufs[1], "{d}", .{out_val}) catch unreachable) catch
+            @panic("out of memory");
+        env_map.put("JEX_WORKER_TID", std.fmt.bufPrint(&bufs[2], "{d}", .{tid}) catch unreachable) catch
+            @panic("out of memory");
         env_map.put("JEX_WORKER_NAME", spec.worker_name) catch @panic("out of memory");
         env_map.put("JEX_WORKER_ENTRY", spec.entry_path) catch @panic("out of memory");
     }
 
-    fn decodeBootstrapBuf(buf: []const u8, bridges: *std.ArrayList(*WorkerPortBridge.PortBridge), pipe: *WorkerBuiltin.WorkerPipe, out_wd: *V, out_limits: *V, out_name: *[]u8, out_entry: *[]u8) void {
+    fn decodeBootstrapBuf(
+        buf: []const u8,
+        bridges: *std.ArrayList(*WorkerPortBridge.PortBridge),
+        pipe: *WorkerBuiltin.WorkerPipe,
+        out_wd: *V,
+        out_limits: *V,
+        out_name: *[]u8,
+        out_entry: *[]u8,
+    ) void {
         if (buf.len < 4) return;
         const nports = std.mem.readInt(u32, buf[0..4], .little);
         var pos: usize = 4;
@@ -289,7 +367,14 @@ pub const WorkerArgs = if (feat.mc) struct {
         }
         for (0..nports) |_| {
             if (buf.len - pos < 4) return;
-            boot_ports.append(allocator, WorkerPortBridge.createBridgePort(bridges, pipe, std.mem.readInt(u32, buf[pos..][0..4], .little))) catch @panic("out of memory");
+            boot_ports.append(
+                allocator,
+                WorkerPortBridge.createBridgePort(
+                    bridges,
+                    pipe,
+                    std.mem.readInt(u32, buf[pos..][0..4], .little),
+                ),
+            ) catch @panic("out of memory");
             pos += 4;
         }
         const wd_raw = readSliceAt(buf, &pos) orelse return;

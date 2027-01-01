@@ -1,4 +1,4 @@
-// Native node:test mock runtime: TestMockObj, mock.fn, mock.method, restoreAll, reset, and MockFunctionContext.
+// Native node:test mock runtime: TestMockObj, mock.fn, mock.method, restoreAll, reset.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -238,12 +238,20 @@ pub const NodeTestMock = struct {
             } else if (a1.isUndef() or (a1.isCol() and a1.asCol().kind == .object)) {
                 impl = a0;
             } else {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"implementation\" argument must be of type function");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"implementation\" argument must be of type function",
+                );
             }
         } else if (a0.isUndef() or (a0.isCol() and a0.asCol().kind == .object)) {
             if (a1.isCall()) impl = a1;
         } else {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"original\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"original\" argument must be of type function",
+            );
         }
         return createMockFn(orig, impl, null, "");
     }
@@ -253,11 +261,19 @@ pub const NodeTestMock = struct {
         defer Builtins.release(args);
         const obj_v = Builtins.arg(args, 0);
         if (!obj_v.isCol() or obj_v.asCol().kind != .object) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"object\" argument must be an object");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"object\" argument must be an object",
+            );
         }
         const prop_v = Builtins.arg(args, 1);
         if (!prop_v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"methodName\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"methodName\" argument must be of type string",
+            );
         }
         const slot = obj_v.asCol().lookup(prop_v.asStr().bytes) orelse {
             return Flow.throwError("TypeError", "Cannot mock a non-existent method");
@@ -353,20 +369,33 @@ pub const NodeTestMock = struct {
     fn mockImplOnceOp(m: *TestMockObj, args: []const V) V {
         const cb = Builtins.arg(args, 0);
         if (!cb.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"implementation\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"implementation\" argument must be of type function",
+            );
         }
         var on_call: ?usize = null;
         if (args.len >= 2 and !args[1].isUndef()) {
             if (!args[1].isNum()) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"onCall\" argument must be of type number");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"onCall\" argument must be of type number",
+                );
             }
             const n = args[1].asNum();
             if (!std.math.isFinite(n) or n < 0 or @trunc(n) != n) {
-                return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"onCall\" is out of range");
+                return RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"onCall\" is out of range",
+                );
             }
             on_call = @intFromFloat(n);
         }
-        m.once_queue.append(allocator, .{ .cb = cb.read(), .on_call = on_call }) catch @panic("out of memory");
+        m.once_queue.append(allocator, .{ .cb = cb.read(), .on_call = on_call }) catch
+            @panic("out of memory");
         return .undef;
     }
 
@@ -376,7 +405,11 @@ pub const NodeTestMock = struct {
         if (comptime eq(u8, name, "mockImplementation")) {
             const cb = Builtins.arg(args, 0);
             if (!cb.isCall()) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"implementation\" argument must be of type function");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"implementation\" argument must be of type function",
+                );
             }
             m.impl_fn.replace(cb.read());
             return .undef;

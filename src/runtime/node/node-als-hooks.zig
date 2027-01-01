@@ -55,7 +55,10 @@ pub const AlsHooksMod = struct {
                 break;
             };
             if (val == null) {
-                if (found_idx == null) return if (base) |b| b.retain() else null;
+                if (found_idx == null) {
+                    if (base) |b| return b.retain();
+                    return null;
+                }
                 if (old.len <= 1) return null;
                 const next_entries = allocator.alloc(Entry, old.len - 1) catch @panic("out of memory");
                 var pos: usize = 0;
@@ -65,9 +68,14 @@ pub const AlsHooksMod = struct {
                 };
                 return allocSnap(next_entries);
             }
-            const next_entries = allocator.alloc(Entry, if (found_idx != null) old.len else old.len + 1) catch @panic("out of memory");
+            const next_len = if (found_idx != null) old.len else old.len + 1;
+            const next_entries = allocator.alloc(Entry, next_len) catch @panic("out of memory");
             for (old, 0..) |rec, i| {
-                next_entries[i] = if (found_idx != null and i == found_idx.?) .{ .id = id, .val = val.?.read() } else .{ .id = rec.id, .val = rec.val.read() };
+                if (found_idx != null and i == found_idx.?) {
+                    next_entries[i] = .{ .id = id, .val = val.?.read() };
+                } else {
+                    next_entries[i] = .{ .id = rec.id, .val = rec.val.read() };
+                }
             }
             if (found_idx == null) next_entries[old.len] = .{ .id = id, .val = val.?.read() };
             return allocSnap(next_entries);
@@ -79,7 +87,8 @@ pub const AlsHooksMod = struct {
         var next_id: u64 = 1;
 
         fn capture() ?*AsyncCtxSnapshotImpl {
-            return if (current) |c| c.retain() else null;
+            if (current) |c| return c.retain();
+            return null;
         }
 
         fn dropSnap(s: ?*AsyncCtxSnapshotImpl) void {
@@ -88,7 +97,11 @@ pub const AlsHooksMod = struct {
 
         fn enter(next: ?*AsyncCtxSnapshotImpl) ?*AsyncCtxSnapshotImpl {
             const prev = current;
-            current = if (next) |n| n.retain() else null;
+            if (next) |n| {
+                current = n.retain();
+            } else {
+                current = null;
+            }
             return prev;
         }
 
@@ -130,37 +143,54 @@ pub const AlsHooksMod = struct {
             const opts_v = Builtins.arg(args, 0);
             if (!opts_v.isUndef()) {
                 if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-                    return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                    return RtHelpers.throwCodeError(
+                        "TypeError",
+                        "ERR_INVALID_ARG_TYPE",
+                        "The \"options\" argument must be of type object",
+                    );
                 }
                 if (opts_v.asCol().lookup("defaultValue")) |dv| {
                     has_default = true;
                     default_val = dv.read();
                 }
-                if (opts_v.asCol().lookup("name")) |nv| if (!nv.isUndef()) {
-                    als_name = RtHelpers.toWebString(nv.*);
-                };
+                if (opts_v.asCol().lookup("name")) |nv| {
+                    if (!nv.isUndef()) {
+                        als_name = RtHelpers.toWebString(nv.*);
+                    }
+                }
             }
             const obj = allocator.create(AsyncLocalObjImpl) catch @panic("out of memory");
             const id = AsyncLocalRuntimeImpl.next_id;
             AsyncLocalRuntimeImpl.next_id += 1;
-            obj.* = .{ .id = id, .has_default = has_default, .default_val = default_val, .name = als_name };
+            obj.* = .{
+                .id = id,
+                .has_default = has_default,
+                .default_val = default_val,
+                .name = als_name,
+            };
             return Collection.makeAsyncLocal(obj);
         }
 
         fn getProperty(als: *const AsyncLocalObjImpl, name: []const u8) V {
             if (eq(u8, name, "name")) return RtHelpers.makeStr(als.name);
-            for ([_][]const u8{ "run", "exit", "enterWith", "getStore", "disable" }) |m| if (eq(u8, name, m)) fail("AsyncLocalStorage methods require direct calls");
+            for ([_][]const u8{ "run", "exit", "enterWith", "getStore", "disable" }) |m| {
+                if (eq(u8, name, m)) fail("AsyncLocalStorage methods require direct calls");
+            }
             return .undef;
         }
 
         fn method(comptime name: []const u8, base: V, args: []const V) V {
             const als = base.asCol().data.async_local.?;
             if (comptime eq(u8, name, "getStore")) {
-                if (als.disabled) return if (als.has_default) als.default_val.read() else .undef;
+                if (als.disabled) {
+                    if (als.has_default) return als.default_val.read();
+                    return .undef;
+                }
                 if (AsyncLocalRuntimeImpl.current) |cur| {
                     if (cur.find(als.id)) |val| return val.read();
                 }
-                return if (als.has_default) als.default_val.read() else .undef;
+                if (als.has_default) return als.default_val.read();
+                return .undef;
             }
 
             if (comptime eq(u8, name, "disable")) {
@@ -172,7 +202,13 @@ pub const AlsHooksMod = struct {
             }
             if (comptime eq(u8, name, "enterWith")) {
                 als.disabled = false;
-                AsyncLocalRuntimeImpl.restore(AsyncCtxSnapshotImpl.withEntry(AsyncLocalRuntimeImpl.current, als.id, Builtins.arg(args, 0)));
+                AsyncLocalRuntimeImpl.restore(
+                    AsyncCtxSnapshotImpl.withEntry(
+                        AsyncLocalRuntimeImpl.current,
+                        als.id,
+                        Builtins.arg(args, 0),
+                    ),
+                );
                 return .undef;
             }
 
@@ -180,18 +216,31 @@ pub const AlsHooksMod = struct {
                 const is_run = comptime eq(u8, name, "run");
                 const cb = Builtins.arg(args, if (is_run) 1 else 0);
                 if (!cb.isCall()) {
-                    return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+                    return RtHelpers.throwCodeError(
+                        "TypeError",
+                        "ERR_INVALID_ARG_TYPE",
+                        "The \"callback\" argument must be of type function",
+                    );
                 }
                 if (is_run) als.disabled = false;
-                const entry_val: ?V = if (is_run) Builtins.arg(args, 0) else if (als.has_default) .undef else null;
-                const next = AsyncCtxSnapshotImpl.withEntry(AsyncLocalRuntimeImpl.current, als.id, entry_val);
+                const entry_val: ?V = blk: {
+                    if (is_run) break :blk Builtins.arg(args, 0);
+                    if (als.has_default) break :blk .undef;
+                    break :blk null;
+                };
+                const next = AsyncCtxSnapshotImpl.withEntry(
+                    AsyncLocalRuntimeImpl.current,
+                    als.id,
+                    entry_val,
+                );
                 const prev = AsyncLocalRuntimeImpl.enter(next);
                 defer {
                     AsyncLocalRuntimeImpl.restore(prev);
                     AsyncLocalRuntimeImpl.dropSnap(next);
                 }
                 const start: usize = if (is_run) 2 else 1;
-                return NodeEvents.callBorrowed(cb.asCall(), if (args.len > start) args[start..] else &.{});
+                const cb_args = if (args.len > start) args[start..] else &.{};
+                return NodeEvents.callBorrowed(cb.asCall(), cb_args);
             }
             fail("unsupported AsyncLocalStorage method");
         }
@@ -213,7 +262,10 @@ pub const AlsHooksMod = struct {
             if (n == 0) return null;
             const entries = allocator.alloc(AsyncCtxSnapshotImpl.Entry, n) catch @panic("out of memory");
             for (0..n) |i| {
-                entries[i] = .{ .id = @intFromFloat(pairs.items[i * 2].asNum()), .val = pairs.items[i * 2 + 1].read() };
+                entries[i] = .{
+                    .id = @intFromFloat(pairs.items[i * 2].asNum()),
+                    .val = pairs.items[i * 2 + 1].read(),
+                };
             }
             return AsyncCtxSnapshotImpl.allocSnap(entries);
         }
@@ -222,7 +274,11 @@ pub const AlsHooksMod = struct {
             const fn_v = Builtins.arg(frame.args, 0);
             if (!fn_v.isCall()) {
                 Builtins.release(frame.args);
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"fn\" argument must be of type function",
+                );
             }
             defer fn_v.drop();
             const snap = buildSnapFromPairs(frame.env[0].asCol());
@@ -231,7 +287,8 @@ pub const AlsHooksMod = struct {
                 AsyncLocalRuntimeImpl.restore(prev);
                 AsyncLocalRuntimeImpl.dropSnap(snap);
             }
-            return fn_v.asCall().call(if (frame.args.len > 1) frame.args[1..] else &.{});
+            const cb_args = if (frame.args.len > 1) frame.args[1..] else &.{};
+            return fn_v.asCall().call(cb_args);
         }
 
         fn alsBoundRunner(frame: Frame) V {
@@ -255,7 +312,11 @@ pub const AlsHooksMod = struct {
             defer Builtins.release(args);
             const fn_v = Builtins.arg(args, 0);
             if (!fn_v.isCall()) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"fn\" argument must be of type function",
+                );
             }
             return Callable.make(alsBoundRunner, 64, 0, &.{ fn_v.read(), capturePairsArray() });
         }

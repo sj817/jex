@@ -23,6 +23,7 @@ const DgramPacket = struct { data: []u8, from: std.Io.net.IpAddress };
 
 pub const DgramSocketObj = struct {
     const work_alloc = std.heap.smp_allocator;
+
     const ev_names = [_][]const u8{ "listening", "message", "close", "error" };
 
     family: std.Io.net.IpAddress.Family,
@@ -50,8 +51,13 @@ pub const DgramSocketObj = struct {
 
     fn sendWake(self: *DgramSocketObj) void {
         const wake = wakeLoopbackAddr(self.bound_addr);
+
         if (self.socket) |*s| s.send(global_io, &wake, &.{0}) catch {
-            const tmp_addr: std.Io.net.IpAddress = if (self.family == .ip4) .{ .ip4 = .loopback(0) } else .{ .ip6 = .loopback(0) };
+            const tmp_addr: std.Io.net.IpAddress = if (self.family == .ip4)
+                .{ .ip4 = .loopback(0) }
+            else
+                .{ .ip6 = .loopback(0) };
+
             if (tmp_addr.bind(global_io, .{ .mode = .dgram, .protocol = .udp })) |tmp| {
                 tmp.send(global_io, &wake, &.{0}) catch {};
                 tmp.close(global_io);
@@ -102,7 +108,10 @@ pub const DgramSocketObj = struct {
             const copy = RtHelpers.dupeBytes(work_alloc, msg.data);
             ds.queue_mutex.lockUncancelable(global_io);
             if (!ds.stopping.load(.acquire)) {
-                ds.incoming.append(work_alloc, .{ .data = copy, .from = msg.from }) catch @panic("out of memory");
+                ds.incoming.append(
+                    work_alloc,
+                    .{ .data = copy, .from = msg.from },
+                ) catch @panic("out of memory");
                 ds.has_packets.store(true, .release);
             } else RtHelpers.freeBytes(work_alloc, copy);
             ds.queue_mutex.unlock(global_io);
@@ -120,7 +129,15 @@ pub const DgramRuntime = struct {
     var pending_callbacks: std.ArrayList(PendingCall) = .empty;
 
     fn schedule(cb: V, a0: ?V, a1: ?V, argc: u2) void {
-        pending_callbacks.append(allocator, .{ .cb = cb.read(), .arg0 = if (a0) |x| x.read() else null, .arg1 = if (a1) |x| x.read() else null, .argc = argc }) catch @panic("out of memory");
+        pending_callbacks.append(
+            allocator,
+            .{
+                .cb = cb.read(),
+                .arg0 = if (a0) |x| x.read() else null,
+                .arg1 = if (a1) |x| x.read() else null,
+                .argc = argc,
+            },
+        ) catch @panic("out of memory");
     }
 
     fn hasActive() bool {
@@ -161,8 +178,23 @@ pub const DgramRuntime = struct {
                 defer RtHelpers.freeBytes(work_alloc, pkt.data);
                 if (pending != null or ds.closed) continue;
                 var ip_buf: [64]u8 = undefined;
-                const msg_v = BufferBuiltin.makeFromRaw(allocator.dupe(u8, pkt.data) catch @panic("out of memory"), true);
-                const rinfo_v = Collection.make(false, &.{ str("address"), RtHelpers.makeStr(formatIp(pkt.from, &ip_buf)), str("family"), str(addrFamily(pkt.from)), str("port"), num(@floatFromInt(addrPort(pkt.from))), str("size"), num(@floatFromInt(pkt.data.len)) });
+                const msg_v = BufferBuiltin.makeFromRaw(
+                    allocator.dupe(u8, pkt.data) catch @panic("out of memory"),
+                    true,
+                );
+                const rinfo_v = Collection.make(
+                    false,
+                    &.{
+                        str("address"),
+                        RtHelpers.makeStr(formatIp(pkt.from, &ip_buf)),
+                        str("family"),
+                        str(addrFamily(pkt.from)),
+                        str("port"),
+                        num(@floatFromInt(addrPort(pkt.from))),
+                        str("size"),
+                        num(@floatFromInt(pkt.data.len)),
+                    },
+                );
                 defer msg_v.drop();
                 defer rinfo_v.drop();
                 ds.listeners[1].emit(&.{ msg_v, rinfo_v });
@@ -188,7 +220,10 @@ pub const DgramRuntime = struct {
         var snap: std.ArrayList(*Collection) = .empty;
         defer snap.deinit(allocator);
         defer for (snap.items) |c| c.drop();
-        for (active_sockets.items) |c| snap.append(allocator, c.read().asCol()) catch @panic("out of memory");
+        for (active_sockets.items) |c| snap.append(
+            allocator,
+            c.read().asCol(),
+        ) catch @panic("out of memory");
         for (snap.items) |c| if (pending == null and pollSocket(c)) {
             did = true;
         };
@@ -228,11 +263,26 @@ pub const DgramSockOpt = struct {
     const Ipv6Mreq = extern struct { multiaddr: [16]u8, iface: u32 };
     const win = builtin.os.tag == .windows;
     const is_linux = builtin.os.tag == .linux;
-    const sol_socket: i32 = if (win) std.os.windows.ws2_32.SOL.SOCKET else std.posix.SOL.SOCKET;
-    const so_broadcast: u32 = if (win) std.os.windows.ws2_32.SO.BROADCAST else std.posix.SO.BROADCAST;
-    const so_rcvbuf: u32 = if (win) std.os.windows.ws2_32.SO.RCVBUF else std.posix.SO.RCVBUF;
-    const so_sndbuf: u32 = if (win) std.os.windows.ws2_32.SO.SNDBUF else std.posix.SO.SNDBUF;
-    const ipproto_ip: i32 = if (win) std.os.windows.ws2_32.IPPROTO.IP else std.posix.IPPROTO.IP;
+    const sol_socket: i32 = if (win)
+        std.os.windows.ws2_32.SOL.SOCKET
+    else
+        std.posix.SOL.SOCKET;
+    const so_broadcast: u32 = if (win)
+        std.os.windows.ws2_32.SO.BROADCAST
+    else
+        std.posix.SO.BROADCAST;
+    const so_rcvbuf: u32 = if (win)
+        std.os.windows.ws2_32.SO.RCVBUF
+    else
+        std.posix.SO.RCVBUF;
+    const so_sndbuf: u32 = if (win)
+        std.os.windows.ws2_32.SO.SNDBUF
+    else
+        std.posix.SO.SNDBUF;
+    const ipproto_ip: i32 = if (win)
+        std.os.windows.ws2_32.IPPROTO.IP
+    else
+        std.posix.IPPROTO.IP;
     const ipproto_ipv6: i32 = if (win) 41 else std.posix.IPPROTO.IPV6;
     const ip_ttl: u32 = if (win) 4 else std.posix.IP.TTL;
     const ip_mcast_if: u32 = if (win) 9 else std.posix.IP.MULTICAST_IF;
@@ -244,8 +294,18 @@ pub const DgramSockOpt = struct {
     const ipv6_mcast_if: u32 = if (win) 9 else std.posix.IPV6.MULTICAST_IF;
     const ipv6_mcast_hops: u32 = if (win) 10 else std.posix.IPV6.MULTICAST_HOPS;
     const ipv6_mcast_loop: u32 = if (win) 11 else std.posix.IPV6.MULTICAST_LOOP;
-    const ipv6_add_m: u32 = if (win) 12 else if (@hasDecl(std.posix.IPV6, "ADD_MEMBERSHIP")) std.posix.IPV6.ADD_MEMBERSHIP else std.posix.IPV6.JOIN_GROUP;
-    const ipv6_drop_m: u32 = if (win) 13 else if (@hasDecl(std.posix.IPV6, "DROP_MEMBERSHIP")) std.posix.IPV6.DROP_MEMBERSHIP else std.posix.IPV6.LEAVE_GROUP;
+    const ipv6_add_m: u32 = if (win)
+        12
+    else if (@hasDecl(std.posix.IPV6, "ADD_MEMBERSHIP"))
+        std.posix.IPV6.ADD_MEMBERSHIP
+    else
+        std.posix.IPV6.JOIN_GROUP;
+    const ipv6_drop_m: u32 = if (win)
+        13
+    else if (@hasDecl(std.posix.IPV6, "DROP_MEMBERSHIP"))
+        std.posix.IPV6.DROP_MEMBERSHIP
+    else
+        std.posix.IPV6.LEAVE_GROUP;
 
     fn mapStatus(status: anytype) []const u8 {
         if (comptime win) {
@@ -284,10 +344,22 @@ pub const DgramSockOpt = struct {
                 .in = std.mem.asBytes(&info),
             };
             const res = global_io.operate(.{ .device_io_control = ctl }) catch return "EINVAL";
-            return if (res.device_io_control.u.Status == .SUCCESS) null else mapStatus(res.device_io_control.u.Status);
+            if (res.device_io_control.u.Status == .SUCCESS) {
+                return null;
+            }
+            return mapStatus(res.device_io_control.u.Status);
         } else {
-            const e = std.posix.errno(std.posix.system.setsockopt(handle, level, optname, bytes.ptr, @intCast(bytes.len)));
-            return if (e == .SUCCESS) null else mapStatus(e);
+            const e = std.posix.errno(std.posix.system.setsockopt(
+                handle,
+                level,
+                optname,
+                bytes.ptr,
+                @intCast(bytes.len),
+            ));
+            if (e == .SUCCESS) {
+                return null;
+            }
+            return mapStatus(e);
         }
     }
 
@@ -301,12 +373,20 @@ pub const DgramSockOpt = struct {
         return setRaw(handle, ipproto_ip, optname, std.mem.asBytes(&val));
     }
 
-    fn setBufSize(ds: *DgramSocketObj, handle: std.Io.net.Socket.Handle, is_recv: bool, size: u32) ?[]const u8 {
+    fn setBufSize(
+        ds: *DgramSocketObj,
+        handle: std.Io.net.Socket.Handle,
+        is_recv: bool,
+        size: u32,
+    ) ?[]const u8 {
         if (comptime win) {
             if (is_recv) ds.recv_buf_size = size else ds.send_buf_size = size;
             if (ds.recv_thread != null) return null;
             var info = std.os.windows.AFD.INFORMATION{
-                .InformationType = if (is_recv) .RECEIVE_WINDOW_SIZE else .SEND_WINDOW_SIZE,
+                .InformationType = if (is_recv)
+                    .RECEIVE_WINDOW_SIZE
+                else
+                    .SEND_WINDOW_SIZE,
                 .Information = .{ .Ulong = size },
             };
             const ctl: std.Io.Operation.DeviceIoControl = .{
@@ -315,17 +395,34 @@ pub const DgramSockOpt = struct {
                 .in = std.mem.asBytes(&info),
             };
             const res = global_io.operate(.{ .device_io_control = ctl }) catch return null;
-            return if (res.device_io_control.u.Status == .SUCCESS) null else mapStatus(res.device_io_control.u.Status);
+            if (res.device_io_control.u.Status == .SUCCESS) {
+                return null;
+            }
+            return mapStatus(res.device_io_control.u.Status);
         } else {
-            return setU32(handle, sol_socket, if (is_recv) so_rcvbuf else so_sndbuf, size);
+            const opt_name = if (is_recv) so_rcvbuf else so_sndbuf;
+            return setU32(handle, sol_socket, opt_name, size);
         }
     }
 
-    fn getBufSize(ds: *const DgramSocketObj, handle: std.Io.net.Socket.Handle, is_recv: bool, err_code: *[]const u8) ?u32 {
+    fn getBufSize(
+        ds: *const DgramSocketObj,
+        handle: std.Io.net.Socket.Handle,
+        is_recv: bool,
+        err_code: *[]const u8,
+    ) ?u32 {
         if (comptime win) {
-            if (ds.recv_thread != null) return if (is_recv) ds.recv_buf_size else ds.send_buf_size;
+            if (ds.recv_thread != null) {
+                if (is_recv) {
+                    return ds.recv_buf_size;
+                }
+                return ds.send_buf_size;
+            }
             var info = std.os.windows.AFD.INFORMATION{
-                .InformationType = if (is_recv) .RECEIVE_WINDOW_SIZE else .SEND_WINDOW_SIZE,
+                .InformationType = if (is_recv)
+                    .RECEIVE_WINDOW_SIZE
+                else
+                    .SEND_WINDOW_SIZE,
                 .Information = .{ .Ulong = 0 },
             };
             const ctl: std.Io.Operation.DeviceIoControl = .{
@@ -334,19 +431,41 @@ pub const DgramSockOpt = struct {
                 .in = std.mem.asBytes(&info),
                 .out = std.mem.asBytes(&info),
             };
-            const res = global_io.operate(.{ .device_io_control = ctl }) catch return if (is_recv) ds.recv_buf_size else ds.send_buf_size;
-            if (res.device_io_control.u.Status != .SUCCESS) return if (is_recv) ds.recv_buf_size else ds.send_buf_size;
-            return if (info.Information.Ulong > 0) info.Information.Ulong else if (is_recv) ds.recv_buf_size else ds.send_buf_size;
+            const res = global_io.operate(.{ .device_io_control = ctl }) catch {
+                return if (is_recv) ds.recv_buf_size else ds.send_buf_size;
+            };
+            if (res.device_io_control.u.Status != .SUCCESS) {
+                if (is_recv) {
+                    return ds.recv_buf_size;
+                }
+                return ds.send_buf_size;
+            }
+            if (info.Information.Ulong > 0) {
+                return info.Information.Ulong;
+            }
+            if (is_recv) {
+                return ds.recv_buf_size;
+            }
+            return ds.send_buf_size;
         } else {
             const opt = if (is_recv) so_rcvbuf else so_sndbuf;
             var val: i32 = 0;
             var len: std.posix.socklen_t = @sizeOf(i32);
-            const e = std.posix.errno(std.posix.system.getsockopt(handle, sol_socket, opt, @ptrCast(&val), &len));
+            const e = std.posix.errno(std.posix.system.getsockopt(
+                handle,
+                sol_socket,
+                opt,
+                @ptrCast(&val),
+                &len,
+            ));
             if (e != .SUCCESS) {
                 err_code.* = mapStatus(e);
                 return null;
             }
-            return if (val < 0) 0 else @intCast(val);
+            if (val < 0) {
+                return 0;
+            }
+            return @intCast(val);
         }
     }
 };

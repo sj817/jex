@@ -125,7 +125,8 @@ pub const Microtasks = struct {
 
         fn grow(q: *Kfifo) void {
             const cap = q.buf.len;
-            const nb = allocator.alloc(QueuedJob, if (cap == 0) 64 else cap << 1) catch @panic("out of memory");
+            const new_cap = if (cap == 0) 64 else cap << 1;
+            const nb = allocator.alloc(QueuedJob, new_cap) catch @panic("out of memory");
             if (cap > 0) {
                 const n = q.tail -% q.head;
                 const st = q.head & (cap - 1);
@@ -190,7 +191,11 @@ pub const Microtasks = struct {
     }
 
     fn enqueueNextTick(cb: V) void {
-        next_ticks.push(.{ .job = .{ .callback = cb }, .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null });
+        const ctx = if (comptime feat.als_diag)
+            AsyncLocalRuntime.capture()
+        else
+            null;
+        next_ticks.push(.{ .job = .{ .callback = cb }, .als_ctx = ctx });
     }
 
     fn trackUnhandled(p: *Collection) void {
@@ -210,7 +215,10 @@ pub const Microtasks = struct {
     }
 
     fn runReaction(r: Reaction, value: V, is_reject: bool) void {
-        const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(r.als_ctx) else null;
+        const prev_ctx = if (comptime feat.als_diag)
+            AsyncLocalRuntime.enter(r.als_ctx)
+        else
+            null;
         defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
         defer if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(r.als_ctx);
         if (r.async_frame) |af_col| {
@@ -225,7 +233,8 @@ pub const Microtasks = struct {
 
         const child = r.child;
         const handler = if (is_reject) r.on_rejected else r.on_fulfilled;
-        if (if (is_reject) r.on_fulfilled else r.on_rejected) |f| f.drop();
+        const unused = if (is_reject) r.on_fulfilled else r.on_rejected;
+        if (unused) |f| f.drop();
         const out = if (handler) |fn_v| blk: {
             defer fn_v.drop();
             const res = fn_v.asCall().call(&.{value});
@@ -253,7 +262,10 @@ pub const Microtasks = struct {
 
     fn runCallback(entry_q: QueuedJob) void {
         defer entry_q.drop();
-        const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(entry_q.als_ctx) else null;
+        const prev_ctx = if (comptime feat.als_diag)
+            AsyncLocalRuntime.enter(entry_q.als_ctx)
+        else
+            null;
         defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
         entry_q.job.callback.asCall().call(&.{}).drop();
     }
@@ -283,10 +295,14 @@ pub const Microtasks = struct {
     }
 
     fn finishAndCleanup() void {
-        if (!process_exiting and pending == null) for (unhandled.items) |p| if (!p.data.promise.?.handled) {
-            pending = p.data.promise.?.value.read();
-            break;
-        };
+        if (!process_exiting and pending == null) {
+            for (unhandled.items) |p| {
+                if (!p.data.promise.?.handled) {
+                    pending = p.data.promise.?.value.read();
+                    break;
+                }
+            }
+        }
         cleanup();
     }
 

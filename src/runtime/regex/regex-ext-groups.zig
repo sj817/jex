@@ -68,7 +68,10 @@ pub const RegexExt = struct {
         return isGroupStart(u) or (u >= '0' and u <= '9');
     }
 
-    fn parseGroupName(pat: []const u16, start: usize) RegexParser.ParseErr!struct { name: []u8, end_gt: usize } {
+    fn parseGroupName(
+        pat: []const u16,
+        start: usize,
+    ) RegexParser.ParseErr!struct { name: []u8, end_gt: usize } {
         if (start >= pat.len or !isGroupStart(pat[start])) return error.InvalidPattern;
         var p = start + 1;
         while (p < pat.len and isGroupPart(pat[p])) : (p += 1) {}
@@ -94,13 +97,19 @@ pub const RegexExt = struct {
     fn cloneGroupNames(names: []const ?[]u8) []?[]u8 {
         const out = allocator.alloc(?[]u8, names.len) catch @panic("out of memory");
         for (names, 0..) |gn, i| {
-            out[i] = if (gn) |s| allocator.dupe(u8, s) catch @panic("out of memory") else null;
+            out[i] = if (gn) |s|
+                allocator.dupe(u8, s) catch @panic("out of memory")
+            else
+                null;
         }
 
         return out;
     }
 
-    fn scanGroups(pat: []const u16, unicode_sets: bool) RegexParser.ParseErr!struct { names: []?[]u8, has_named: bool } {
+    fn scanGroups(
+        pat: []const u16,
+        unicode_sets: bool,
+    ) RegexParser.ParseErr!struct { names: []?[]u8, has_named: bool } {
         var names: std.ArrayList(?[]u8) = .empty;
         errdefer {
             for (names.items) |gn| if (gn) |s| allocator.free(s);
@@ -150,7 +159,10 @@ pub const RegexExt = struct {
             }
         }
 
-        return .{ .names = names.toOwnedSlice(allocator) catch @panic("out of memory"), .has_named = has_named };
+        return .{
+            .names = names.toOwnedSlice(allocator) catch @panic("out of memory"),
+            .has_named = has_named,
+        };
     }
 
     fn findNamedGroupU16(group_names: []const ?[]u8, name_u16: []const u16) ?usize {
@@ -171,7 +183,11 @@ pub const RegexExt = struct {
         return null;
     }
 
-    fn parseBackrefName(pat: []const u16, pos: *usize, group_names: []const ?[]u8) RegexParser.ParseErr!usize {
+    fn parseBackrefName(
+        pat: []const u16,
+        pos: *usize,
+        group_names: []const ?[]u8,
+    ) RegexParser.ParseErr!usize {
         if (pos.* >= pat.len or pat[pos.*] != '<') return error.InvalidPattern;
         const start = pos.* + 1;
         if (start >= pat.len or !isGroupStart(pat[start])) return error.InvalidPattern;
@@ -193,8 +209,14 @@ pub const RegexExt = struct {
                 continue;
             }
 
-            if (pat[i] == '[' and (unicode_sets or cls_depth == 0)) cls_depth += 1 else if (pat[i] == ']' and cls_depth > 0) cls_depth -= 1 else if (cls_depth == 0) {
-                if (pat[i] == '(') depth += 1 else if (pat[i] == ')') {
+            if (pat[i] == '[' and (unicode_sets or cls_depth == 0)) {
+                cls_depth += 1;
+            } else if (pat[i] == ']' and cls_depth > 0) {
+                cls_depth -= 1;
+            } else if (cls_depth == 0) {
+                if (pat[i] == '(') {
+                    depth += 1;
+                } else if (pat[i] == ')') {
                     if (depth == 0) break;
                     depth -= 1;
                 } else if (pat[i] == '|' and depth == 0) return true;
@@ -247,7 +269,11 @@ pub const RegexExt = struct {
         return buf[0..len];
     }
 
-    fn parseUnicodeProp(pat: []const u16, pos: *usize, out: *std.ArrayList(CharRange)) RegexParser.ParseErr!void {
+    fn parseUnicodeProp(
+        pat: []const u16,
+        pos: *usize,
+        out: *std.ArrayList(CharRange),
+    ) RegexParser.ParseErr!void {
         var buf: [64]u8 = undefined;
         const name = try readPropName(pat, pos, &buf);
         if (!RegexProps.appendPropRanges(name, out)) return error.InvalidPattern;

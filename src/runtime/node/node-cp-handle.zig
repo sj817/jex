@@ -10,6 +10,7 @@ const NetServerObj = _zls.NetServerObj;
 const NetSocketObj = _zls.NetSocketObj;
 const NetUnix = _zls.NetUnix;
 const NodeCpHandleAdopt = _zls.NodeCpHandleAdopt;
+const NodeCpHandlePrep = _zls.NodeCpHandlePrep;
 const NodeCpIpc = _zls.NodeCpIpc;
 const RtHelpers = _zls.RtHelpers;
 const V = _zls.V;
@@ -39,10 +40,25 @@ pub const NodeCpHandle = struct {
         const process_dup_handle: u32 = 0x0040;
         const dup_close_source: u32 = 0x0001;
         const dup_same_access: u32 = 0x0002;
-        extern "kernel32" fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) callconv(.winapi) ?std.os.windows.HANDLE;
-        extern "kernel32" fn DuplicateHandle(sP: std.os.windows.HANDLE, sH: std.os.windows.HANDLE, tP: ?std.os.windows.HANDLE, tH: ?*std.os.windows.HANDLE, acc: u32, inh: i32, opt: u32) callconv(.winapi) i32;
+        extern "kernel32" fn OpenProcess(
+            dwDesiredAccess: u32,
+            bInheritHandle: i32,
+            dwProcessId: u32,
+        ) callconv(.winapi) ?std.os.windows.HANDLE;
+        extern "kernel32" fn DuplicateHandle(
+            sP: std.os.windows.HANDLE,
+            sH: std.os.windows.HANDLE,
+            tP: ?std.os.windows.HANDLE,
+            tH: ?*std.os.windows.HANDLE,
+            acc: u32,
+            inh: i32,
+            opt: u32,
+        ) callconv(.winapi) i32;
         extern "kernel32" fn CloseHandle(hObj: std.os.windows.HANDLE) callconv(.winapi) i32;
-        extern "kernel32" fn CancelIoEx(hFile: std.os.windows.HANDLE, lpOverlapped: ?*anyopaque) callconv(.winapi) i32;
+        extern "kernel32" fn CancelIoEx(
+            hFile: std.os.windows.HANDLE,
+            lpOverlapped: ?*anyopaque,
+        ) callconv(.winapi) i32;
         extern "kernel32" fn Sleep(dwMs: u32) callconv(.winapi) void;
     } else struct {};
 
@@ -85,19 +101,29 @@ pub const NodeCpHandle = struct {
     fn parseOptsObj(v: V, keep_open: *bool) bool {
         if (v.isUndef() or v.isNil()) return true;
         if (!isPlainObj(v)) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
             return false;
         }
-        if (v.asCol().lookup("keepOpen")) |ko| if (!ko.*.isUndef()) {
-            keep_open.* = ko.truthy();
-        };
+        if (v.asCol().lookup("keepOpen")) |ko| {
+            if (!ko.*.isUndef()) {
+                keep_open.* = ko.truthy();
+            }
+        }
         return true;
     }
 
     fn parseTrailingCb(v: V, cb: *?V) bool {
         if (v.isUndef() or v.isNil()) return true;
         if (!v.isCall()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"callback\" argument must be of type function",
+            );
             return false;
         }
         cb.* = v;
@@ -124,7 +150,11 @@ pub const NodeCpHandle = struct {
         if (isSendHandle(a1)) {
             out.handle = a1.asCol();
         } else if (!a1.isUndef() and !a1.isNil()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HANDLE_TYPE", "This handle type can't be sent");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_HANDLE_TYPE",
+                "This handle type can't be sent",
+            );
             return null;
         }
 
@@ -158,12 +188,27 @@ pub const NodeCpHandle = struct {
         const port = std.mem.readInt(u16, raw[1..3], .little);
         return switch (raw[0]) {
             4 => .{ .ip4 = .{ .bytes = raw[3..7].*, .port = port } },
-            6 => .{ .ip6 = .{ .port = port, .bytes = raw[3..19].*, .interface = .{ .index = std.mem.readInt(u32, raw[19..23], .little) } } },
+            6 => .{
+                .ip6 = .{
+                    .port = port,
+                    .bytes = raw[3..19].*,
+                    .interface = .{ .index = std.mem.readInt(u32, raw[19..23], .little) },
+                },
+            },
             else => null,
         };
     }
 
-    fn encodeHeader(kind: u8, raw_h: u64, half_open: bool, is_unix: bool, addr0: ?std.Io.net.IpAddress, addr1: ?std.Io.net.IpAddress, unix_path: []const u8, unix_fs_path: []const u8) ?[]u8 {
+    fn encodeHeader(
+        kind: u8,
+        raw_h: u64,
+        half_open: bool,
+        is_unix: bool,
+        addr0: ?std.Io.net.IpAddress,
+        addr1: ?std.Io.net.IpAddress,
+        unix_path: []const u8,
+        unix_fs_path: []const u8,
+    ) ?[]u8 {
         if (unix_path.len > max_unix_path_len or unix_fs_path.len > max_unix_path_len) {
             return null;
         }
@@ -173,14 +218,18 @@ pub const NodeCpHandle = struct {
         std.mem.writeInt(u16, buf[1..3], @intCast(extra_len), .little);
         const ex = buf[frame_prefix_len..];
         std.mem.writeInt(u64, ex[0..8], raw_h, .little);
-        ex[8] = (if (half_open) flag_half_open else 0) | (if (is_unix) flag_is_unix else 0);
+        var flags: u8 = 0;
+        if (half_open) flags |= flag_half_open;
+        if (is_unix) flags |= flag_is_unix;
+        ex[8] = flags;
         encodeAddr(ex[9 .. 9 + addr_wire_len], addr0);
         encodeAddr(ex[9 + addr_wire_len .. 9 + addr_wire_len * 2], addr1);
         std.mem.writeInt(u16, ex[55..57], @intCast(unix_path.len), .little);
         std.mem.writeInt(u16, ex[57..59], @intCast(unix_fs_path.len), .little);
         if (unix_path.len > 0) @memcpy(ex[59 .. 59 + unix_path.len], unix_path);
         if (unix_fs_path.len > 0) {
-            @memcpy(ex[59 + unix_path.len .. 59 + unix_path.len + unix_fs_path.len], unix_fs_path);
+            const uf_start = 59 + unix_path.len;
+            @memcpy(ex[uf_start .. uf_start + unix_fs_path.len], unix_fs_path);
         }
         return buf;
     }
@@ -230,7 +279,16 @@ pub const NodeCpHandle = struct {
     fn dupToTarget(src_h: WinHandle, target_proc: WinHandle) ?WinHandle {
         if (comptime !is_windows) unreachable;
         var dup_h: std.os.windows.HANDLE = undefined;
-        if (WinApi.DuplicateHandle(std.os.windows.GetCurrentProcess(), src_h, target_proc, &dup_h, 0, 0, WinApi.dup_same_access) == 0) {
+        const ok = WinApi.DuplicateHandle(
+            std.os.windows.GetCurrentProcess(),
+            src_h,
+            target_proc,
+            &dup_h,
+            0,
+            0,
+            WinApi.dup_same_access,
+        );
+        if (ok == 0) {
             return null;
         }
         return dup_h;
@@ -261,7 +319,13 @@ pub const NodeCpHandle = struct {
         if (comptime !feat.net) unreachable else {
             const t = srv.accept_thread orelse return false;
             srv.stopping.store(true, .release);
-            const dummy = if (srv.unix_fs_path.len > 0) NetUnix.wakeUnixServer(srv.unix_fs_path) else wakeLoopbackAddr(srv.bound_addr).connect(global_io, .{ .mode = .stream, .protocol = .tcp }) catch null;
+            const dummy = if (srv.unix_fs_path.len > 0)
+                NetUnix.wakeUnixServer(srv.unix_fs_path)
+            else
+                wakeLoopbackAddr(srv.bound_addr).connect(global_io, .{
+                    .mode = .stream,
+                    .protocol = .tcp,
+                }) catch null;
             t.join();
             srv.accept_thread = null;
             if (dummy) |d| d.close(global_io);
@@ -269,85 +333,40 @@ pub const NodeCpHandle = struct {
         }
     }
 
-    fn prepareSocketSend(handle_col: *Collection, keep_open: bool, target_pid: u32, cached_proc: ?WinHandle) ?Prepared {
-        if (comptime !is_windows or !feat.net) unreachable;
-        const sock = handle_col.data.net_socket.?;
-        sock.io_mutex.lockUncancelable(global_io);
-        if (sock.f.destroyed or !sock.connected or sock.stream == null) {
-            sock.io_mutex.unlock(global_io);
-            _ = RtHelpers.throwCodeError("Error", "ERR_SOCKET_CLOSED", "Socket is closed");
-            return null;
-        }
-        const src_h = sock.stream.?.socket.handle;
-        const local_addr = sock.local_addr;
-        const remote_addr = sock.remote_addr;
-        const half_open = sock.f.half_open;
-        const is_unix = sock.f.is_unix;
-        sock.io_mutex.unlock(global_io);
-        const tp = acquireTargetProc(target_pid, cached_proc) orelse {
-            _ = RtHelpers.throwCodeError("Error", "ERR_IPC_CHANNEL_CLOSED", "Failed to access peer process for handle transfer");
-            return null;
-        };
-        const dup_h = dupToTarget(src_h, tp.h) orelse {
-            if (tp.owned) _ = WinApi.CloseHandle(tp.h);
-            _ = RtHelpers.throwCodeError("Error", "ERR_OPERATION_FAILED", "Failed to duplicate socket handle");
-            return null;
-        };
-        const hdr = encodeHeader(kind_socket, @intFromPtr(dup_h), half_open, is_unix, local_addr, remote_addr, &.{}, &.{}) orelse {
-            revokeInTarget(tp.h, dup_h);
-            if (tp.owned) _ = WinApi.CloseHandle(tp.h);
-            _ = Flow.throwError("RangeError", "IPC handle metadata exceeds limit");
-            return null;
-        };
-        const stopped_worker = if (!keep_open) stopSocketWorkerOnly(sock, src_h) else false;
+    const prepareSocketSend = NodeCpHandlePrep.prepareSocketSend;
+    const prepareServerSend = NodeCpHandlePrep.prepareServerSend;
 
-        return .{ .header = hdr, .handle_col = handle_col, .handle_kind = kind_socket, .keep_open = keep_open, .dup_h = dup_h, .target_proc = tp.h, .owns_target_proc = tp.owned, .stopped_worker = stopped_worker };
-    }
-
-    fn prepareServerSend(handle_col: *Collection, keep_open: bool, target_pid: u32, cached_proc: ?WinHandle) ?Prepared {
-        if (comptime !is_windows or !feat.net) unreachable;
-        const srv = handle_col.data.net_server.?;
-        if (!srv.f.listening or srv.f.closed or srv.net_server == null) {
-            _ = RtHelpers.throwCodeError("Error", "ERR_SERVER_NOT_RUNNING", "Server is not running");
-            return null;
-        }
-        const src_h = srv.net_server.?.socket.handle;
-        const is_unix = srv.unix_path.len > 0;
-        const tp = acquireTargetProc(target_pid, cached_proc) orelse {
-            _ = RtHelpers.throwCodeError("Error", "ERR_IPC_CHANNEL_CLOSED", "Failed to access peer process for handle transfer");
-            return null;
-        };
-        const dup_h = dupToTarget(src_h, tp.h) orelse {
-            if (tp.owned) _ = WinApi.CloseHandle(tp.h);
-            _ = RtHelpers.throwCodeError("Error", "ERR_OPERATION_FAILED", "Failed to duplicate server handle");
-            return null;
-        };
-        const bound_opt: ?std.Io.net.IpAddress = if (is_unix) null else srv.bound_addr;
-        const hdr = encodeHeader(kind_server, @intFromPtr(dup_h), srv.f.half_open, is_unix, bound_opt, null, srv.unix_path, srv.unix_fs_path) orelse {
-            revokeInTarget(tp.h, dup_h);
-            if (tp.owned) _ = WinApi.CloseHandle(tp.h);
-            _ = Flow.throwError("RangeError", "IPC handle metadata exceeds limit");
-            return null;
-        };
-        const stopped_accept = if (!keep_open) stopServerAcceptOnly(srv) else false;
-
-        return .{ .header = hdr, .handle_col = handle_col, .handle_kind = kind_server, .keep_open = keep_open, .dup_h = dup_h, .target_proc = tp.h, .owns_target_proc = tp.owned, .stopped_accept = stopped_accept };
-    }
-
-    fn prepareSend(handle_col: *Collection, keep_open: bool, target_pid: u32, cached_proc: if (is_windows) ?WinHandle else void) ?Prepared {
+    fn prepareSend(
+        handle_col: *Collection,
+        keep_open: bool,
+        target_pid: u32,
+        cached_proc: if (is_windows) ?WinHandle else void,
+    ) ?Prepared {
         if (comptime !feat.net) {
             _ = .{ handle_col, keep_open, target_pid, cached_proc };
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HANDLE_TYPE", "This handle type can't be sent");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_HANDLE_TYPE",
+                "This handle type can't be sent",
+            );
             return null;
         } else if (comptime !is_windows) {
             _ = .{ handle_col, keep_open, target_pid, cached_proc };
-            _ = RtHelpers.throwCodeError("Error", "ERR_OPERATION_FAILED", "Handle passing over IPC is not yet supported on this platform");
+            _ = RtHelpers.throwCodeError(
+                "Error",
+                "ERR_OPERATION_FAILED",
+                "Handle passing over IPC is not yet supported on this platform",
+            );
             return null;
         } else return switch (handle_col.kind) {
             .net_socket => prepareSocketSend(handle_col, keep_open, target_pid, cached_proc),
             .net_server => prepareServerSend(handle_col, keep_open, target_pid, cached_proc),
             else => {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HANDLE_TYPE", "This handle type can't be sent");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_HANDLE_TYPE",
+                    "This handle type can't be sent",
+                );
                 return null;
             },
         };
@@ -409,7 +428,11 @@ pub const NodeCpHandle = struct {
                 const srv = prep.handle_col.data.net_server.?;
                 if (srv.net_server != null and !srv.f.closed and srv.accept_thread == null) {
                     srv.stopping.store(false, .release);
-                    srv.accept_thread = std.Thread.spawn(.{}, NetServerObj.acceptWorker, .{srv}) catch @panic("thread spawn failed");
+                    srv.accept_thread = std.Thread.spawn(
+                        .{},
+                        NetServerObj.acceptWorker,
+                        .{srv},
+                    ) catch @panic("thread spawn failed");
                 }
             } else if (prep.stopped_worker and prep.handle_kind == kind_socket) {
                 const sock = prep.handle_col.data.net_socket.?;
@@ -420,20 +443,34 @@ pub const NodeCpHandle = struct {
                     }
                     sock.stopping.store(false, .release);
                     sock.reader_done.store(false, .release);
-                    sock.worker_thread = std.Thread.spawn(.{}, NetSocketObj.socketWorker, .{sock}) catch @panic("thread spawn failed");
+                    sock.worker_thread = std.Thread.spawn(
+                        .{},
+                        NetSocketObj.socketWorker,
+                        .{sock},
+                    ) catch @panic("thread spawn failed");
                 }
             }
         }
     }
 
-    pub fn sendHandle(pipe: *NodeCpIpc.IpcPipe, f: *NodeCpIpc.StateFlags, json_bytes: []const u8, opts: SendOpts, target_pid: u32, target_proc: if (is_windows) ?WinHandle else void) V {
+    pub fn sendHandle(
+        pipe: *NodeCpIpc.IpcPipe,
+        f: *NodeCpIpc.StateFlags,
+        json_bytes: []const u8,
+        opts: SendOpts,
+        target_pid: u32,
+        target_proc: if (is_windows) ?WinHandle else void,
+    ) V {
         var prep = prepareSend(opts.handle.?, opts.keep_open, target_pid, target_proc) orelse return .undef;
         if (prep.header.len + json_bytes.len > NodeCpIpc.max_frame_len) {
             abortSend(&prep);
             return Flow.throwError("RangeError", "IPC message exceeds maximum frame size");
         }
         pipe.w_mtx.lockUncancelable(global_io);
-        const ok = if (pipe.out_h) |h| NodeCpIpc.writeFrame(h, prep.header, json_bytes, true) else false;
+        const ok = if (pipe.out_h) |h|
+            NodeCpIpc.writeFrame(h, prep.header, json_bytes, true)
+        else
+            false;
         pipe.w_mtx.unlock(global_io);
         if (ok) commitSend(&prep) else abortSend(&prep);
         return NodeCpIpc.finishSend(ok, f, opts.cb);

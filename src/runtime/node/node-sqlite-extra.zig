@@ -1,4 +1,5 @@
-// Extended node:sqlite APIs: backup(), DatabaseSync.function/aggregate/createSession/applyChangeset, and Session.
+// Extended node:sqlite APIs: backup(), DatabaseSync.function/aggregate/createSession/applyChangeset, and
+// Session.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -47,13 +48,39 @@ pub const NodeSqliteExtra = struct {
     const FilterCb = *const fn (?*anyopaque, [*:0]const u8) callconv(.c) c_int;
     const ConflictCb = *const fn (?*anyopaque, c_int, ?*anyopaque) callconv(.c) c_int;
 
-    extern "c" fn sqlite3_backup_init(pDest: *Sqlite3, zDestName: [*:0]const u8, pSource: *Sqlite3, zSourceName: [*:0]const u8) ?*Sqlite3Backup;
+    extern "c" fn sqlite3_backup_init(
+        pDest: *Sqlite3,
+        zDestName: [*:0]const u8,
+        pSource: *Sqlite3,
+        zSourceName: [*:0]const u8,
+    ) ?*Sqlite3Backup;
     extern "c" fn sqlite3_backup_step(p: *Sqlite3Backup, nPage: c_int) c_int;
     extern "c" fn sqlite3_backup_finish(p: *Sqlite3Backup) c_int;
     extern "c" fn sqlite3_backup_remaining(p: *Sqlite3Backup) c_int;
     extern "c" fn sqlite3_backup_pagecount(p: *Sqlite3Backup) c_int;
-    extern "c" fn sqlite3_create_function_v2(db: *Sqlite3, zFunctionName: [*:0]const u8, nArg: c_int, eTextRep: c_int, pApp: ?*anyopaque, xFunc: ?FuncCb, xStep: ?FuncCb, xFinal: ?FinalCb, xDestroy: ?DestroyCb) c_int;
-    extern "c" fn sqlite3_create_window_function(db: *Sqlite3, zFunctionName: [*:0]const u8, nArg: c_int, eTextRep: c_int, pApp: ?*anyopaque, xStep: ?FuncCb, xFinal: ?FinalCb, xValue: ?FinalCb, xInverse: ?FuncCb, xDestroy: ?DestroyCb) c_int;
+    extern "c" fn sqlite3_create_function_v2(
+        db: *Sqlite3,
+        zFunctionName: [*:0]const u8,
+        nArg: c_int,
+        eTextRep: c_int,
+        pApp: ?*anyopaque,
+        xFunc: ?FuncCb,
+        xStep: ?FuncCb,
+        xFinal: ?FinalCb,
+        xDestroy: ?DestroyCb,
+    ) c_int;
+    extern "c" fn sqlite3_create_window_function(
+        db: *Sqlite3,
+        zFunctionName: [*:0]const u8,
+        nArg: c_int,
+        eTextRep: c_int,
+        pApp: ?*anyopaque,
+        xStep: ?FuncCb,
+        xFinal: ?FinalCb,
+        xValue: ?FinalCb,
+        xInverse: ?FuncCb,
+        xDestroy: ?DestroyCb,
+    ) c_int;
     extern "c" fn sqlite3_user_data(ctx: *Sqlite3Ctx) ?*anyopaque;
     extern "c" fn sqlite3_aggregate_context(ctx: *Sqlite3Ctx, nBytes: c_int) ?*anyopaque;
     extern "c" fn sqlite3_value_type(val: *Sqlite3Val) c_int;
@@ -65,16 +92,41 @@ pub const NodeSqliteExtra = struct {
     extern "c" fn sqlite3_result_null(ctx: *Sqlite3Ctx) void;
     extern "c" fn sqlite3_result_int64(ctx: *Sqlite3Ctx, val: i64) void;
     extern "c" fn sqlite3_result_double(ctx: *Sqlite3Ctx, val: f64) void;
-    extern "c" fn sqlite3_result_text(ctx: *Sqlite3Ctx, val: [*]const u8, len: c_int, dest: NodeSqlite.SqliteDestructor) void;
-    extern "c" fn sqlite3_result_blob(ctx: *Sqlite3Ctx, val: ?[*]const u8, len: c_int, dest: NodeSqlite.SqliteDestructor) void;
+    extern "c" fn sqlite3_result_text(
+        ctx: *Sqlite3Ctx,
+        val: [*]const u8,
+        len: c_int,
+        dest: NodeSqlite.SqliteDestructor,
+    ) void;
+    extern "c" fn sqlite3_result_blob(
+        ctx: *Sqlite3Ctx,
+        val: ?[*]const u8,
+        len: c_int,
+        dest: NodeSqlite.SqliteDestructor,
+    ) void;
     extern "c" fn sqlite3_result_error(ctx: *Sqlite3Ctx, msg: [*]const u8, len: c_int) void;
     extern "c" fn sqlite3_result_error_nomem(ctx: *Sqlite3Ctx) void;
     extern "c" fn sqlite3session_create(db: *Sqlite3, zDb: [*:0]const u8, ppSession: *?*Sqlite3Session) c_int;
     extern "c" fn sqlite3session_delete(pSession: *Sqlite3Session) void;
     extern "c" fn sqlite3session_attach(pSession: *Sqlite3Session, zTab: ?[*:0]const u8) c_int;
-    extern "c" fn sqlite3session_changeset(pSession: *Sqlite3Session, pnChangeset: *c_int, ppChangeset: *?*anyopaque) c_int;
-    extern "c" fn sqlite3session_patchset(pSession: *Sqlite3Session, pnPatchset: *c_int, ppPatchset: *?*anyopaque) c_int;
-    extern "c" fn sqlite3changeset_apply(db: *Sqlite3, nChangeset: c_int, pChangeset: ?*const anyopaque, xFilter: ?FilterCb, xConflict: ?ConflictCb, pCtx: ?*anyopaque) c_int;
+    extern "c" fn sqlite3session_changeset(
+        pSession: *Sqlite3Session,
+        pnChangeset: *c_int,
+        ppChangeset: *?*anyopaque,
+    ) c_int;
+    extern "c" fn sqlite3session_patchset(
+        pSession: *Sqlite3Session,
+        pnPatchset: *c_int,
+        ppPatchset: *?*anyopaque,
+    ) c_int;
+    extern "c" fn sqlite3changeset_apply(
+        db: *Sqlite3,
+        nChangeset: c_int,
+        pChangeset: ?*const anyopaque,
+        xFilter: ?FilterCb,
+        xConflict: ?ConflictCb,
+        pCtx: ?*anyopaque,
+    ) c_int;
 
     const FuncOpts = struct { flags: c_int, use_bigint: bool, varargs: bool };
 
@@ -111,8 +163,15 @@ pub const NodeSqliteExtra = struct {
         return allocator.dupeZ(u8, s) catch @panic("out of memory");
     }
 
-    fn readOptStr(obj: *Collection, key: []const u8, out: *?[]const u8, allow_nil: bool, msg: []const u8) bool {
+    fn readOptStr(
+        obj: *Collection,
+        key: []const u8,
+        out: *?[]const u8,
+        allow_nil: bool,
+        msg: []const u8,
+    ) bool {
         const sl = obj.lookup(key) orelse return true;
+
         if (sl.*.isUndef() or (allow_nil and sl.*.isNil())) return true;
         if (!sl.*.isStr()) return NodeSqlite.failBool(NodeSqlite.throwType(msg));
         out.* = sl.asStr().bytes;
@@ -146,7 +205,11 @@ pub const NodeSqliteExtra = struct {
         rc_opt.* = null;
     }
 
-    fn ensureRowCache(st: *NodeSqlite.StmtState, stmt: *NodeSqlite.Sqlite3Stmt, count: usize) *const NodeSqlite.RowCache {
+    fn ensureRowCache(
+        st: *NodeSqlite.StmtState,
+        stmt: *NodeSqlite.Sqlite3Stmt,
+        count: usize,
+    ) *const NodeSqlite.RowCache {
         if (st.row_cache) |*c| {
             if (c.col_count == count) return c;
         }
@@ -157,7 +220,13 @@ pub const NodeSqliteExtra = struct {
         var has_dups = false;
         var has_special = false;
         for (0..count) |i| {
-            const cname = if (NodeSqlite.sqlite3_column_name(stmt, @intCast(i))) |p| std.mem.span(p) else "";
+            const cname = blk: {
+                if (NodeSqlite.sqlite3_column_name(stmt, @intCast(i))) |p| {
+                    break :blk std.mem.span(p);
+                } else {
+                    break :blk "";
+                }
+            };
             var found: ?usize = null;
             for (keys.items, 0..) |kv, k| if (std.mem.eql(u8, kv.asStr().bytes, cname)) {
                 found = k;
@@ -201,7 +270,11 @@ pub const NodeSqliteExtra = struct {
                 V.drop(V.makeCol(obj));
                 return null;
             };
-            if (cache.has_dups) obj.items[cache.slot_map[i]].replace(val) else obj.items[i * 2 + 1] = val;
+            if (cache.has_dups) {
+                obj.items[cache.slot_map[i]].replace(val);
+            } else {
+                obj.items[i * 2 + 1] = val;
+            }
         }
         if (cache.has_special) {
             for (cache.key_vals) |kv| obj.noteSpecialKey(kv.asStr().bytes);
@@ -226,13 +299,18 @@ pub const NodeSqliteExtra = struct {
             NodeSqlite.SQLITE_TEXT => blk: {
                 const ptr = sqlite3_value_text(val);
                 const n = sqlite3_value_bytes(val);
-                break :blk if (ptr == null or n <= 0) str("") else RtHelpers.makeStr(ptr.?[0..@intCast(n)]);
+                if (ptr == null or n <= 0) break :blk str("");
+                break :blk RtHelpers.makeStr(ptr.?[0..@intCast(n)]);
             },
             NodeSqlite.SQLITE_BLOB => blk: {
                 const ptr = sqlite3_value_blob(val);
                 const n = sqlite3_value_bytes(val);
                 if (comptime !feat.binary) break :blk Collection.make(true, &.{});
-                const raw = if (ptr == null or n <= 0) allocator.alloc(u8, 0) catch @panic("out of memory") else allocator.dupe(u8, ptr.?[0..@intCast(n)]) catch @panic("out of memory");
+                const raw = b300: {
+                    if (ptr == null or
+                        n <= 0) break :b300 allocator.alloc(u8, 0) catch @panic("out of memory");
+                    break :b300 allocator.dupe(u8, ptr.?[0..@intCast(n)]) catch @panic("out of memory");
+                };
                 break :blk BufferBuiltin.makeFromRaw(raw, false);
             },
             else => .nil,
@@ -252,24 +330,62 @@ pub const NodeSqliteExtra = struct {
     fn setSqliteResult(sctx: *Sqlite3Ctx, val: V) void {
         switch (val.view()) {
             .nil, .undef => sqlite3_result_null(sctx),
-            .num => |n| if (std.math.isFinite(n) and @trunc(n) == n and n >= -0x1p63 and n < 0x1p63) sqlite3_result_int64(sctx, @intFromFloat(n)) else sqlite3_result_double(sctx, n),
-            .str => |s| if (s.bytes.len > NodeSqlite.max_c_int) sqlite3_result_error(sctx, "String value is too large", -1) else sqlite3_result_text(sctx, if (s.bytes.len == 0) "".ptr else s.bytes.ptr, @intCast(s.bytes.len), NodeSqlite.SQLITE_TRANSIENT),
+            .num => |n| if (std.math.isFinite(n) and @trunc(n) == n and
+                n >= -0x1p63 and n < 0x1p63) sqlite3_result_int64(
+                sctx,
+                @intFromFloat(n),
+            ) else sqlite3_result_double(sctx, n),
+            .str => |s| if (s.bytes.len > NodeSqlite.max_c_int) sqlite3_result_error(
+                sctx,
+                "String value is too large",
+                -1,
+            ) else sqlite3_result_text(
+                sctx,
+                if (s.bytes.len == 0) "".ptr else s.bytes.ptr,
+                @intCast(s.bytes.len),
+                NodeSqlite.SQLITE_TRANSIENT,
+            ),
             .collection => |c| {
                 if (comptime feat.bigint) {
                     if (c.kind == .bigint) {
-                        if (c.data.bigint.?.toI64Exact()) |i| sqlite3_result_int64(sctx, i) else sqlite3_result_error(sctx, "BigInt value is too large", -1);
-                        return;
+                        if (c.data.bigint.?.toI64Exact()) |i| {
+                            sqlite3_result_int64(sctx, i);
+                        } else {
+                            sqlite3_result_error(
+                                sctx,
+                                "BigInt value is too large",
+                                -1,
+                            );
+                            return;
+                        }
                     }
-                }
-                if (comptime feat.binary) {
-                    if (BinaryViews.extractBytes(val)) |bytes| {
-                        if (bytes.len > NodeSqlite.max_c_int) sqlite3_result_error(sctx, "Blob value is too large", -1) else sqlite3_result_blob(sctx, if (bytes.len == 0) "".ptr else bytes.ptr, @intCast(bytes.len), NodeSqlite.SQLITE_TRANSIENT);
-                        return;
+                    if (comptime feat.binary) {
+                        if (BinaryViews.extractBytes(val)) |bytes| {
+                            if (bytes.len > NodeSqlite.max_c_int) {
+                                sqlite3_result_error(sctx, "Blob value is too large", -1);
+                            } else {
+                                sqlite3_result_blob(
+                                    sctx,
+                                    if (bytes.len == 0) "".ptr else bytes.ptr,
+                                    @intCast(bytes.len),
+                                    NodeSqlite.SQLITE_TRANSIENT,
+                                );
+                            }
+                            return;
+                        }
                     }
+                    sqlite3_result_error(
+                        sctx,
+                        "Returned JavaScript value cannot be converted to a SQLite value",
+                        -1,
+                    );
                 }
-                sqlite3_result_error(sctx, "Returned JavaScript value cannot be converted to a SQLite value", -1);
             },
-            else => sqlite3_result_error(sctx, "Returned JavaScript value cannot be converted to a SQLite value", -1),
+            else => sqlite3_result_error(
+                sctx,
+                "Returned JavaScript value cannot be converted to a SQLite value",
+                -1,
+            ),
         }
     }
 
@@ -285,14 +401,21 @@ pub const NodeSqliteExtra = struct {
             }
             break :blk err.text(&buf);
         };
-        if (msg.len == 0) sqlite3_result_error(sctx, "JavaScript function threw an error", -1) else sqlite3_result_error(sctx, msg.ptr, @intCast(@min(msg.len, NodeSqlite.max_c_int)));
+        if (msg.len == 0) {
+            sqlite3_result_error(sctx, "JavaScript function threw an error", -1);
+        } else {
+            sqlite3_result_error(sctx, msg.ptr, @intCast(@min(msg.len, NodeSqlite.max_c_int)));
+        }
     }
 
     fn parseFuncOpts(opts_v: V) ?FuncOpts {
         var out = FuncOpts{ .flags = SQLITE_UTF8, .use_bigint = false, .varargs = false };
         if (opts_v.isUndef()) return out;
         if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-            return NodeSqlite.failNull(FuncOpts, NodeSqlite.throwType("The \"options\" argument must be of type object"));
+            return NodeSqlite.failNull(
+                FuncOpts,
+                NodeSqlite.throwType("The \"options\" argument must be of type object"),
+            );
         }
         const o = opts_v.asCol();
         if (NodeSqlite.parseOptBool(o, "deterministic", false) orelse return null) {
@@ -316,7 +439,8 @@ pub const NodeSqliteExtra = struct {
         const ctx: *UdfCtx = @ptrCast(@alignCast(sqlite3_user_data(sctx) orelse return));
         const argc: usize = if (argc_c > 0) @intCast(argc_c) else 0;
         var stack_args: [16]V = undefined;
-        const heap_args: ?[]V = if (argc > stack_args.len) allocator.alloc(V, argc) catch @panic("out of memory") else null;
+        const heap_args: ?[]V = if (argc > stack_args.len) allocator.alloc(V, argc) catch
+            @panic("out of memory") else null;
         defer if (heap_args) |ha| allocator.free(ha);
         const js_args = if (heap_args) |ha| ha else stack_args[0..argc];
         if (!convertSqlArgs(argv_c, argc, ctx.use_bigint, js_args)) {
@@ -343,13 +467,34 @@ pub const NodeSqliteExtra = struct {
         if (!fn_v.isCall()) {
             return NodeSqlite.throwType("The \"function\" argument must be of type function");
         }
-        const n_arg: c_int = if (opts.varargs) -1 else @intCast(if (fn_v.asCall().arity >= 64) 0 else fn_v.asCall().arity);
+        const n_arg: c_int = blk: {
+            if (opts.varargs) {
+                break :blk -1;
+            } else {
+                const a = fn_v.asCall().arity;
+                break :blk @intCast(if (a >= 64) 0 else a);
+            }
+        };
         const name_z = dupeZ(name_v.asStr().bytes);
         defer allocator.free(name_z);
         const ctx = allocator.create(UdfCtx) catch @panic("out of memory");
         ctx.* = .{ .fn_val = fn_v.read(), .use_bigint = opts.use_bigint };
-        const rc = sqlite3_create_function_v2(db.handle.?, name_z.ptr, n_arg, opts.flags, ctx, udfFunc, null, null, udfDestroy);
-        return if (rc == SQLITE_OK) .undef else NodeSqlite.throwSqliteErr(db.handle, rc, null);
+        const rc =
+            sqlite3_create_function_v2(
+                db.handle.?,
+                name_z.ptr,
+                n_arg,
+                opts.flags,
+                ctx,
+                udfFunc,
+                null,
+                null,
+                udfDestroy,
+            );
+        if (rc == SQLITE_OK) {
+            return .undef;
+        }
+        return NodeSqlite.throwSqliteErr(db.handle, rc, null);
     }
 
     const dbAggregateFn = NodeSqliteExtraOps.dbAggregateFn;

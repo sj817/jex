@@ -67,7 +67,11 @@ pub const NodeDnsExtra = struct {
             if (parsed != .ip6) return null;
             const norm = formatIp(parsed, &buf);
             if (port == 53) return RtHelpers.dupeBytes(allocator, norm);
-            return std.fmt.allocPrint(allocator, "[{s}]:{d}", .{ norm, port }) catch @panic("out of memory");
+            return std.fmt.allocPrint(
+                allocator,
+                "[{s}]:{d}",
+                .{ norm, port },
+            ) catch @panic("out of memory");
         }
 
         if (hasNoBadIpChars(s)) {
@@ -81,7 +85,11 @@ pub const NodeDnsExtra = struct {
                 const parsed = std.Io.net.Ip4Address.parse(host, 0) catch return null;
                 const norm = formatIp(.{ .ip4 = parsed }, &buf);
                 if (port == 53) return RtHelpers.dupeBytes(allocator, norm);
-                return std.fmt.allocPrint(allocator, "{s}:{d}", .{ norm, port }) catch @panic("out of memory");
+                return std.fmt.allocPrint(
+                    allocator,
+                    "{s}:{d}",
+                    .{ norm, port },
+                ) catch @panic("out of memory");
             }
         }
 
@@ -101,7 +109,11 @@ pub const NodeDnsExtra = struct {
         defer Builtins.release(args);
         const a0 = Builtins.arg(args, 0);
         if (!a0.isCol() or a0.asCol().kind != .array) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"servers\" argument must be an instance of Array");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"servers\" argument must be an instance of Array",
+            );
         }
         const items = a0.asCol().items;
         var next_list: std.ArrayList([]u8) = .empty;
@@ -109,7 +121,11 @@ pub const NodeDnsExtra = struct {
             if (!item.isStr()) {
                 for (next_list.items) |s| RtHelpers.freeBytes(allocator, s);
                 next_list.deinit(allocator);
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"servers\" entries must be of type string");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"servers\" entries must be of type string",
+                );
             }
             const norm = normalizeServerAlloc(item.asStr().bytes) orelse {
                 for (next_list.items) |s| RtHelpers.freeBytes(allocator, s);
@@ -171,33 +187,75 @@ pub const NodeDnsExtra = struct {
         defer Builtins.release(args);
         const addr_v = Builtins.arg(args, 0);
         if (!addr_v.isStr()) {
-            return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"address\" argument must be of type string");
+            return NodeDns.failArg(
+                is_promise,
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"address\" argument must be of type string",
+            );
         }
         if (!hasNoBadIpChars(addr_v.asStr().bytes)) {
-            return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'address' is invalid");
+            return NodeDns.failArg(
+                is_promise,
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The argument 'address' is invalid",
+            );
         }
         const parsed = std.Io.net.IpAddress.parse(addr_v.asStr().bytes, 0) catch {
-            return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'address' is invalid");
+            return NodeDns.failArg(
+                is_promise,
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The argument 'address' is invalid",
+            );
         };
         const port_v = Builtins.arg(args, 1);
 
         if (!port_v.isNum()) {
-            return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"port\" argument must be of type number");
+            return NodeDns.failArg(
+                is_promise,
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"port\" argument must be of type number",
+            );
         }
-        if (!std.math.isFinite(port_v.asNum()) or @trunc(port_v.asNum()) != port_v.asNum() or port_v.asNum() < 0.0 or port_v.asNum() > 65535.0) {
-            return NodeDns.failArg(is_promise, "RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
+        if (!std.math.isFinite(port_v.asNum()) or @trunc(port_v.asNum()) != port_v.asNum() or
+            port_v.asNum() < 0.0 or port_v.asNum() > 65535.0)
+        {
+            return NodeDns.failArg(
+                is_promise,
+                "RangeError",
+                "ERR_SOCKET_BAD_PORT",
+                "Port should be >= 0 and < 65536",
+            );
         }
         const port: u16 = @intFromFloat(port_v.asNum());
         const cb_v = Builtins.arg(args, 2);
 
         if (!is_promise and !cb_v.isCall()) {
-            return NodeDns.failArg(false, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            return NodeDns.failArg(
+                false,
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"callback\" argument must be of type function",
+            );
         }
         var ip_buf: [64]u8 = undefined;
         const norm_ip = formatIp(parsed, &ip_buf);
-        const host_v: V = if (eq(u8, norm_ip, "127.0.0.1") or eq(u8, norm_ip, "::1")) str("localhost") else RtHelpers.makeStr(norm_ip);
+        const host_v: V = if_blk_1: {
+            if (eq(u8, norm_ip, "127.0.0.1") or eq(u8, norm_ip, "::1")) {
+                break :if_blk_1 str("localhost");
+            }
+            break :if_blk_1 RtHelpers.makeStr(norm_ip);
+        };
         var pbuf: [16]u8 = undefined;
-        const svc_v: V = if (wellKnownService(port)) |name| str(name) else RtHelpers.makeStr(std.fmt.bufPrint(&pbuf, "{d}", .{port}) catch unreachable);
+        const svc_v: V = if_blk_2: {
+            if (wellKnownService(port)) |name| {
+                break :if_blk_2 str(name);
+            }
+            break :if_blk_2 RtHelpers.makeStr(std.fmt.bufPrint(&pbuf, "{d}", .{port}) catch unreachable);
+        };
 
         if (is_promise) {
             const p = Collection.makePromise();
@@ -233,13 +291,20 @@ pub const NodeDnsExtra = struct {
                 return .undef;
             }
         }
-        return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'order' must be one of 'ipv4first', 'ipv6first', 'verbatim'");
+        return RtHelpers.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_VALUE",
+            "The argument 'order' must be one of 'ipv4first', 'ipv6first', 'verbatim'",
+        );
     }
 
     fn receiverState(frame: Frame) ?*Collection {
         if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .object) return null;
         const sl = frame.receiver.asCol().lookup("\x00st") orelse return null;
-        return if (sl.*.isCol()) sl.asCol() else null;
+        if (sl.*.isCol()) {
+            return sl.asCol();
+        }
+        return null;
     }
 
     fn resolverGetServersFn(frame: Frame) V {
@@ -257,14 +322,22 @@ pub const NodeDnsExtra = struct {
         defer Builtins.release(frame.args);
         const a0 = Builtins.arg(frame.args, 0);
         if (!a0.isCol() or a0.asCol().kind != .array) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"servers\" argument must be an instance of Array");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"servers\" argument must be an instance of Array",
+            );
         }
         var next_vals: std.ArrayList(V) = .empty;
         defer next_vals.deinit(allocator);
         for (a0.asCol().items) |item| {
             if (!item.isStr()) {
                 Builtins.release(next_vals.items);
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"servers\" entries must be of type string");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"servers\" entries must be of type string",
+                );
             }
             const norm = normalizeServerAlloc(item.asStr().bytes) orelse {
                 Builtins.release(next_vals.items);
@@ -279,7 +352,10 @@ pub const NodeDnsExtra = struct {
     }
 
     fn resolverServers(st: *Collection) ?[]const V {
-        return if (st.items[0].asBool()) st.items[1].asCol().items else null;
+        if (st.items[0].asBool()) {
+            return st.items[1].asCol().items;
+        }
+        return null;
     }
 
     fn ResolverTypedMethod(comptime rr: DnsWire.RrType) type {
@@ -289,7 +365,12 @@ pub const NodeDnsExtra = struct {
                     Builtins.release(frame.args);
                     return Flow.throwError("TypeError", "Illegal invocation");
                 };
-                return NodeDnsRecords.resolveTyped(frame.args, rr, st.items[2].asBool(), resolverServers(st));
+                return NodeDnsRecords.resolveTyped(
+                    frame.args,
+                    rr,
+                    st.items[2].asBool(),
+                    resolverServers(st),
+                );
             }
         };
     }
@@ -320,9 +401,16 @@ pub const NodeDnsExtra = struct {
         defer Builtins.release(args);
         const opts = Builtins.arg(args, 0);
         if (!opts.isUndef() and !opts.isNil() and (!opts.isCol() or opts.asCol().kind != .object)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
         }
-        const srv_state = Collection.make(true, &.{ boolean(false), Collection.make(true, &.{}), boolean(is_promise) });
+        const srv_state = Collection.make(
+            true,
+            &.{ boolean(false), Collection.make(true, &.{}), boolean(is_promise) },
+        );
         return Collection.make(false, &.{
             str("\x00tag"),      str("DnsResolver"),
             str("\x00st"),       srv_state,

@@ -71,7 +71,13 @@ pub const NodeUtil = struct {
         return NumberBuiltin.toNumber(a) == NumberBuiltin.toNumber(b);
     }
 
-    fn deepEqTable(ta: *const MapTable, tb: *const MapTable, is_set: bool, strict: bool, seen: *std.ArrayList(Pair)) bool {
+    fn deepEqTable(
+        ta: *const MapTable,
+        tb: *const MapTable,
+        is_set: bool,
+        strict: bool,
+        seen: *std.ArrayList(Pair),
+    ) bool {
         if (ta.count != tb.count) return false;
         const matched = allocator.alloc(bool, tb.entries.items.len) catch @panic("out of memory");
         defer allocator.free(matched);
@@ -81,9 +87,12 @@ pub const NodeUtil = struct {
 
             if (strict and !ra.key.isCol()) {
                 const idx = tb.index.get(ra.key) orelse return false;
-                if (matched[idx] or (!is_set and !deepEqInner(ra.value, tb.entries.items[idx].value, strict, seen))) {
+                if (matched[idx] or
+                    (!is_set and !deepEqInner(ra.value, tb.entries.items[idx].value, strict, seen)))
+                {
                     return false;
                 }
+
                 matched[idx] = true;
                 continue;
             }
@@ -92,6 +101,7 @@ pub const NodeUtil = struct {
                 if (!rb.active or matched[j] or !deepEqInner(ra.key, rb.key, strict, seen)) {
                     continue;
                 }
+
                 if (!is_set and !deepEqInner(ra.value, rb.value, strict, seen)) continue;
                 matched[j] = true;
                 continue :outer;
@@ -99,11 +109,16 @@ pub const NodeUtil = struct {
 
             return false;
         }
+
         return true;
     }
 
     fn deepEqInner(a: V, b: V, strict: bool, seen: *std.ArrayList(Pair)) bool {
-        if (!a.isCol() or !b.isCol()) return if (strict) V.sameValue(a, b) else loosePrimEq(a, b);
+        if (!a.isCol() or !b.isCol()) {
+            if (strict) return V.sameValue(a, b);
+            return loosePrimEq(a, b);
+        }
+
         const ca = a.asCol();
         const cb = b.asCol();
 
@@ -111,6 +126,7 @@ pub const NodeUtil = struct {
         for (seen.items) |pair| {
             if (pair.a == ca.id and pair.b == cb.id) return true;
         }
+
         seen.append(allocator, .{ .a = ca.id, .b = cb.id }) catch @panic("out of memory");
         defer _ = seen.pop();
         return switch (ca.kind) {
@@ -141,7 +157,10 @@ pub const NodeUtil = struct {
                     const slot = if (ca.items[i].isStr())
                         cb.lookup(ca.items[i].asStr().bytes)
                     else if (comptime feat.symbol)
-                        (if (ca.items[i].isCol() and ca.items[i].asCol().kind == .symbol) cb.lookupSymbol(ca.items[i].asCol().data.symbol.?.id) else null)
+                        (if (ca.items[i].isCol() and ca.items[i].asCol().kind == .symbol)
+                            cb.lookupSymbol(ca.items[i].asCol().data.symbol.?.id)
+                        else
+                            null)
                     else
                         null;
                     const dest = slot orelse break :blk false;
@@ -149,12 +168,25 @@ pub const NodeUtil = struct {
                 }
                 break :blk true;
             },
-            .bigint => if (comptime feat.bigint) ca.data.bigint.?.eql(cb.data.bigint.?) else false,
-            .symbol => if (comptime feat.symbol) ca.data.symbol.?.id == cb.data.symbol.?.id else false,
-            .date => if (strict) V.sameValue(num(ca.data.time_ms), num(cb.data.time_ms)) else (std.math.isNan(ca.data.time_ms) and std.math.isNan(cb.data.time_ms)) or ca.data.time_ms == cb.data.time_ms,
-            .regexp => if (comptime feat.regex) eq(u8, ca.data.regex.?.source, cb.data.regex.?.source) and eq(u8, ca.data.regex.?.flags_str, cb.data.regex.?.flags_str) else false,
-            .bytes => (!strict or ca.data.bytes.?.is_buffer == cb.data.bytes.?.is_buffer) and eq(u8, ca.data.bytes.?.slice(), cb.data.bytes.?.slice()),
-            .typed_array => ca.data.typed_array.?.elem_kind == cb.data.typed_array.?.elem_kind and eq(u8, ca.data.typed_array.?.byteSlice(), cb.data.typed_array.?.byteSlice()),
+            .bigint => if (comptime feat.bigint)
+                ca.data.bigint.?.eql(cb.data.bigint.?)
+            else
+                false,
+            .symbol => if (comptime feat.symbol)
+                ca.data.symbol.?.id == cb.data.symbol.?.id
+            else
+                false,
+            .date => if (strict)
+                V.sameValue(num(ca.data.time_ms), num(cb.data.time_ms))
+            else
+                (std.math.isNan(ca.data.time_ms) and std.math.isNan(cb.data.time_ms)) or
+                    ca.data.time_ms == cb.data.time_ms,
+            .regexp => if (comptime feat.regex) eq(u8, ca.data.regex.?.source, cb.data.regex.?.source) and
+                eq(u8, ca.data.regex.?.flags_str, cb.data.regex.?.flags_str) else false,
+            .bytes => (!strict or ca.data.bytes.?.is_buffer == cb.data.bytes.?.is_buffer) and
+                eq(u8, ca.data.bytes.?.slice(), cb.data.bytes.?.slice()),
+            .typed_array => ca.data.typed_array.?.elem_kind == cb.data.typed_array.?.elem_kind and
+                eq(u8, ca.data.typed_array.?.byteSlice(), cb.data.typed_array.?.byteSlice()),
             .array_buffer => eq(u8, ca.data.array_buffer.?.sliceBytes(), cb.data.array_buffer.?.sliceBytes()),
             .data_view => eq(u8, ca.data.data_view.?.slice(), cb.data.data_view.?.slice()),
             .map, .set => deepEqTable(ca.data.table.?, cb.data.table.?, ca.kind == .set, strict, seen),
@@ -221,9 +253,16 @@ pub const NodeUtil = struct {
         push(out, if (s.len > 0) " ]" else "]");
     }
 
-    fn formatMapOrSet(c: *Collection, out: *std.ArrayList(u8), depth: usize, stack: *std.ArrayList(u64)) void {
+    fn formatMapOrSet(
+        c: *Collection,
+        out: *std.ArrayList(u8),
+        depth: usize,
+        stack: *std.ArrayList(u64),
+    ) void {
         const is_map = c.kind == .map;
-        if (depth > 4) return push(out, if (is_map) "[Map]" else "[Set]");
+        if (depth > 4) {
+            return push(out, if (is_map) "[Map]" else "[Set]");
+        }
         stack.append(allocator, c.id) catch @panic("out of memory");
         defer _ = stack.pop();
         const table = c.data.table.?;
@@ -242,7 +281,12 @@ pub const NodeUtil = struct {
         push(out, if (table.count > 0) " }" else "}");
     }
 
-    fn formatCollection(c: *Collection, out: *std.ArrayList(u8), depth: usize, stack: *std.ArrayList(u64)) void {
+    fn formatCollection(
+        c: *Collection,
+        out: *std.ArrayList(u8),
+        depth: usize,
+        stack: *std.ArrayList(u64),
+    ) void {
         for (stack.items) |id| {
             if (id == c.id) return push(out, "[Circular]");
         }
@@ -258,8 +302,24 @@ pub const NodeUtil = struct {
                 defer allocator.free(s);
                 push(out, s);
             },
-            .date => if (comptime feat.date) (if (std.math.isFinite(c.data.time_ms)) pushDrop(out, DateBuiltin.formatIso(c.data.time_ms)) else push(out, "Invalid Date")) else push(out, "[Date]"),
-            .regexp => if (comptime feat.regex) pushDrop(out, RegexBuiltin.formatRegex(c.data.regex.?)) else push(out, "[RegExp]"),
+            .date => {
+                if (comptime feat.date) {
+                    if (std.math.isFinite(c.data.time_ms)) {
+                        pushDrop(out, DateBuiltin.formatIso(c.data.time_ms));
+                    } else {
+                        push(out, "Invalid Date");
+                    }
+                } else {
+                    push(out, "[Date]");
+                }
+            },
+            .regexp => {
+                if (comptime feat.regex) {
+                    pushDrop(out, RegexBuiltin.formatRegex(c.data.regex.?));
+                } else {
+                    push(out, "[RegExp]");
+                }
+            },
             .bytes => formatBytes(c.data.bytes.?, out),
             .url => if (comptime feat.url) {
                 const href = c.data.url.?.formatHref();
@@ -275,7 +335,9 @@ pub const NodeUtil = struct {
                         if (ns.*.isStr()) {
                             push(out, ns.*.asStr().bytes);
                             if (c.lookup("message")) |ms| {
-                                if (ms.*.isStr() and ms.*.asStr().bytes.len > 0) pushFmt(out, ": {s}", .{ms.*.asStr().bytes});
+                                if (ms.*.isStr() and ms.*.asStr().bytes.len > 0) {
+                                    pushFmt(out, ": {s}", .{ms.*.asStr().bytes});
+                                }
                             }
                             return;
                         }
@@ -321,14 +383,26 @@ pub const NodeUtil = struct {
         }
     }
 
-    fn formatValue(v: V, out: *std.ArrayList(u8), depth: usize, stack: *std.ArrayList(u64), quote_str: bool) void {
+    fn formatValue(
+        v: V,
+        out: *std.ArrayList(u8),
+        depth: usize,
+        stack: *std.ArrayList(u64),
+        quote_str: bool,
+    ) void {
         var buf: [64]u8 = undefined;
         switch (v.view()) {
             .undef => push(out, "undefined"),
             .nil => push(out, "null"),
             .boolean => |b| push(out, if (b) "true" else "false"),
             .num => push(out, v.text(&buf)),
-            .str => |s| if (quote_str) appendQuoted(out, s.bytes) else push(out, s.bytes),
+            .str => |s| {
+                if (quote_str) {
+                    appendQuoted(out, s.bytes);
+                } else {
+                    push(out, s.bytes);
+                }
+            },
             .callable => push(out, "[Function]"),
             .collection => |c| formatCollection(c, out, depth, stack),
         }
@@ -360,22 +434,51 @@ pub const NodeUtil = struct {
             while (i < fmt.len) {
                 if (fmt[i] == '%' and i + 1 < fmt.len) {
                     const sp = fmt[i + 1];
-                    if (sp == '%' or (next_arg < args.len and std.mem.indexOfScalar(u8, "sdifjoO", sp) != null)) {
+                    if (sp == '%' or
+                        (next_arg < args.len and std.mem.indexOfScalar(u8, "sdifjoO", sp) != null))
+                    {
                         const val = if (sp == '%') V.undef else args[next_arg];
                         switch (sp) {
                             '%' => pushCh(&out, '%'),
                             's' => formatValue(val, &out, 0, &stack, false),
                             'o', 'O' => formatValue(val, &out, 0, &stack, true),
-                            'd' => push(&out, if (val.isCall() or (val.isCol() and val.asCol().kind != .date)) "NaN" else num(NumberBuiltin.toNumber(val)).text(&buf)),
-                            'i' => push(&out, if (val.isCall() or val.isCol()) "NaN" else NumberBuiltin.parseInt(&.{ val.read(), num(10) }).text(&buf)),
-                            'f' => push(&out, if (val.isCall() or val.isCol()) "NaN" else NumberBuiltin.parseFloat(&.{val.read()}).text(&buf)),
+                            'd' => push(
+                                &out,
+                                if (val.isCall() or
+                                    (val.isCol() and val.asCol().kind != .date))
+                                    "NaN"
+                                else
+                                    num(NumberBuiltin.toNumber(val)).text(&buf),
+                            ),
+                            'i' => push(
+                                &out,
+                                if (val.isCall() or
+                                    val.isCol())
+                                    "NaN"
+                                else
+                                    NumberBuiltin.parseInt(&.{ val.read(), num(10) }).text(&buf),
+                            ),
+                            'f' => push(
+                                &out,
+                                if (val.isCall() or
+                                    val.isCol())
+                                    "NaN"
+                                else
+                                    NumberBuiltin.parseFloat(&.{val.read()}).text(&buf),
+                            ),
                             'j' => {
                                 const res = JsonBuiltin.stringify(&.{val.read()});
                                 defer res.drop();
                                 if (pending != null) {
                                     Flow.caught().drop();
                                     push(&out, "[Circular]");
-                                } else push(&out, if (res.isStr()) res.asStr().bytes else "undefined");
+                                } else {
+                                    const text = if (res.isStr())
+                                        res.asStr().bytes
+                                    else
+                                        "undefined";
+                                    push(&out, text);
+                                }
                             },
                             else => unreachable,
                         }

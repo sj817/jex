@@ -159,19 +159,31 @@ pub const NodeParseArgs = struct {
         const expected = if (kind == .boolean) "boolean" else "string";
         if (multiple) {
             if (!def_v.isCol() or def_v.asCol().kind != .array) {
-                _ = throwFmt("ERR_INVALID_ARG_TYPE", "The \"options.{s}.default\" property must be an instance of Array", .{name});
+                _ = throwFmt(
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options.{s}.default\" property must be an instance of Array",
+                    .{name},
+                );
                 return false;
             }
             for (def_v.asCol().items, 0..) |el, i| {
                 if (!matchesOptKind(kind, el)) {
-                    _ = throwFmt("ERR_INVALID_ARG_TYPE", "The \"options.{s}.default[{d}]\" property must be of type {s}", .{ name, i, expected });
+                    _ = throwFmt(
+                        "ERR_INVALID_ARG_TYPE",
+                        "The \"options.{s}.default[{d}]\" property must be of type {s}",
+                        .{ name, i, expected },
+                    );
                     return false;
                 }
             }
             return true;
         }
         if (!matchesOptKind(kind, def_v)) {
-            _ = throwFmt("ERR_INVALID_ARG_TYPE", "The \"options.{s}.default\" property must be of type {s}", .{ name, expected });
+            _ = throwFmt(
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.{s}.default\" property must be of type {s}",
+                .{ name, expected },
+            );
             return false;
         }
         return true;
@@ -179,16 +191,28 @@ pub const NodeParseArgs = struct {
 
     fn parseOptSpec(cfg: *Config, name: []const u8, raw_v: V) bool {
         if (!isPlainObj(raw_v)) {
-            _ = throwFmt("ERR_INVALID_ARG_TYPE", "The \"options.{s}\" property must be of type object", .{name});
+            _ = throwFmt(
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.{s}\" property must be of type object",
+                .{name},
+            );
             return false;
         }
         const o = raw_v.asCol();
         const type_sl = o.lookup("type") orelse {
-            _ = throwFmt("ERR_INVALID_ARG_TYPE", "The \"options.{s}.type\" property must be ('string|boolean')", .{name});
+            _ = throwFmt(
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.{s}.type\" property must be ('string|boolean')",
+                .{name},
+            );
             return false;
         };
         if (!type_sl.*.isStr()) {
-            _ = throwFmt("ERR_INVALID_ARG_TYPE", "The \"options.{s}.type\" property must be ('string|boolean')", .{name});
+            _ = throwFmt(
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.{s}.type\" property must be ('string|boolean')",
+                .{name},
+            );
             return false;
         }
         const kind: OptType = if (eq(u8, type_sl.asStr().bytes, "boolean"))
@@ -196,19 +220,31 @@ pub const NodeParseArgs = struct {
         else if (eq(u8, type_sl.asStr().bytes, "string"))
             .string
         else {
-            _ = throwFmt("ERR_INVALID_ARG_TYPE", "The \"options.{s}.type\" property must be ('string|boolean')", .{name});
+            _ = throwFmt(
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.{s}.type\" property must be ('string|boolean')",
+                .{name},
+            );
             return false;
         };
         var short_opt: ?[]const u8 = null;
         if (o.lookup("short")) |sh_sl| {
             if (!sh_sl.*.isUndef()) {
                 if (!sh_sl.*.isStr()) {
-                    _ = throwFmt("ERR_INVALID_ARG_TYPE", "The \"options.{s}.short\" property must be of type string", .{name});
+                    _ = throwFmt(
+                        "ERR_INVALID_ARG_TYPE",
+                        "The \"options.{s}.short\" property must be of type string",
+                        .{name},
+                    );
                     return false;
                 }
                 const sh = sh_sl.asStr().bytes;
                 if (!isValidShort(sh)) {
-                    _ = throwFmt("ERR_INVALID_ARG_VALUE", "The property 'options.{s}.short' must be a single character and not '-'", .{name});
+                    _ = throwFmt(
+                        "ERR_INVALID_ARG_VALUE",
+                        "The property 'options.{s}.short' must be a single character and not '-'",
+                        .{name},
+                    );
                     return false;
                 }
                 if (cfg.findShort(sh) != null) {
@@ -262,7 +298,10 @@ pub const NodeParseArgs = struct {
                 appendDefaultArgv(cfg);
             } else {
                 if (!asl.*.isCol() or asl.asCol().kind != .array) {
-                    _ = throwCode("ERR_INVALID_ARG_TYPE", "The \"args\" argument must be an instance of Array");
+                    _ = throwCode(
+                        "ERR_INVALID_ARG_TYPE",
+                        "The \"args\" argument must be an instance of Array",
+                    );
                     return false;
                 }
                 for (asl.asCol().items) |el| {

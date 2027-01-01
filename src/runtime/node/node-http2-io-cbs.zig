@@ -18,7 +18,14 @@ pub const NodeHttp2IoCbs = struct {
     const eq = std.mem.eql;
     const takeList = NodeHttp2Io.takeList;
     const work_alloc = NodeHttp2Io.work_alloc;
-    pub fn onHeaderCb(user: ?*anyopaque, sid: i32, name: [*]const u8, nlen: usize, val: [*]const u8, vlen: usize) callconv(.c) void {
+    pub fn onHeaderCb(
+        user: ?*anyopaque,
+        sid: i32,
+        name: [*]const u8,
+        nlen: usize,
+        val: [*]const u8,
+        vlen: usize,
+    ) callconv(.c) void {
         const core: *ConnCore = @ptrCast(@alignCast(user.?));
         const grp = for (core.pending_hdrs.items) |*g| {
             if (g.stream_id == sid) break g;
@@ -26,7 +33,19 @@ pub const NodeHttp2IoCbs = struct {
             core.pending_hdrs.append(work_alloc, .{ .stream_id = sid }) catch @panic("out of memory");
             break :blk &core.pending_hdrs.items[core.pending_hdrs.items.len - 1];
         };
-        grp.items.append(work_alloc, .{ .name = RtHelpers.dupeBytes(work_alloc, name[0..nlen]), .value = RtHelpers.dupeBytes(work_alloc, val[0..vlen]) }) catch @panic("out of memory");
+        grp.items.append(
+            work_alloc,
+            .{
+                .name = RtHelpers.dupeBytes(
+                    work_alloc,
+                    name[0..nlen],
+                ),
+                .value = RtHelpers.dupeBytes(
+                    work_alloc,
+                    val[0..vlen],
+                ),
+            },
+        ) catch @panic("out of memory");
     }
 
     pub fn onHeadersDoneCb(user: ?*anyopaque, sid: i32, end_stream: c_int) callconv(.c) void {
@@ -36,13 +55,21 @@ pub const NodeHttp2IoCbs = struct {
             core.seen_sids.append(work_alloc, sid) catch @panic("out of memory");
             core.open_streams += 1;
         }
-        core.pushEv(.{ .kind = .headers, .stream_id = core.mapSid(sid, false), .headers = hdrs, .end_stream = end_stream != 0 });
+        core.pushEv(.{
+            .kind = .headers,
+            .stream_id = core.mapSid(sid, false),
+            .headers = hdrs,
+            .end_stream = end_stream != 0,
+        });
     }
 
     pub fn onDataCb(user: ?*anyopaque, sid: i32, data: [*]const u8, len: usize) callconv(.c) void {
         const core: *ConnCore = @ptrCast(@alignCast(user.?));
         if (len > 0) {
-            core.pushEv(.{ .kind = .data, .stream_id = core.mapSid(sid, false), .data = RtHelpers.dupeBytes(work_alloc, data[0..len]) });
+            core.pushEv(.{ .kind = .data, .stream_id = core.mapSid(sid, false), .data = RtHelpers.dupeBytes(
+                work_alloc,
+                data[0..len],
+            ) });
         }
     }
 
@@ -67,7 +94,12 @@ pub const NodeHttp2IoCbs = struct {
         const core: *ConnCore = @ptrCast(@alignCast(user.?));
         const hdrs = core.takePendingHdrs(promised_sid);
         core.open_streams += 1;
-        core.pushEv(.{ .kind = .push_promise, .stream_id = promised_sid, .last_sid = core.mapSid(parent_sid, false), .headers = hdrs });
+        core.pushEv(.{
+            .kind = .push_promise,
+            .stream_id = promised_sid,
+            .last_sid = core.mapSid(parent_sid, false),
+            .headers = hdrs,
+        });
     }
 
     pub fn onSettingsCb(user: ?*anyopaque, push_enabled: c_int) callconv(.c) void {
@@ -84,7 +116,12 @@ pub const NodeHttp2IoCbs = struct {
     pub fn tlsRecvCb(ctx: ?*anyopaque, buf: [*]u8, len: usize) callconv(.c) c_int {
         const core: *ConnCore = @ptrCast(@alignCast(ctx.?));
         if (core.stopping.load(.acquire)) return -1;
-        return @intCast(tcpRecvTimed(core.tcp_stream orelse return -1, core.win_ev, buf[0..@min(len, 16384)], poll_timeout_ms));
+        return @intCast(tcpRecvTimed(
+            core.tcp_stream orelse return -1,
+            core.win_ev,
+            buf[0..@min(len, 16384)],
+            poll_timeout_ms,
+        ));
     }
 
     pub const AcceptCore = struct {
@@ -99,7 +136,8 @@ pub const NodeHttp2IoCbs = struct {
             while (!self.stopping.load(.acquire)) {
                 const stream = self.net_server.?.accept(global_io) catch continue;
                 self.queue_mutex.lockUncancelable(global_io);
-                const ok = !self.stopping.load(.acquire) and (self.accepted.append(work_alloc, stream) catch null) != null;
+                const ok = !self.stopping.load(.acquire) and
+                    (self.accepted.append(work_alloc, stream) catch null) != null;
                 self.queue_mutex.unlock(global_io);
                 if (ok) wakeLoop() else stream.close(global_io);
             }
@@ -108,7 +146,10 @@ pub const NodeHttp2IoCbs = struct {
         fn stopAndDestroy(self: *AcceptCore) void {
             self.stopping.store(true, .release);
             if (self.accept_thread) |t| {
-                const dummy = wakeLoopback(self.bound_addr).connect(global_io, .{ .mode = .stream, .protocol = .tcp }) catch null;
+                const dummy = wakeLoopback(self.bound_addr).connect(
+                    global_io,
+                    .{ .mode = .stream, .protocol = .tcp },
+                ) catch null;
                 t.join();
                 if (dummy) |d| d.close(global_io);
             }
@@ -132,29 +173,69 @@ pub const NodeHttp2IoCbs = struct {
             const windows = std.os.windows;
             const ev = win_ev orelse return -1;
             var iosb: windows.IO_STATUS_BLOCK = std.mem.zeroes(windows.IO_STATUS_BLOCK);
-            var iovecs: [1]windows.AFD.WSABUF(.@"var") = .{.{ .buf = dst.ptr, .len = @intCast(@min(dst.len, 65536)) }};
-            const info: windows.AFD.RECV_INFO = .{ .BufferArray = &iovecs, .BufferCount = 1, .AfdFlags = .{ .NO_FAST_IO = true, .OVERLAPPED = true }, .TdiFlags = .{ .NORMAL = true } };
-            const st = windows.ntdll.NtDeviceIoControlFile(s.socket.handle, ev, null, null, &iosb, windows.IOCTL.AFD.RECEIVE, &info, @sizeOf(windows.AFD.RECV_INFO), null, 0);
+            var iovecs: [1]windows.AFD.WSABUF(.@"var") = .{.{
+                .buf = dst.ptr,
+                .len = @intCast(@min(dst.len, 65536)),
+            }};
+            const info: windows.AFD.RECV_INFO = .{
+                .BufferArray = &iovecs,
+                .BufferCount = 1,
+                .AfdFlags = .{ .NO_FAST_IO = true, .OVERLAPPED = true },
+                .TdiFlags = .{ .NORMAL = true },
+            };
+            const st = windows.ntdll.NtDeviceIoControlFile(
+                s.socket.handle,
+                ev,
+                null,
+                null,
+                &iosb,
+                windows.IOCTL.AFD.RECEIVE,
+                &info,
+                @sizeOf(windows.AFD.RECV_INFO),
+                null,
+                0,
+            );
             if (st == .SUCCESS) return @intCast(iosb.Information);
             if (st != .PENDING) return -1;
             var timeout: windows.LARGE_INTEGER = -@as(windows.LARGE_INTEGER, timeout_ms) * 10_000;
             const wst = windows.ntdll.NtWaitForSingleObject(ev, .FALSE, &timeout);
-            if (wst == .SUCCESS) return if (iosb.u.Status == .SUCCESS) @intCast(iosb.Information) else -1;
+            if (wst == .SUCCESS) {
+                if (iosb.u.Status == .SUCCESS) {
+                    return @intCast(iosb.Information);
+                } else {
+                    return -1;
+                }
+            }
             var ciosb: windows.IO_STATUS_BLOCK = std.mem.zeroes(windows.IO_STATUS_BLOCK);
             _ = windows.ntdll.NtCancelIoFileEx(s.socket.handle, &iosb, &ciosb);
             _ = windows.ntdll.NtWaitForSingleObject(ev, .FALSE, null);
             if (iosb.u.Status == .SUCCESS) return @intCast(iosb.Information);
-            return if (wst == .TIMEOUT and iosb.u.Status == .CANCELLED) -2 else -1;
+            if (wst == .TIMEOUT and iosb.u.Status == .CANCELLED) {
+                return -2;
+            }
+            return -1;
         } else {
-            var pfd = [1]std.posix.pollfd{.{ .fd = s.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+            var pfd = [1]std.posix.pollfd{.{
+                .fd = s.socket.handle,
+                .events = std.posix.POLL.IN,
+                .revents = 0,
+            }};
             if ((std.posix.poll(&pfd, timeout_ms) catch return -1) == 0) return -2;
-            const n = std.posix.read(s.socket.handle, dst) catch |err| return if (err == error.WouldBlock) -2 else -1;
+            const n = std.posix.read(
+                s.socket.handle,
+                dst,
+            ) catch |err| return if (err == error.WouldBlock)
+                -2
+            else
+                -1;
             return @intCast(n);
         }
     }
 
     pub fn resolveHost(host: []const u8, port: u16) !std.Io.net.IpAddress {
-        if (std.Io.net.IpAddress.parse(host, port)) |parsed| return parsed else |_| {}
+        if (std.Io.net.IpAddress.parse(host, port)) |parsed|
+            return parsed
+        else |_| {}
         if (std.ascii.eqlIgnoreCase(host, "localhost")) return .{ .ip4 = .loopback(port) };
         const hn = try std.Io.net.HostName.init(host);
         var res_buf: [16]std.Io.net.HostName.LookupResult = undefined;
@@ -172,15 +253,33 @@ pub const NodeHttp2IoCbs = struct {
 
     pub fn wakeLoopback(addr: std.Io.net.IpAddress) std.Io.net.IpAddress {
         return switch (addr) {
-            .ip4 => |a| if (eq(u8, &a.bytes, &.{ 0, 0, 0, 0 })) .{ .ip4 = .loopback(a.port) } else addr,
-            .ip6 => |a| if (eq(u8, &a.bytes, &([1]u8{0} ** 16))) .{ .ip6 = .loopback(a.port) } else addr,
+            .ip4 => |a| sw_blk: {
+                if (eq(u8, &a.bytes, &.{ 0, 0, 0, 0 })) {
+                    break :sw_blk .{ .ip4 = .loopback(a.port) };
+                }
+                break :sw_blk addr;
+            },
+            .ip6 => |a| sw_blk: {
+                if (eq(u8, &a.bytes, &([1]u8{0} ** 16))) {
+                    break :sw_blk .{ .ip6 = .loopback(a.port) };
+                }
+                break :sw_blk addr;
+            },
         };
     }
 
     pub fn formatIp(addr: std.Io.net.IpAddress, buf: *[64]u8) []const u8 {
         return switch (addr) {
-            .ip4 => |a| std.fmt.bufPrint(buf, "{d}.{d}.{d}.{d}", .{ a.bytes[0], a.bytes[1], a.bytes[2], a.bytes[3] }) catch unreachable,
-            .ip6 => |a| std.fmt.bufPrint(buf, "{f}", .{std.Io.net.Ip6Address.Unresolved{ .bytes = a.bytes, .interface_name = null }}) catch unreachable,
+            .ip4 => |a| std.fmt.bufPrint(
+                buf,
+                "{d}.{d}.{d}.{d}",
+                .{ a.bytes[0], a.bytes[1], a.bytes[2], a.bytes[3] },
+            ) catch unreachable,
+            .ip6 => |a| std.fmt.bufPrint(
+                buf,
+                "{f}",
+                .{std.Io.net.Ip6Address.Unresolved{ .bytes = a.bytes, .interface_name = null }},
+            ) catch unreachable,
         };
     }
 };

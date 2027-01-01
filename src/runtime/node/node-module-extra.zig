@@ -7,9 +7,9 @@ const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
 const NodeModuleExtraTs = _zls.NodeModuleExtraTs;
+const NodeModuleHooksReq = _zls.NodeModuleHooksReq;
 const NodePath = _zls.NodePath;
 const Pack = _zls.Pack;
-const ProcessBuiltin = _zls.ProcessBuiltin;
 const RtHelpers = _zls.RtHelpers;
 const String = _zls.String;
 const UrlBuiltin = _zls.UrlBuiltin;
@@ -58,7 +58,10 @@ pub const NodeModuleExtra = struct {
 
     fn dirnameSlice(p: []const u8) []const u8 {
         const d = NodePath.parseParts(p, native_win).dir;
-        return if (d.len == 0) "." else d;
+        if (d.len == 0) {
+            return ".";
+        }
+        return d;
     }
 
     fn normalizeAbsPath(p: []const u8) []u8 {
@@ -78,7 +81,10 @@ pub const NodeModuleExtra = struct {
     }
 
     fn urlHrefAlloc(v: V) ?[]u8 {
-        return if ((comptime feat.url) and v.isCol() and v.asCol().kind == .url) v.asCol().data.url.?.formatHref() else null;
+        if ((comptime feat.url) and v.isCol() and v.asCol().kind == .url) {
+            return v.asCol().data.url.?.formatHref();
+        }
+        return null;
     }
 
     fn statKind(p: []const u8) ?std.Io.File.Kind {
@@ -86,11 +92,16 @@ pub const NodeModuleExtra = struct {
     }
 
     fn isRelSpecifier(s: []const u8) bool {
-        return eq(u8, s, ".") or eq(u8, s, "..") or std.mem.startsWith(u8, s, "./") or std.mem.startsWith(u8, s, "../") or (native_win and (std.mem.startsWith(u8, s, ".\\") or std.mem.startsWith(u8, s, "..\\")));
+        return eq(u8, s, ".") or eq(u8, s, "..") or std.mem.startsWith(u8, s, "./") or
+            std.mem.startsWith(u8, s, "../") or
+            (native_win and (std.mem.startsWith(u8, s, ".\\") or std.mem.startsWith(u8, s, "..\\")));
     }
 
     fn refersToDir(s: []const u8) bool {
-        return s.len > 0 and (isSep(s[s.len - 1]) or eq(u8, s, ".") or eq(u8, s, "..") or std.mem.endsWith(u8, s, "/.") or std.mem.endsWith(u8, s, "/..") or (native_win and (std.mem.endsWith(u8, s, "\\.") or std.mem.endsWith(u8, s, "\\.."))));
+        return s.len > 0 and
+            (isSep(s[s.len - 1]) or eq(u8, s, ".") or eq(u8, s, "..") or
+                std.mem.endsWith(u8, s, "/.") or std.mem.endsWith(u8, s, "/..") or
+                (native_win and (std.mem.endsWith(u8, s, "\\.") or std.mem.endsWith(u8, s, "\\.."))));
     }
 
     fn hasUrlScheme(s: []const u8) bool {
@@ -105,7 +116,8 @@ pub const NodeModuleExtra = struct {
     }
 
     fn isNmEnd(cur: []const u8) bool {
-        return cur.len >= 12 and eq(u8, cur[cur.len - 12 ..], "node_modules") and (cur.len == 12 or isSep(cur[cur.len - 13]));
+        return cur.len >= 12 and eq(u8, cur[cur.len - 12 ..], "node_modules") and
+            (cur.len == 12 or isSep(cur[cur.len - 13]));
     }
 
     fn joinParts(parts: []const []const u8) []u8 {
@@ -128,14 +140,25 @@ pub const NodeModuleExtra = struct {
         }
         const res = UrlBuiltin.fileURLToPath(&.{RtHelpers.makeStr(raw)});
         defer res.drop();
-        return if (pending != null or !res.isStr()) null else allocator.dupe(u8, res.asStr().bytes) catch @panic("out of memory");
+        if (pending != null or !res.isStr()) {
+            return null;
+        }
+        return allocator.dupe(u8, res.asStr().bytes) catch @panic("out of memory");
     }
 
     fn pathToFileUrlAlloc(abs_path: []const u8, as_dir: bool) []u8 {
-        const arg = if (as_dir and (abs_path.len == 0 or !isSep(abs_path[abs_path.len - 1]))) String.concat(abs_path, "/") else RtHelpers.makeStr(abs_path);
+        const arg =
+            if (as_dir and (abs_path.len == 0 or
+                !isSep(abs_path[abs_path.len - 1])))
+                String.concat(abs_path, "/")
+            else
+                RtHelpers.makeStr(abs_path);
         const uv = UrlBuiltin.pathToFileURL(&.{arg});
         defer uv.drop();
-        return if (uv.isCol() and uv.asCol().kind == .url) uv.asCol().data.url.?.formatHref() else allocator.dupe(u8, abs_path) catch @panic("out of memory");
+        if (uv.isCol() and uv.asCol().kind == .url) {
+            return uv.asCol().data.url.?.formatHref();
+        }
+        return allocator.dupe(u8, abs_path) catch @panic("out of memory");
     }
 
     fn dirOfNormalized(abs: []u8, trailing: bool) []u8 {
@@ -155,13 +178,19 @@ pub const NodeModuleExtra = struct {
         if (spec.len == 0) return null;
         const s1 = std.mem.indexOfScalar(u8, spec, '/') orelse spec.len;
         const p0 = spec[0..s1];
-        if (spec[0] != '@') return if (s1 == 0 or eq(u8, p0, ".") or eq(u8, p0, "..")) null else p0;
+        if (spec[0] != '@') {
+            if (s1 == 0 or eq(u8, p0, ".") or eq(u8, p0, "..")) return null;
+            return p0;
+        }
         if (s1 <= 1 or s1 + 1 >= spec.len or eq(u8, p0, "@.") or eq(u8, p0, "@..")) {
             return null;
         }
         const rest = spec[s1 + 1 ..];
         const s2 = std.mem.indexOfScalar(u8, rest, '/') orelse rest.len;
-        return if (s2 == 0 or eq(u8, rest[0..s2], ".") or eq(u8, rest[0..s2], "..")) null else spec[0 .. s1 + 1 + s2];
+        if (s2 == 0 or eq(u8, rest[0..s2], ".") or eq(u8, rest[0..s2], "..")) {
+            return null;
+        }
+        return spec[0 .. s1 + 1 + s2];
     }
 
     fn walkUp(start_dir: []const u8, pkg_root: ?[]const u8) V {
@@ -176,8 +205,17 @@ pub const NodeModuleExtra = struct {
         var cur = start_dir;
         while (true) {
             if (pkg_nat == null or !isNmEnd(cur)) {
-                const cand = if (pkg_nat) |pn| joinParts(&.{ cur, "node_modules", pn, "package.json" }) else joinParts(&.{ cur, "package.json" });
-                if (std.Io.Dir.cwd().access(global_io, cand, .{})) |_| return String.adopt(cand) else |_| allocator.free(cand);
+                const cand = if (pkg_nat) |pn| joinParts(&.{
+                    cur,
+                    "node_modules",
+                    pn,
+                    "package.json",
+                }) else joinParts(&.{ cur, "package.json" });
+                if (std.Io.Dir.cwd().access(
+                    global_io,
+                    cand,
+                    .{},
+                )) |_| return String.adopt(cand) else |_| allocator.free(cand);
             }
             const parent = dirnameSlice(cur);
             if (eq(u8, parent, cur)) return .undef;
@@ -192,7 +230,11 @@ pub const NodeModuleExtra = struct {
             return dirOfFileUrl(href);
         }
         if (!base_v.isStr()) {
-            _ = throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"base\" argument must be of type string or an instance of URL");
+            _ = throwErr(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"base\" argument must be of type string or an instance of URL",
+            );
             return null;
         }
         const raw = base_v.asStr().bytes;
@@ -210,11 +252,23 @@ pub const NodeModuleExtra = struct {
         const base_v = Builtins.arg(args, 1);
         const spec_url = urlHrefAlloc(spec_v);
         defer if (spec_url) |u| allocator.free(u);
-        const fu: ?[]const u8 = if (spec_url) |u| u else if (spec_v.isStr() and isFileUrlStr(spec_v.asStr().bytes)) spec_v.asStr().bytes else null;
+        const fu: ?[]const u8 = blk: {
+            if (spec_url) |u| {
+                break :blk u;
+            } else if (spec_v.isStr() and isFileUrlStr(spec_v.asStr().bytes)) {
+                break :blk spec_v.asStr().bytes;
+            } else {
+                break :blk null;
+            }
+        };
         if (fu) |furl| {
             const is_u = base_v.isCol() and base_v.asCol().kind == .url;
             if (!base_v.isUndef() and !base_v.isStr() and !is_u) {
-                return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"base\" argument must be of type string or an instance of URL");
+                return throwErr(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"base\" argument must be of type string or an instance of URL",
+                );
             }
             const sd = dirOfFileUrl(furl) orelse return .undef;
             defer allocator.free(sd);
@@ -222,7 +276,11 @@ pub const NodeModuleExtra = struct {
         }
 
         if (!spec_v.isStr()) {
-            return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"specifier\" argument must be of type string or an instance of URL");
+            return throwErr(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"specifier\" argument must be of type string or an instance of URL",
+            );
         }
         const spec = spec_v.asStr().bytes;
         if (spec.len == 0) return .undef;
@@ -235,25 +293,74 @@ pub const NodeModuleExtra = struct {
         if (isRelSpecifier(spec) or isAbsPath(spec)) {
             const target = resolveAgainst(base_dir, spec);
             defer allocator.free(target);
-            return walkUp(if (refersToDir(spec) or statKind(target) == .directory) target else dirnameSlice(target), null);
+            return walkUp(
+                dir_blk: {
+                    if (refersToDir(spec) or statKind(target) == .directory) break :dir_blk target;
+                    break :dir_blk dirnameSlice(target);
+                },
+                null,
+            );
         }
-        const found = walkUp(base_dir, extractPkgRoot(spec) orelse return throwErr("Error", "ERR_MODULE_NOT_FOUND", "Cannot find package"));
-        return if (found.isUndef()) throwErr("Error", "ERR_MODULE_NOT_FOUND", "Cannot find package") else found;
+        const found =
+            walkUp(
+                base_dir,
+                extractPkgRoot(spec) orelse return throwErr(
+                    "Error",
+                    "ERR_MODULE_NOT_FOUND",
+                    "Cannot find package",
+                ),
+            );
+        if (found.isUndef()) {
+            return throwErr("Error", "ERR_MODULE_NOT_FOUND", "Cannot find package");
+        }
+        return found;
     }
 
     fn makeModuleObj(id_v: V, path_v: V, filename_v: V, parent_v: V, paths_v: V) V {
-        return Collection.make(false, &.{ str("\x00tag"), str("NodeModule"), str("id"), id_v, str("path"), path_v, str("exports"), Collection.make(false, &.{}), str("parent"), parent_v, str("filename"), filename_v, str("loaded"), boolean(false), str("children"), Collection.make(true, &.{}), str("paths"), paths_v });
+        return Collection.make(
+            false,
+            &.{
+                str("\x00tag"),
+                str("NodeModule"),
+                str("id"),
+                id_v,
+                str("path"),
+                path_v,
+                str("exports"),
+                Collection.make(false, &.{}),
+                str("parent"),
+                parent_v,
+                str("filename"),
+                filename_v,
+                str("loaded"),
+                boolean(false),
+                str("children"),
+                Collection.make(true, &.{}),
+                str("paths"),
+                paths_v,
+            },
+        );
     }
 
     fn newModule(args: []const V) V {
         defer Builtins.release(args);
         const id_arg = Builtins.arg(args, 0);
         if (!id_arg.isUndef() and !id_arg.isStr()) {
-            return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"id\" argument must be of type string");
+            return throwErr(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"id\" argument must be of type string",
+            );
         }
         const dir = dirnameSlice(if (id_arg.isStr()) id_arg.asStr().bytes else "");
         const p_arg = Builtins.arg(args, 1);
-        return makeModuleObj(if (id_arg.isStr()) id_arg.read() else str(""), if (eq(u8, dir, ".")) str(".") else RtHelpers.makeStr(dir), .nil, if (p_arg.isUndef() or p_arg.isNil()) .nil else p_arg.read(), Collection.make(true, &.{}));
+        return makeModuleObj(
+            if (id_arg.isStr()) id_arg.read() else str(""),
+            if (eq(u8, dir, ".")) str(".") else RtHelpers.makeStr(dir),
+            .nil,
+            if (p_arg.isUndef() or p_arg.isNil()) .nil else p_arg.read(),
+            Collection.make(true, &.{}),
+        );
     }
 
     fn wrapper(args: []const V) V {
@@ -271,9 +378,27 @@ pub const NodeModuleExtra = struct {
         var b1: [64]u8 = undefined;
         var bs: [64]u8 = undefined;
         const ok = use_arc and wrapper_arr.isCol() and wrapper_arr.asCol().kind == .array;
-        const s0 = if (ok) Builtins.asText(if (wrapper_arr.asCol().items.len > 0) wrapper_arr.asCol().items[0] else V.undef, &b0) else wrapper_head;
-        const s1 = if (ok) Builtins.asText(if (wrapper_arr.asCol().items.len > 1) wrapper_arr.asCol().items[1] else V.undef, &b1) else wrapper_tail;
-        return String.adopt(std.mem.concat(allocator, u8, &.{ s0, Builtins.asText(Builtins.arg(args, 0), &bs), s1 }) catch @panic("out of memory"));
+        const s0 =
+            if (ok) Builtins.asText(
+                w0_blk: {
+                    if (wrapper_arr.asCol().items.len > 0) break :w0_blk wrapper_arr.asCol().items[0];
+                    break :w0_blk V.undef;
+                },
+                &b0,
+            ) else wrapper_head;
+        const s1 =
+            if (ok) Builtins.asText(
+                w1_blk: {
+                    if (wrapper_arr.asCol().items.len > 1) break :w1_blk wrapper_arr.asCol().items[1];
+                    break :w1_blk V.undef;
+                },
+                &b1,
+            ) else wrapper_tail;
+        return String.adopt(std.mem.concat(
+            allocator,
+            u8,
+            &.{ s0, Builtins.asText(Builtins.arg(args, 0), &bs), s1 },
+        ) catch @panic("out of memory"));
     }
 
     fn nodeModulePathsVec(from: []const u8) std.ArrayList([]u8) {
@@ -304,54 +429,38 @@ pub const NodeModuleExtra = struct {
     fn nodeModulePaths(args: []const V) V {
         defer Builtins.release(args);
         const from_v = Builtins.arg(args, 0);
-        return if (!from_v.isStr()) throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"from\" argument must be of type string") else nodeModulePathsFrom(from_v.asStr().bytes);
+        if (!from_v.isStr()) {
+            return throwErr(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"from\" argument must be of type string",
+            );
+        }
+        return nodeModulePathsFrom(from_v.asStr().bytes);
     }
 
     fn constants(args: []const V) V {
         defer Builtins.release(args);
-        return Collection.make(false, &.{ str("compileCacheStatus"), Collection.make(false, &.{ str("FAILED"), num(0), str("ENABLED"), num(1), str("ALREADY_ENABLED"), num(2), str("DISABLED"), num(3) }) });
+        return Collection.make(
+            false,
+            &.{
+                str("compileCacheStatus"),
+                Collection.make(false, &.{
+                    str("FAILED"),
+                    num(0),
+                    str("ENABLED"),
+                    num(1),
+                    str("ALREADY_ENABLED"),
+                    num(2),
+                    str("DISABLED"),
+                    num(3),
+                }),
+            },
+        );
     }
 
-    fn enableCompileCache(args: []const V) V {
-        defer Builtins.release(args);
-        const a0 = Builtins.arg(args, 0);
-        var req_dir: ?[]const u8 = null;
-        if (a0.isStr()) {
-            if (a0.asStr().bytes.len > 0) req_dir = a0.asStr().bytes;
-        } else if (a0.isCol() and a0.asCol().kind == .object) {
-            if (a0.asCol().lookup("directory")) |ds| if (!ds.isUndef()) {
-                if (!ds.isStr()) {
-                    return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.directory\" property must be of type string");
-                }
-                if (ds.asStr().bytes.len > 0) req_dir = ds.asStr().bytes;
-            };
-            if (a0.asCol().lookup("portable")) |ps| {
-                if (!ps.isUndef() and !ps.isBool()) {
-                    return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.portable\" property must be of type boolean");
-                }
-            }
-        } else if (!a0.isUndef()) {
-            return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"cacheDir\" argument must be of type string or an instance of Object");
-        }
-
-        if (compile_cache_enabled) {
-            return Collection.make(false, &.{ str("status"), num(2), str("directory"), RtHelpers.makeStr(compile_cache_dir orelse "") });
-        }
-        const target = if (req_dir) |rd| normalizeAbsPath(rd) else joinParts(&.{ if (native_win) (ProcessBuiltin.envMap().get("TEMP") orelse ProcessBuiltin.envMap().get("TMP") orelse "C:\\Windows\\Temp") else (ProcessBuiltin.envMap().get("TMPDIR") orelse ProcessBuiltin.envMap().get("TMP") orelse ProcessBuiltin.envMap().get("TEMP") orelse "/tmp"), "jex-compile-cache" });
-        std.Io.Dir.cwd().createDirPath(global_io, target) catch {
-            allocator.free(target);
-            return Collection.make(false, &.{ str("status"), num(0), str("message"), str("Failed to create compile cache directory") });
-        };
-        compile_cache_dir = target;
-        compile_cache_enabled = true;
-
-        return Collection.make(false, &.{ str("status"), num(1), str("directory"), RtHelpers.makeStr(target) });
-    }
-
-    fn getCompileCacheDir(args: []const V) V {
-        defer Builtins.release(args);
-        return if (compile_cache_enabled) (if (compile_cache_dir) |d| RtHelpers.makeStr(d) else .undef) else .undef;
-    }
+    const enableCompileCache = NodeModuleHooksReq.enableCompileCache;
+    const getCompileCacheDir = NodeModuleHooksReq.getCompileCacheDir;
 
     const isId = NodeModuleExtraTs.isId;
     const kwAt = NodeModuleExtraTs.kwAt;

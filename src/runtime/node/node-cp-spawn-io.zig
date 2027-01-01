@@ -25,16 +25,24 @@ pub const CpSpawnIo = struct {
             defer Win.W.CloseHandle(ev);
             var ov = Win.OV{ .hEvent = ev };
             var n: u32 = 0;
-            if (Win.ReadFile(fh, buf.ptr, @intCast(buf.len), &n, &ov) == 0 and (Win.GetLastError() != 997 or Win.GetOverlappedResult(fh, &ov, &n, 1) == 0)) {
+            const ok = Win.ReadFile(fh, buf.ptr, @intCast(buf.len), &n, &ov) != 0;
+            const done = ok or
+                (Win.GetLastError() == 997 and
+                    Win.GetOverlappedResult(fh, &ov, &n, 1) != 0);
+            if (!done) {
                 return null;
             }
-            return if (n == 0) null else @intCast(n);
+            if (n == 0) return null;
+            return @intCast(n);
         } else if (comptime is_posix) {
             const fd = h orelse return null;
             while (true) {
                 const rc = std.posix.system.read(fd, buf.ptr, buf.len);
                 if (std.posix.errno(rc) == .INTR) continue;
-                return if (std.posix.errno(rc) == .SUCCESS and rc > 0) @intCast(rc) else null;
+                if (std.posix.errno(rc) == .SUCCESS and rc > 0) {
+                    return @intCast(rc);
+                }
+                return null;
             }
         } else return null;
     }
@@ -50,7 +58,11 @@ pub const CpSpawnIo = struct {
                 var ov = Win.OV{ .hEvent = ev };
                 var n: u32 = 0;
                 const chunk: u32 = @intCast(@min(bytes.len - off, @as(usize, 0x7fff_0000)));
-                if (Win.WriteFile(fh, bytes[off..].ptr, chunk, &n, &ov) == 0 and (Win.GetLastError() != 997 or Win.GetOverlappedResult(fh, &ov, &n, 1) == 0)) {
+                const ok = Win.WriteFile(fh, bytes[off..].ptr, chunk, &n, &ov) != 0;
+                const done = ok or
+                    (Win.GetLastError() == 997 and
+                        Win.GetOverlappedResult(fh, &ov, &n, 1) != 0);
+                if (!done) {
                     return;
                 }
                 if (n == 0) return;
@@ -107,21 +119,25 @@ pub const CpSpawnIo = struct {
             for (0..n) |i| {
                 const key = kbuf[i].asStr().bytes;
                 const ev = col.items[i];
-                if (!ev.isUndef() and !ev.isCol() and !ev.isCall() and std.process.Environ.Map.validateKeyForPut(key)) {
+                const valid_val = !ev.isUndef() and !ev.isCol() and !ev.isCall();
+                if (valid_val and std.process.Environ.Map.validateKeyForPut(key)) {
                     env_map.put(key, Builtins.asText(ev, &buf)) catch @panic("out of memory");
                 }
             }
             return env_map;
         }
+
         const order = Objects.ownIndices(col.items);
         defer allocator.free(order);
         for (order) |pos| {
             const key = col.items[pos].asStr().bytes;
             const ev = col.items[pos + 1];
-            if (!ev.isUndef() and !ev.isCol() and !ev.isCall() and std.process.Environ.Map.validateKeyForPut(key)) {
+            const valid_val = !ev.isUndef() and !ev.isCol() and !ev.isCall();
+            if (valid_val and std.process.Environ.Map.validateKeyForPut(key)) {
                 env_map.put(key, Builtins.asText(ev, &buf)) catch @panic("out of memory");
             }
         }
+
         return env_map;
     }
 
@@ -131,6 +147,11 @@ pub const CpSpawnIo = struct {
     }
 
     pub fn formatOutput(bytes: []const u8, enc: ?BufferEncoding) V {
-        return if (enc) |e| BufferBuiltin.decodeBytes(bytes, e) else BufferBuiltin.makeFromRaw(allocator.dupe(u8, bytes) catch @panic("out of memory"), true);
+        if (enc) |e| {
+            return BufferBuiltin.decodeBytes(bytes, e);
+        }
+
+        const dup = allocator.dupe(u8, bytes) catch @panic("out of memory");
+        return BufferBuiltin.makeFromRaw(dup, true);
     }
 };

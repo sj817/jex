@@ -72,7 +72,11 @@ pub const NodePunycode = struct {
     }
 
     fn digitToBasic(digit: u32) u8 {
-        return if (digit < 26) @intCast('a' + digit) else @intCast('0' + (digit - 26));
+        if (digit < 26) {
+            return @intCast('a' + digit);
+        } else {
+            return @intCast('0' + (digit - 26));
+        }
     }
 
     fn basicToDigit(ch: u8) ?u32 {
@@ -113,7 +117,11 @@ pub const NodePunycode = struct {
         defer Builtins.release(args);
         const arr = Builtins.arg(args, 0);
         if (!arr.isCol() or arr.asCol().kind != .array) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"array\" argument must be an instance of Array");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"array\" argument must be an instance of Array",
+            );
         }
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
@@ -127,7 +135,8 @@ pub const NodePunycode = struct {
                 return Flow.throwError("RangeError", "Invalid code point");
             }
             var enc: [4]u8 = undefined;
-            const len = std.unicode.utf8Encode(cp, &enc) catch return Flow.throwError("RangeError", "Invalid code point");
+            const len = std.unicode.utf8Encode(cp, &enc) catch
+                return Flow.throwError("RangeError", "Invalid code point");
             out.appendSlice(allocator, enc[0..len]) catch @panic("out of memory");
         }
         return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
@@ -164,11 +173,18 @@ pub const NodePunycode = struct {
                     var q: u32 = @intCast(delta);
                     var k: u32 = base;
                     while (true) : (k += base) {
-                        const t: u32 = if (k <= bias) tmin else if (k >= bias + tmax) tmax else k - bias;
+                        const t: u32 =
+                            if (k <= bias)
+                                tmin
+                            else if (k >= bias + tmax)
+                                tmax
+                            else
+                                k - bias;
                         if (q < t) break;
                         const q_minus_t = q - t;
                         const base_minus_t = base - t;
-                        out.append(allocator, digitToBasic(t + (q_minus_t % base_minus_t))) catch @panic("out of memory");
+                        out.append(allocator, digitToBasic(t + (q_minus_t % base_minus_t))) catch
+                            @panic("out of memory");
                         q = q_minus_t / base_minus_t;
                     }
                     out.append(allocator, digitToBasic(q)) catch @panic("out of memory");
@@ -206,7 +222,13 @@ pub const NodePunycode = struct {
                 index += 1;
                 if (digit > (max_int - i) / w) return .{ .err = .overflow };
                 i += @as(u64, digit) * w;
-                const t: u32 = if (k <= bias) tmin else if (k >= bias + tmax) tmax else k - bias;
+                const t: u32 =
+                    if (k <= bias)
+                        tmin
+                    else if (k >= bias + tmax)
+                        tmax
+                    else
+                        k - bias;
                 if (digit < t) break;
                 const base_minus_t: u64 = base - t;
                 if (w > max_int / base_minus_t) return .{ .err = .overflow };

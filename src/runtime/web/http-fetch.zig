@@ -7,11 +7,12 @@ const use_arc = _zls.use_arc;
 const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
 const EventLoop = _zls.EventLoop;
+const FetchHeader = _zls.FetchHeader;
+const FetchJob = _zls.FetchJob;
 const Flow = _zls.Flow;
 const HeadersObject = _zls.HeadersObject;
 const PromiseBuiltin = _zls.PromiseBuiltin;
 const RequestBuiltin = _zls.RequestBuiltin;
-const RequestObject = _zls.RequestObject;
 const ResponseObject = _zls.ResponseObject;
 const String = _zls.String;
 const UrlObject = _zls.UrlObject;
@@ -21,90 +22,6 @@ const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 // @jex-zls:end
-const FetchHeader = struct { name: []u8, value: []u8 };
-
-const FetchJob = struct {
-    const work_alloc = std.heap.smp_allocator;
-
-    // Main-thread ONLY handle; worker thread must never read or mutate this.
-    promise_col: ?*Collection,
-    signal_col: ?*Collection = null,
-
-    url: []u8,
-    method: []u8,
-    redirect: []u8,
-    req_headers: []FetchHeader,
-    req_body: []u8,
-    has_body: bool,
-
-    done: bool = false,
-    ok: bool = false,
-    status: u16 = 0,
-    status_text: []u8 = &.{},
-    final_url: []u8 = &.{},
-    redirected: bool = false,
-    resp_headers: std.ArrayList(FetchHeader) = .empty,
-    resp_body: []u8 = &.{},
-    err_msg: []u8 = &.{},
-
-    fn dupWork(s: []const u8) error{OutOfMemory}![]u8 {
-        return if (s.len == 0) &.{} else try work_alloc.dupe(u8, s);
-    }
-
-    fn freeWork(s: []u8) void {
-        if (s.len > 0) work_alloc.free(s);
-    }
-
-    fn createFromRequest(req: *const RequestObject, promise_col: *Collection) *FetchJob {
-        const src_hdrs = req.headers_col.data.headers.?.entries.items;
-        const req_headers: []FetchHeader = if (src_hdrs.len > 0)
-            work_alloc.alloc(FetchHeader, src_hdrs.len) catch @panic("out of memory")
-        else
-            &.{};
-        for (src_hdrs, 0..) |e, i| {
-            req_headers[i] = .{
-                .name = dupWork(e.name) catch @panic("out of memory"),
-                .value = dupWork(e.value) catch @panic("out of memory"),
-            };
-        }
-
-        const job = work_alloc.create(FetchJob) catch @panic("out of memory");
-        job.* = .{
-            .promise_col = promise_col,
-            .url = dupWork(req.url) catch @panic("out of memory"),
-            .method = dupWork(req.method) catch @panic("out of memory"),
-            .redirect = dupWork(req.redirect) catch @panic("out of memory"),
-            .req_headers = req_headers,
-            .req_body = dupWork(req.body) catch @panic("out of memory"),
-            .has_body = req.has_body,
-        };
-        return job;
-    }
-
-    fn deinitWork(self: *FetchJob) void {
-        freeWork(self.url);
-        freeWork(self.method);
-        freeWork(self.redirect);
-        for (self.req_headers) |h| {
-            freeWork(h.name);
-            freeWork(h.value);
-        }
-
-        if (self.req_headers.len > 0) work_alloc.free(self.req_headers);
-        freeWork(self.req_body);
-        freeWork(self.status_text);
-        freeWork(self.final_url);
-        for (self.resp_headers.items) |h| {
-            freeWork(h.name);
-            freeWork(h.value);
-        }
-
-        self.resp_headers.deinit(work_alloc);
-        freeWork(self.resp_body);
-        freeWork(self.err_msg);
-        work_alloc.destroy(self);
-    }
-};
 
 pub const FetchRuntime = struct {
     const work_alloc = std.heap.smp_allocator;
@@ -209,7 +126,9 @@ pub const FetchRuntime = struct {
                 if (job.done) {
                     completed.append(work_alloc, job) catch @panic("out of memory");
                 } else {
-                    if (job.promise_col != null and job.signal_col != null and job.signal_col.?.data.abort_signal.?.aborted) {
+                    if (job.promise_col != null and job.signal_col != null and
+                        job.signal_col.?.data.abort_signal.?.aborted)
+                    {
                         const p = job.promise_col.?;
                         job.promise_col = null;
                         PromiseBuiltin.rejectPromise(p, job.signal_col.?.data.abort_signal.?.reason.read());
@@ -296,7 +215,23 @@ pub const FetchBuiltin = struct {
     ) !std.http.Client.Request.Headers {
         var std_headers: std.http.Client.Request.Headers = .{};
         for (req_headers) |h| {
-            if (eq(u8, h.name, "content-type")) std_headers.content_type = .{ .override = h.value } else if (eq(u8, h.name, "host")) std_headers.host = .{ .override = h.value } else if (eq(u8, h.name, "user-agent")) std_headers.user_agent = .{ .override = h.value } else if (eq(u8, h.name, "authorization")) std_headers.authorization = .{ .override = h.value } else if (eq(u8, h.name, "connection")) std_headers.connection = .{ .override = h.value } else if (eq(u8, h.name, "accept-encoding")) std_headers.accept_encoding = .{ .override = h.value } else if (eq(u8, h.name, "transfer-encoding") or (has_content_length and eq(u8, h.name, "content-length"))) {
+            if (eq(u8, h.name, "content-type"))
+                std_headers.content_type = .{ .override = h.value }
+            else if (eq(u8, h.name, "host"))
+                std_headers.host = .{ .override = h.value }
+            else if (eq(u8, h.name, "user-agent"))
+                std_headers.user_agent = .{ .override = h.value }
+            else if (eq(u8, h.name, "authorization"))
+                std_headers.authorization = .{ .override = h.value }
+            else if (eq(u8, h.name, "connection"))
+                std_headers.connection = .{ .override = h.value }
+            else if (eq(u8, h.name, "accept-encoding"))
+                std_headers.accept_encoding = .{ .override = h.value }
+            else if (eq(u8, h.name, "transfer-encoding") or (has_content_length and eq(
+                u8,
+                h.name,
+                "content-length",
+            ))) {
                 continue;
             } else try extra.append(work_alloc, .{ .name = h.name, .value = h.value });
         }
@@ -351,7 +286,11 @@ pub const FetchBuiltin = struct {
         job.final_url = try formatFinalUrl(&req.uri, job.url, did_redirect);
     }
 
-    fn readResponseBody(job: *FetchJob, resp: *std.http.Client.Response, encoding: std.http.ContentEncoding) !void {
+    fn readResponseBody(
+        job: *FetchJob,
+        resp: *std.http.Client.Response,
+        encoding: std.http.ContentEncoding,
+    ) !void {
         const decompress_buf: []u8 = switch (encoding) {
             .identity => &.{},
             .gzip, .deflate => try work_alloc.alloc(u8, std.compress.flate.max_window_len),
@@ -387,7 +326,10 @@ pub const FetchBuiltin = struct {
         defer extra_headers.deinit(work_alloc);
         const std_headers = try buildRequestHeaders(job.req_headers, sends_body, &extra_headers);
         const redirect_behavior = parseRedirect(job.redirect);
-        const redirect_buf: []u8 = if (redirect_behavior == .unhandled) &.{} else try work_alloc.alloc(u8, 16 * 1024);
+        const redirect_buf: []u8 = if (redirect_behavior == .unhandled)
+            &.{}
+        else
+            try work_alloc.alloc(u8, 16 * 1024);
         defer if (redirect_buf.len > 0) work_alloc.free(redirect_buf);
 
         var client: std.http.Client = .{ .allocator = work_alloc, .io = global_io };
@@ -433,7 +375,10 @@ pub const FetchBuiltin = struct {
         defer Builtins.release(args);
         const promise_v = Collection.makePromise();
         if (args.len < 1) {
-            PromiseBuiltin.rejectPromise(promise_v.asCol(), Flow.makeNamedError("TypeError", str("fetch requires at least 1 argument")));
+            PromiseBuiltin.rejectPromise(
+                promise_v.asCol(),
+                Flow.makeNamedError("TypeError", str("fetch requires at least 1 argument")),
+            );
             return promise_v;
         }
 
@@ -444,12 +389,18 @@ pub const FetchBuiltin = struct {
             if (init_v.asCol().lookup("signal")) |s| {
                 if (!s.*.isUndef() and !s.*.isNil()) {
                     if (!s.*.isCol() or s.*.asCol().kind != .abort_signal) {
-                        PromiseBuiltin.rejectPromise(promise_v.asCol(), Flow.makeNamedError("TypeError", str("Expected signal to be an AbortSignal")));
+                        PromiseBuiltin.rejectPromise(
+                            promise_v.asCol(),
+                            Flow.makeNamedError("TypeError", str("Expected signal to be an AbortSignal")),
+                        );
                         return promise_v;
                     }
 
                     if (s.*.asCol().data.abort_signal.?.aborted) {
-                        PromiseBuiltin.rejectPromise(promise_v.asCol(), s.*.asCol().data.abort_signal.?.reason.read());
+                        PromiseBuiltin.rejectPromise(
+                            promise_v.asCol(),
+                            s.*.asCol().data.abort_signal.?.reason.read(),
+                        );
                         return promise_v;
                     }
 
@@ -464,7 +415,9 @@ pub const FetchBuiltin = struct {
             return promise_v;
         };
         defer req.deinit();
-        if (input.isCol() and input.asCol().kind == .http_request and input.asCol().data.http_request.?.has_body) {
+        if (input.isCol() and input.asCol().kind == .http_request and
+            input.asCol().data.http_request.?.has_body)
+        {
             input.asCol().data.http_request.?.body_used = true;
         }
 
@@ -474,7 +427,10 @@ pub const FetchBuiltin = struct {
         if (!FetchRuntime.submit(job)) {
             if (sig_col) |sc| sc.drop();
             job.deinitWork();
-            PromiseBuiltin.rejectPromise(p_col, Flow.makeNamedError("TypeError", str("fetch failed: unable to spawn worker thread")));
+            PromiseBuiltin.rejectPromise(
+                p_col,
+                Flow.makeNamedError("TypeError", str("fetch failed: unable to spawn worker thread")),
+            );
             p_col.drop();
             return promise_v;
         }

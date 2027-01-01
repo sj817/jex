@@ -114,8 +114,16 @@ pub const NodeV8 = struct {
     }
 
     fn writeErrorObj(out: *std.ArrayList(u8), c: *Collection, depth: usize) bool {
-        const name_b: []const u8 = if (c.lookup("name")) |ns| (if (ns.*.isStr()) ns.asStr().bytes else "Error") else "Error";
-        const msg_b: []const u8 = if (c.lookup("message")) |ms| (if (ms.*.isStr()) ms.asStr().bytes else "") else "";
+        const name_b: []const u8 =
+            if (c.lookup("name")) |ns|
+                (if (ns.*.isStr()) ns.asStr().bytes else "Error")
+            else
+                "Error";
+        const msg_b: []const u8 =
+            if (c.lookup("message")) |ms|
+                (if (ms.*.isStr()) ms.asStr().bytes else "")
+            else
+                "";
         writeByte(out, 0x10);
 
         if (!writeBytes(out, name_b)) return false;
@@ -415,7 +423,8 @@ pub const NodeV8 = struct {
             const es = TypedArrayObj.elemSize(kind);
             if (bytes.len % es != 0) return failDeser();
             const copy = allocator.dupe(u8, bytes) catch @panic("out of memory");
-            return Collection.makeTypedArray(TypedArrayObj.initObj(ByteStorage.adopt(copy), 0, 0, bytes.len / es, kind));
+            const st = ByteStorage.adopt(copy);
+            return Collection.makeTypedArray(TypedArrayObj.initObj(st, 0, 0, bytes.len / es, kind));
         }
         const bytes = readSlice(raw, pos) orelse return failDeser();
         const copy = allocator.dupe(u8, bytes) catch @panic("out of memory");
@@ -442,7 +451,10 @@ pub const NodeV8 = struct {
             0x08 => if (comptime feat.regex) blk: {
                 const pat = readSlice(raw, pos) orelse break :blk failDeser();
                 const flags = readSlice(raw, pos) orelse break :blk failDeser();
-                const re_v = RegexBuiltin.create(&.{ RtHelpers.makeStr(pat), RtHelpers.makeStr(flags) }, true);
+                const re_v = RegexBuiltin.create(
+                    &.{ RtHelpers.makeStr(pat), RtHelpers.makeStr(flags) },
+                    true,
+                );
                 if (pending != null) {
                     Flow.caught().drop();
                     re_v.drop();
@@ -463,7 +475,11 @@ pub const NodeV8 = struct {
     fn deserialize(args: []const V) V {
         defer Builtins.release(args);
         const raw = BinaryViews.extractBytes(Builtins.arg(args, 0)) orelse
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView",
+            );
         if (raw.len < 2 or raw[0] != header_b0 or raw[1] != header_b1)
             return Flow.throwError("Error", "Unable to deserialize cloned data.");
         var pos: usize = 2;

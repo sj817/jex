@@ -102,7 +102,8 @@ pub const AsyncIterFrom = struct {
         const st = frame.env[0].asCol();
         if (st.items[5].isUndef()) return .undef;
         if (!res.isCol() or res.asCol().kind != .object) {
-            return rejectFromAsync(st, Flow.makeNamedError("TypeError", str("Iterator result is not an object")), false);
+            const err = Flow.makeNamedError("TypeError", str("Iterator result is not an object"));
+            return rejectFromAsync(st, err, false);
         }
 
         const done_v = Collection.getBorrowed(res, str("done"));
@@ -195,7 +196,10 @@ pub const AsyncIterFrom = struct {
         if (pending != null) return null;
         const raw = if (len_v.isUndef()) 0.0 else NumberBuiltin.toNumber(len_v);
         const int_len = if (std.math.isNan(raw)) 0.0 else @trunc(raw);
-        const len: usize = if (int_len <= 0 or !std.math.isFinite(int_len)) 0 else @intFromFloat(@min(int_len, 4294967295.0));
+        const len: usize = if (int_len <= 0 or !std.math.isFinite(int_len))
+            0
+        else
+            @intFromFloat(@min(int_len, 4294967295.0));
         var pack: Pack = .{};
         defer pack.free();
         for (0..len) |i| {
@@ -212,21 +216,28 @@ pub const AsyncIterFrom = struct {
         return Collection.make(true, pack.values.items);
     }
 
-    fn arrayFromAsync(args: []const V) V {
+    pub fn arrayFromAsync(args: []const V) V {
         if (!use_arc) fail("Promise and async require ARC");
         defer Builtins.release(args);
         const items = Builtins.arg(args, 0);
         const map_v = Builtins.arg(args, 1);
         const this_arg = Builtins.arg(args, 2);
-        if (!map_v.isUndef() and !map_v.isCall())
-            return AsyncIterOps.rejectedPromise(Flow.makeNamedError("TypeError", str("Array.fromAsync mapFn must be a function")));
-        if (items.isNil() or items.isUndef())
-            return AsyncIterOps.rejectedPromise(Flow.makeNamedError("TypeError", str("Cannot convert undefined or null to object")));
+        if (!map_v.isUndef() and !map_v.isCall()) {
+            const err = Flow.makeNamedError("TypeError", str("Array.fromAsync mapFn must be a function"));
+            return AsyncIterOps.rejectedPromise(err);
+        }
+        if (items.isNil() or items.isUndef()) {
+            const err = Flow.makeNamedError("TypeError", str("Cannot convert undefined or null to object"));
+            return AsyncIterOps.rejectedPromise(err);
+        }
         if (comptime feat.symbol) {
             if (items.isCol() and items.asCol().kind == .object) {
                 if (items.asCol().lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID)) |slot| {
-                    if (!slot.isUndef() and !slot.isNil() and !slot.isCall())
-                        return AsyncIterOps.rejectedPromise(Flow.makeNamedError("TypeError", str("Symbol.asyncIterator is not a function")));
+                    if (!slot.isUndef() and !slot.isNil() and !slot.isCall()) {
+                        const msg = "Symbol.asyncIterator is not a function";
+                        const err = Flow.makeNamedError("TypeError", str(msg));
+                        return AsyncIterOps.rejectedPromise(err);
+                    }
                 }
             }
         }
@@ -239,8 +250,11 @@ pub const AsyncIterFrom = struct {
             if (items.isCol() and items.asCol().kind == .object) {
                 if (comptime feat.symbol) {
                     if (items.asCol().lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| {
-                        if (!slot.isUndef() and !slot.isNil() and !slot.isCall())
-                            return AsyncIterOps.rejectedPromise(Flow.makeNamedError("TypeError", str("Symbol.iterator is not a function")));
+                        if (!slot.isUndef() and !slot.isNil() and !slot.isCall()) {
+                            const msg = "Symbol.iterator is not a function";
+                            const err = Flow.makeNamedError("TypeError", str(msg));
+                            return AsyncIterOps.rejectedPromise(err);
+                        }
                     }
                 }
 
@@ -258,7 +272,14 @@ pub const AsyncIterFrom = struct {
         }
 
         const out_p = Collection.makePromise();
-        const st = Collection.make(true, &.{ iter_v, Collection.make(true, &.{}), map_v.read(), this_arg.read(), num(0), out_p.read() });
+        const st = Collection.make(true, &.{
+            iter_v,
+            Collection.make(true, &.{}),
+            map_v.read(),
+            this_arg.read(),
+            num(0),
+            out_p.read(),
+        });
         defer st.drop();
         pumpFromAsync(st.asCol());
         return out_p;

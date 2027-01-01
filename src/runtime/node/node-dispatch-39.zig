@@ -1,4 +1,5 @@
-// Stage 11 (alpha.39) builtin dispatcher for FS, Process, Util, PerfHooks, HTTP Agent, Net, WorkerThreads, and Crypto ML-KEM.
+// Stage 11 (alpha.39) builtin dispatcher for FS, Process, Util, PerfHooks,
+// HTTP Agent, Net, WorkerThreads, and Crypto ML-KEM.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -39,8 +40,11 @@ pub const NodeDispatch39 = struct {
 
     fn callFs(comptime name: []const u8, args: []const V) ?V {
         if (comptime !feat.fs_os) return null;
+
         if (comptime eq(u8, name, "fs_fchmodSync")) return NodeFs39.fchmodSync(args);
+
         if (comptime eq(u8, name, "fs_fdatasyncSync")) return NodeFs39.fdatasyncSync(args);
+
         if (comptime eq(u8, name, "fs_chownSync")) return NodeFs39.chownSync(args);
         if (comptime eq(u8, name, "fs_fchownSync")) return NodeFs39.fchownSync(args);
         if (comptime eq(u8, name, "fs_lchownSync")) return NodeFs39.lchownSync(args);
@@ -399,7 +403,10 @@ pub const NodeDispatch39 = struct {
             }
             if (comptime eq(u8, name, "process_get_send")) {
                 Builtins.release(args);
-                return if (NodeCpIpc.processHasChannel()) Callable.make(procSendThunk, 1, 0x464b_0099, &.{}) else .undef;
+                if (NodeCpIpc.processHasChannel()) {
+                    return Callable.make(procSendThunk, 1, 0x464b_0099, &.{});
+                }
+                return .undef;
             }
         }
 

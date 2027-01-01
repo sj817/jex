@@ -102,7 +102,11 @@ pub const UrlObject = struct {
             return allocator.dupe(u8, self.hostname) catch @panic("out of memory");
         }
 
-        return std.mem.concat(allocator, u8, &.{ self.hostname, ":", self.port }) catch @panic("out of memory");
+        return std.mem.concat(
+            allocator,
+            u8,
+            &.{ self.hostname, ":", self.port },
+        ) catch @panic("out of memory");
     }
 
     fn formatOrigin(self: *const UrlObject) []u8 {
@@ -119,7 +123,10 @@ pub const UrlObject = struct {
         const s = sp.serialize();
         defer allocator.free(s);
         self.has_empty_query = false;
-        replace(&self.search, if (s.len == 0) dupe("") else std.mem.concat(allocator, u8, &.{ "?", s }) catch @panic("out of memory"));
+        replace(&self.search, if (s.len == 0)
+            dupe("")
+        else
+            std.mem.concat(allocator, u8, &.{ "?", s }) catch @panic("out of memory"));
     }
 
     fn syncToParams(self: *UrlObject) void {
@@ -137,7 +144,8 @@ pub const UrlParse = struct {
     const throwErr = RtHelpers.throwCodeError;
 
     fn hasTupleOrigin(p: []const u8) bool {
-        return eq(u8, p, "http:") or eq(u8, p, "https:") or eq(u8, p, "ws:") or eq(u8, p, "wss:") or eq(u8, p, "ftp:");
+        return eq(u8, p, "http:") or eq(u8, p, "https:") or eq(u8, p, "ws:") or eq(u8, p, "wss:") or
+            eq(u8, p, "ftp:");
     }
 
     fn isSpecial(p: []const u8) bool {
@@ -147,7 +155,10 @@ pub const UrlParse = struct {
     fn defaultPort(p: []const u8) ?[]const u8 {
         if (eq(u8, p, "http:") or eq(u8, p, "ws:")) return "80";
         if (eq(u8, p, "https:") or eq(u8, p, "wss:")) return "443";
-        return if (eq(u8, p, "ftp:")) "21" else null;
+        return if (eq(u8, p, "ftp:"))
+            "21"
+        else
+            null;
     }
 
     fn isSchemeChar(c: u8) bool {
@@ -159,7 +170,8 @@ pub const UrlParse = struct {
     }
 
     fn isSlashPair(s: []const u8, special: bool) bool {
-        return s.len >= 2 and (s[0] == '/' or (special and s[0] == '\\')) and (s[1] == '/' or (special and s[1] == '\\'));
+        return s.len >= 2 and (s[0] == '/' or (special and s[0] == '\\')) and
+            (s[1] == '/' or (special and s[1] == '\\'));
     }
 
     fn cleanInput(raw: []const u8) []u8 {
@@ -186,7 +198,10 @@ pub const UrlParse = struct {
 
     fn normalizePath(raw: []const u8, special: bool, is_file: bool) []u8 {
         const leading = special or (raw.len > 0 and raw[0] == '/');
-        const body = if (raw.len > 0 and (raw[0] == '/' or (special and raw[0] == '\\'))) raw[1..] else raw;
+        const body = if (raw.len > 0 and (raw[0] == '/' or (special and raw[0] == '\\')))
+            raw[1..]
+        else
+            raw;
         if (!leading and body.len == 0) return dupe("");
         var segs: std.ArrayList([]u8) = .empty;
         defer {
@@ -201,11 +216,14 @@ pub const UrlParse = struct {
             const seg = body[pos..end];
             const last = end == body.len;
             const single = eq(u8, seg, ".") or std.ascii.eqlIgnoreCase(seg, "%2e");
-            const double = eq(u8, seg, "..") or std.ascii.eqlIgnoreCase(seg, ".%2e") or std.ascii.eqlIgnoreCase(seg, "%2e.") or std.ascii.eqlIgnoreCase(seg, "%2e%2e");
+            const double = eq(u8, seg, "..") or std.ascii.eqlIgnoreCase(seg, ".%2e") or
+                std.ascii.eqlIgnoreCase(seg, "%2e.") or std.ascii.eqlIgnoreCase(seg, "%2e%2e");
             if (single) {
                 if (last) segs.append(allocator, dupe("")) catch @panic("out of memory");
             } else if (double) {
-                if (segs.items.len > 0 and !(is_file and segs.items.len == 1 and isWinDriveSeg(segs.items[0]))) {
+                if (segs.items.len > 0 and !(is_file and segs.items.len == 1 and
+                    isWinDriveSeg(segs.items[0])))
+                {
                     const popped = segs.pop().?;
                     if (popped.len > 0) allocator.free(popped);
                 }
@@ -264,7 +282,8 @@ pub const UrlParse = struct {
 
         if (raw[0] == '[') {
             if (raw.len < 4 or raw[raw.len - 1] != ']') return null;
-            for (raw[1 .. raw.len - 1]) |c| if (BufferBuiltin.hexNibble(c) == null and c != ':' and c != '.') return null;
+            for (raw[1 .. raw.len - 1]) |c|
+                if (BufferBuiltin.hexNibble(c) == null and c != ':' and c != '.') return null;
             const out = allocator.alloc(u8, raw.len) catch @panic("out of memory");
             for (raw, 0..) |c, i| out[i] = std.ascii.toLower(c);
             return out;
@@ -338,7 +357,13 @@ pub const UrlParse = struct {
         return true;
     }
 
-    fn applyOptPart(slot: *[]u8, empty_flag: *bool, val: ?[]const u8, prefix: []const u8, mode: SearchParams.EncodeSet) void {
+    fn applyOptPart(
+        slot: *[]u8,
+        empty_flag: *bool,
+        val: ?[]const u8,
+        prefix: []const u8,
+        mode: SearchParams.EncodeSet,
+    ) void {
         const v = val orelse {
             replace(slot, dupe(""));
             empty_flag.* = false;
@@ -368,7 +393,10 @@ pub const UrlParse = struct {
         const parts = splitBodyQueryHash(rest);
         const special = isSpecial(u.protocol);
         const is_file = eq(u8, u.protocol, "file:");
-        applyOptPart(&u.search, &u.has_empty_query, parts.query, "?", if (special) .special_query else .query);
+        applyOptPart(&u.search, &u.has_empty_query, parts.query, "?", if (special)
+            .special_query
+        else
+            .query);
         applyOptPart(&u.hash, &u.has_empty_hash, parts.hash, "#", .fragment);
         if (!is_file and !special and !std.mem.startsWith(u8, parts.body, "//")) {
             replace(&u.pathname, SearchParams.percentEncode(parts.body, .c0));
@@ -396,7 +424,10 @@ pub const UrlParse = struct {
             }
         }
 
-        replace(&u.pathname, if (special or b.len > 0) normalizePath(b, special, is_file) else dupe(""));
+        replace(&u.pathname, if (special or b.len > 0)
+            normalizePath(b, special, is_file)
+        else
+            dupe(""));
         return u;
     }
 
@@ -405,7 +436,10 @@ pub const UrlParse = struct {
         const is_file = eq(u8, base.protocol, "file:");
         if (cleaned.len == 0 or cleaned[0] == '#') {
             const u = base.clone();
-            applyOptPart(&u.hash, &u.has_empty_hash, if (cleaned.len == 0) null else cleaned[1..], "#", .fragment);
+            applyOptPart(&u.hash, &u.has_empty_hash, if (cleaned.len == 0)
+                null
+            else
+                cleaned[1..], "#", .fragment);
             return u;
         }
 
@@ -413,7 +447,10 @@ pub const UrlParse = struct {
         if (isSlashPair(cleaned, special)) return parseAbsolute(dupe(base.protocol), cleaned);
         const u = base.clone();
         const parts = splitBodyQueryHash(cleaned);
-        applyOptPart(&u.search, &u.has_empty_query, parts.query, "?", if (special) .special_query else .query);
+        applyOptPart(&u.search, &u.has_empty_query, parts.query, "?", if (special)
+            .special_query
+        else
+            .query);
         applyOptPart(&u.hash, &u.has_empty_hash, parts.hash, "#", .fragment);
         if (cleaned[0] == '?') return u;
         const root_rel = parts.body.len > 0 and (parts.body[0] == '/' or (special and parts.body[0] == '\\'));
@@ -436,7 +473,11 @@ pub const UrlParse = struct {
         defer allocator.free(cleaned);
         if (parseSchemePrefix(cleaned)) |sp| {
             if (base) |b| {
-                if (isSpecial(sp.proto) and !eq(u8, sp.proto, "file:") and eq(u8, sp.proto, b.protocol) and !isSlashPair(sp.rest, true)) {
+                if (isSpecial(sp.proto) and !eq(u8, sp.proto, "file:") and eq(
+                    u8,
+                    sp.proto,
+                    b.protocol,
+                ) and !isSlashPair(sp.rest, true)) {
                     allocator.free(sp.proto);
                     return parseRelative(sp.rest, b);
                 }
@@ -445,7 +486,10 @@ pub const UrlParse = struct {
             return parseAbsolute(sp.proto, sp.rest);
         }
 
-        return if (base) |b| parseRelative(cleaned, b) else null;
+        return if (base) |b|
+            parseRelative(cleaned, b)
+        else
+            null;
     }
 };
 // @jex-rt:end

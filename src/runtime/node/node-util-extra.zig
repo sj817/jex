@@ -31,30 +31,54 @@ pub const NodeUtilExtra = struct {
     const ErrRow = struct { code: i64, name: []const u8 };
 
     const styles = [_]StyleSpec{
-        .{ .name = "reset", .open = "0", .close = "0" },            .{ .name = "bold", .open = "1", .close = "22" },
-        .{ .name = "dim", .open = "2", .close = "22" },             .{ .name = "italic", .open = "3", .close = "23" },
-        .{ .name = "underline", .open = "4", .close = "24" },       .{ .name = "blink", .open = "5", .close = "25" },
-        .{ .name = "inverse", .open = "7", .close = "27" },         .{ .name = "hidden", .open = "8", .close = "28" },
-        .{ .name = "strikethrough", .open = "9", .close = "29" },   .{ .name = "doubleunderline", .open = "21", .close = "24" },
-        .{ .name = "framed", .open = "51", .close = "54" },         .{ .name = "overlined", .open = "53", .close = "55" },
-        .{ .name = "black", .open = "30", .close = "39" },          .{ .name = "red", .open = "31", .close = "39" },
-        .{ .name = "green", .open = "32", .close = "39" },          .{ .name = "yellow", .open = "33", .close = "39" },
-        .{ .name = "blue", .open = "34", .close = "39" },           .{ .name = "magenta", .open = "35", .close = "39" },
-        .{ .name = "cyan", .open = "36", .close = "39" },           .{ .name = "white", .open = "37", .close = "39" },
-        .{ .name = "gray", .open = "90", .close = "39" },           .{ .name = "grey", .open = "90", .close = "39" },
-        .{ .name = "blackBright", .open = "90", .close = "39" },    .{ .name = "redBright", .open = "91", .close = "39" },
-        .{ .name = "greenBright", .open = "92", .close = "39" },    .{ .name = "yellowBright", .open = "93", .close = "39" },
-        .{ .name = "blueBright", .open = "94", .close = "39" },     .{ .name = "magentaBright", .open = "95", .close = "39" },
-        .{ .name = "cyanBright", .open = "96", .close = "39" },     .{ .name = "whiteBright", .open = "97", .close = "39" },
-        .{ .name = "bgBlack", .open = "40", .close = "49" },        .{ .name = "bgRed", .open = "41", .close = "49" },
-        .{ .name = "bgGreen", .open = "42", .close = "49" },        .{ .name = "bgYellow", .open = "43", .close = "49" },
-        .{ .name = "bgBlue", .open = "44", .close = "49" },         .{ .name = "bgMagenta", .open = "45", .close = "49" },
-        .{ .name = "bgCyan", .open = "46", .close = "49" },         .{ .name = "bgWhite", .open = "47", .close = "49" },
-        .{ .name = "bgGray", .open = "100", .close = "49" },        .{ .name = "bgGrey", .open = "100", .close = "49" },
-        .{ .name = "bgBlackBright", .open = "100", .close = "49" }, .{ .name = "bgRedBright", .open = "101", .close = "49" },
-        .{ .name = "bgGreenBright", .open = "102", .close = "49" }, .{ .name = "bgYellowBright", .open = "103", .close = "49" },
-        .{ .name = "bgBlueBright", .open = "104", .close = "49" },  .{ .name = "bgMagentaBright", .open = "105", .close = "49" },
-        .{ .name = "bgCyanBright", .open = "106", .close = "49" },  .{ .name = "bgWhiteBright", .open = "107", .close = "49" },
+        .{ .name = "reset", .open = "0", .close = "0" },
+        .{ .name = "bold", .open = "1", .close = "22" },
+        .{ .name = "dim", .open = "2", .close = "22" },
+        .{ .name = "italic", .open = "3", .close = "23" },
+        .{ .name = "underline", .open = "4", .close = "24" },
+        .{ .name = "blink", .open = "5", .close = "25" },
+        .{ .name = "inverse", .open = "7", .close = "27" },
+        .{ .name = "hidden", .open = "8", .close = "28" },
+        .{ .name = "strikethrough", .open = "9", .close = "29" },
+        .{ .name = "doubleunderline", .open = "21", .close = "24" },
+        .{ .name = "framed", .open = "51", .close = "54" },
+        .{ .name = "overlined", .open = "53", .close = "55" },
+        .{ .name = "black", .open = "30", .close = "39" },
+        .{ .name = "red", .open = "31", .close = "39" },
+        .{ .name = "green", .open = "32", .close = "39" },
+        .{ .name = "yellow", .open = "33", .close = "39" },
+        .{ .name = "blue", .open = "34", .close = "39" },
+        .{ .name = "magenta", .open = "35", .close = "39" },
+        .{ .name = "cyan", .open = "36", .close = "39" },
+        .{ .name = "white", .open = "37", .close = "39" },
+        .{ .name = "gray", .open = "90", .close = "39" },
+        .{ .name = "grey", .open = "90", .close = "39" },
+        .{ .name = "blackBright", .open = "90", .close = "39" },
+        .{ .name = "redBright", .open = "91", .close = "39" },
+        .{ .name = "greenBright", .open = "92", .close = "39" },
+        .{ .name = "yellowBright", .open = "93", .close = "39" },
+        .{ .name = "blueBright", .open = "94", .close = "39" },
+        .{ .name = "magentaBright", .open = "95", .close = "39" },
+        .{ .name = "cyanBright", .open = "96", .close = "39" },
+        .{ .name = "whiteBright", .open = "97", .close = "39" },
+        .{ .name = "bgBlack", .open = "40", .close = "49" },
+        .{ .name = "bgRed", .open = "41", .close = "49" },
+        .{ .name = "bgGreen", .open = "42", .close = "49" },
+        .{ .name = "bgYellow", .open = "43", .close = "49" },
+        .{ .name = "bgBlue", .open = "44", .close = "49" },
+        .{ .name = "bgMagenta", .open = "45", .close = "49" },
+        .{ .name = "bgCyan", .open = "46", .close = "49" },
+        .{ .name = "bgWhite", .open = "47", .close = "49" },
+        .{ .name = "bgGray", .open = "100", .close = "49" },
+        .{ .name = "bgGrey", .open = "100", .close = "49" },
+        .{ .name = "bgBlackBright", .open = "100", .close = "49" },
+        .{ .name = "bgRedBright", .open = "101", .close = "49" },
+        .{ .name = "bgGreenBright", .open = "102", .close = "49" },
+        .{ .name = "bgYellowBright", .open = "103", .close = "49" },
+        .{ .name = "bgBlueBright", .open = "104", .close = "49" },
+        .{ .name = "bgMagentaBright", .open = "105", .close = "49" },
+        .{ .name = "bgCyanBright", .open = "106", .close = "49" },
+        .{ .name = "bgWhiteBright", .open = "107", .close = "49" },
     };
 
     const win_errors = [_]ErrRow{
@@ -90,18 +114,42 @@ pub const NodeUtilExtra = struct {
     };
 
     const posix_errors = [_]ErrRow{
-        .{ .code = -1, .name = "EPERM" },          .{ .code = -2, .name = "ENOENT" },        .{ .code = -3, .name = "ESRCH" },
-        .{ .code = -4, .name = "EINTR" },          .{ .code = -5, .name = "EIO" },           .{ .code = -6, .name = "ENXIO" },
-        .{ .code = -7, .name = "E2BIG" },          .{ .code = -8, .name = "ENOEXEC" },       .{ .code = -9, .name = "EBADF" },
-        .{ .code = -10, .name = "ECHILD" },        .{ .code = -11, .name = "EAGAIN" },       .{ .code = -12, .name = "ENOMEM" },
-        .{ .code = -13, .name = "EACCES" },        .{ .code = -14, .name = "EFAULT" },       .{ .code = -16, .name = "EBUSY" },
-        .{ .code = -17, .name = "EEXIST" },        .{ .code = -18, .name = "EXDEV" },        .{ .code = -19, .name = "ENODEV" },
-        .{ .code = -20, .name = "ENOTDIR" },       .{ .code = -21, .name = "EISDIR" },       .{ .code = -22, .name = "EINVAL" },
-        .{ .code = -23, .name = "ENFILE" },        .{ .code = -24, .name = "EMFILE" },       .{ .code = -25, .name = "ENOTTY" },
-        .{ .code = -27, .name = "EFBIG" },         .{ .code = -28, .name = "ENOSPC" },       .{ .code = -29, .name = "ESPIPE" },
-        .{ .code = -30, .name = "EROFS" },         .{ .code = -31, .name = "EMLINK" },       .{ .code = -32, .name = "EPIPE" },
-        .{ .code = -34, .name = "ERANGE" },        .{ .code = -36, .name = "ENAMETOOLONG" }, .{ .code = -38, .name = "ENOSYS" },
-        .{ .code = -39, .name = "ENOTEMPTY" },     .{ .code = -40, .name = "ELOOP" },        .{ .code = -110, .name = "ETIMEDOUT" },
+        .{ .code = -1, .name = "EPERM" },
+        .{ .code = -2, .name = "ENOENT" },
+        .{ .code = -3, .name = "ESRCH" },
+        .{ .code = -4, .name = "EINTR" },
+        .{ .code = -5, .name = "EIO" },
+        .{ .code = -6, .name = "ENXIO" },
+        .{ .code = -7, .name = "E2BIG" },
+        .{ .code = -8, .name = "ENOEXEC" },
+        .{ .code = -9, .name = "EBADF" },
+        .{ .code = -10, .name = "ECHILD" },
+        .{ .code = -11, .name = "EAGAIN" },
+        .{ .code = -12, .name = "ENOMEM" },
+        .{ .code = -13, .name = "EACCES" },
+        .{ .code = -14, .name = "EFAULT" },
+        .{ .code = -16, .name = "EBUSY" },
+        .{ .code = -17, .name = "EEXIST" },
+        .{ .code = -18, .name = "EXDEV" },
+        .{ .code = -19, .name = "ENODEV" },
+        .{ .code = -20, .name = "ENOTDIR" },
+        .{ .code = -21, .name = "EISDIR" },
+        .{ .code = -22, .name = "EINVAL" },
+        .{ .code = -23, .name = "ENFILE" },
+        .{ .code = -24, .name = "EMFILE" },
+        .{ .code = -25, .name = "ENOTTY" },
+        .{ .code = -27, .name = "EFBIG" },
+        .{ .code = -28, .name = "ENOSPC" },
+        .{ .code = -29, .name = "ESPIPE" },
+        .{ .code = -30, .name = "EROFS" },
+        .{ .code = -31, .name = "EMLINK" },
+        .{ .code = -32, .name = "EPIPE" },
+        .{ .code = -34, .name = "ERANGE" },
+        .{ .code = -36, .name = "ENAMETOOLONG" },
+        .{ .code = -38, .name = "ENOSYS" },
+        .{ .code = -39, .name = "ENOTEMPTY" },
+        .{ .code = -40, .name = "ELOOP" },
+        .{ .code = -110, .name = "ETIMEDOUT" },
         .{ .code = -111, .name = "ECONNREFUSED" },
     };
 
@@ -119,24 +167,37 @@ pub const NodeUtilExtra = struct {
         }
 
         if (ProcessBuiltin.envMap().get("NODE_DISABLE_COLORS") != null) return false;
+
         if (ProcessBuiltin.envMap().get("FORCE_COLOR")) |v| return !eq(u8, v, "0");
         const tty_v = NodeTty.isatty(&.{num(1)});
+
         defer tty_v.drop();
+
         return tty_v.asBool();
     }
 
     fn parseValidateStream(opts_v: V) ?bool {
         if (opts_v.isUndef()) return true;
+
         if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
 
             return null;
         }
         const slot = opts_v.asCol().lookup("validateStream") orelse return true;
+
         if (slot.*.isUndef()) return true;
 
         if (!slot.*.isBool()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.validateStream\" property must be of type boolean");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.validateStream\" property must be of type boolean",
+            );
             return null;
         }
 
@@ -146,23 +207,39 @@ pub const NodeUtilExtra = struct {
     fn collectFormats(fmt_v: V, out: *std.ArrayList(StyleSpec)) bool {
         if (fmt_v.isStr()) {
             const sp = findStyle(fmt_v.asStr().bytes) orelse {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'format' is invalid");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_VALUE",
+                    "The argument 'format' is invalid",
+                );
                 return false;
             };
             out.append(allocator, sp) catch @panic("out of memory");
             return true;
         }
         if (!fmt_v.isCol() or fmt_v.asCol().kind != .array) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"format\" argument must be of type string or an instance of Array");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"format\" argument must be of type string or an instance of Array",
+            );
             return false;
         }
         for (fmt_v.asCol().items) |item| {
             if (!item.isStr()) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"format\" argument must be of type string or an instance of Array");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"format\" argument must be of type string or an instance of Array",
+                );
                 return false;
             }
             const sp = findStyle(item.asStr().bytes) orelse {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'format' is invalid");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_VALUE",
+                    "The argument 'format' is invalid",
+                );
                 return false;
             };
             out.append(allocator, sp) catch @panic("out of memory");
@@ -174,7 +251,11 @@ pub const NodeUtilExtra = struct {
         defer Builtins.release(args);
         const text_v = Builtins.arg(args, 1);
         if (!text_v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"text\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"text\" argument must be of type string",
+            );
         }
         const validate_stream = parseValidateStream(Builtins.arg(args, 2)) orelse return .undef;
         var specs: std.ArrayList(StyleSpec) = .empty;
@@ -224,15 +305,27 @@ pub const NodeUtilExtra = struct {
         defer Builtins.release(args);
         const fn_v = Builtins.arg(args, 0);
         if (!fn_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"fn\" argument must be of type function",
+            );
         }
         const msg_v = Builtins.arg(args, 1);
         if (!msg_v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"msg\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"msg\" argument must be of type string",
+            );
         }
         const code_v = Builtins.arg(args, 2);
         if (!code_v.isUndef() and !code_v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"code\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"code\" argument must be of type string",
+            );
         }
         const state = Collection.make(true, &.{boolean(false)});
         return Callable.make(deprecateWrapper, 64, 0, &.{ fn_v.read(), msg_v.read(), code_v.read(), state });
@@ -242,18 +335,32 @@ pub const NodeUtilExtra = struct {
         defer Builtins.release(args);
         const err_v = Builtins.arg(args, 0);
         if (!err_v.isNum()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"err\" argument must be of type number");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"err\" argument must be of type number",
+            );
         }
         const x = err_v.asNum();
         if (!std.math.isFinite(x) or @trunc(x) != x or x >= 0.0 or x < -9007199254740991.0) {
-            return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"err\" is out of range. It must be a negative integer.");
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"err\" is out of range. It must be a negative integer.",
+            );
         }
         const err_i: i64 = @intFromFloat(x);
-        const table: []const ErrRow = if (builtin.os.tag == .windows) &win_errors else &posix_errors;
+        const table: []const ErrRow =
+            if (builtin.os.tag == .windows)
+                &win_errors
+            else
+                &posix_errors;
         for (table) |row| {
             if (row.code == err_i) return str(row.name);
         }
-        return String.adopt(std.fmt.allocPrint(allocator, "Unknown system error {d}", .{err_i}) catch @panic("out of memory"));
+        const msg = std.fmt.allocPrint(allocator, "Unknown system error {d}", .{err_i}) catch
+            @panic("out of memory");
+        return String.adopt(msg);
     }
 };
 
@@ -262,12 +369,19 @@ pub const NodeUtilTypesExtra = struct {
 
     fn isTyped(v: V, comptime kind: TypedArrayObj.ElemKind) bool {
         if (comptime !feat.binary) return false;
-        return v.isCol() and v.asCol().kind == .typed_array and v.asCol().data.typed_array.?.elem_kind == kind;
+        return v.isCol() and v.asCol().kind == .typed_array and
+            v.asCol().data.typed_array.?.elem_kind == kind;
     }
 
     fn checkValue(comptime name: []const u8, v: V) ?bool {
-        if (comptime eq(u8, name, "isWeakMap")) return if (comptime feat.weak) v.isCol() and v.asCol().kind == .weak_map else false;
-        if (comptime eq(u8, name, "isWeakSet")) return if (comptime feat.weak) v.isCol() and v.asCol().kind == .weak_set else false;
+        if (comptime eq(u8, name, "isWeakMap")) {
+            if (comptime feat.weak) return v.isCol() and v.asCol().kind == .weak_map;
+            return false;
+        }
+        if (comptime eq(u8, name, "isWeakSet")) {
+            if (comptime feat.weak) return v.isCol() and v.asCol().kind == .weak_set;
+            return false;
+        }
         if (comptime eq(u8, name, "isAsyncFunction")) {
             return v.isCall() and (v.asCall().fn_kind == .async_fn or v.asCall().fn_kind == .async_gen_fn);
         }
@@ -276,7 +390,8 @@ pub const NodeUtilTypesExtra = struct {
         }
         if (comptime eq(u8, name, "isGeneratorObject")) {
             return if (comptime feat.async_rt) v.isCol() and v.asCol().kind == .async_frame and
-                (v.asCol().data.async_frame.?.gen_mode == .sync_gen or v.asCol().data.async_frame.?.gen_mode == .async_gen) else false;
+                (v.asCol().data.async_frame.?.gen_mode == .sync_gen or
+                    v.asCol().data.async_frame.?.gen_mode == .async_gen) else false;
         }
         if (comptime eq(u8, name, "isMapIterator")) {
             return v.isCol() and v.asCol().kind == .iterator and
@@ -300,13 +415,26 @@ pub const NodeUtilTypesExtra = struct {
             if (comptime eq(u8, name, spec[0])) return isTyped(v, spec[1]);
         }
         if (comptime eq(u8, name, "isKeyObject")) {
-            return if (comptime feat.crypto_asym) v.isCol() and v.asCol().kind == .crypto_key and !v.asCol().data.crypto_key.?.is_web_key else false;
+            if (comptime feat.crypto_asym) {
+                return v.isCol() and v.asCol().kind == .crypto_key and
+                    !v.asCol().data.crypto_key.?.is_web_key;
+            } else {
+                return false;
+            }
         }
         if (comptime eq(u8, name, "isCryptoKey")) {
-            return if (comptime feat.crypto_asym) v.isCol() and v.asCol().kind == .crypto_key and v.asCol().data.crypto_key.?.is_web_key else false;
+            if (comptime feat.crypto_asym) {
+                return v.isCol() and v.asCol().kind == .crypto_key and v.asCol().data.crypto_key.?.is_web_key;
+            } else {
+                return false;
+            }
         }
-        if (comptime eq(u8, name, "isProxy")) return if (comptime feat.proxy) ProxyOps.isProxy(v) else false;
-        if (comptime eq(u8, name, "isArgumentsObject") or eq(u8, name, "isExternal") or eq(u8, name, "isModuleNamespaceObject") or
+        if (comptime eq(u8, name, "isProxy")) {
+            if (comptime feat.proxy) return ProxyOps.isProxy(v);
+            return false;
+        }
+        if (comptime eq(u8, name, "isArgumentsObject") or eq(u8, name, "isExternal") or
+            eq(u8, name, "isModuleNamespaceObject") or
             eq(u8, name, "isSharedArrayBuffer"))
         {
             return false;

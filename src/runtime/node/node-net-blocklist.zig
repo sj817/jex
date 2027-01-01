@@ -88,13 +88,21 @@ pub const NetBlockListObj = struct {
             return addrToBytes(parsed);
         }
         if (!addr_v.isStr()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"address\" argument must be of type string or an instance of SocketAddress");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"address\" argument must be of type string or an instance of SocketAddress",
+            );
             return null;
         }
         var is_v6 = false;
         if (!type_v.isUndef()) {
             if (!type_v.isStr()) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"type\" argument must be of type string");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"type\" argument must be of type string",
+                );
                 return null;
             }
             if (std.ascii.eqlIgnoreCase(type_v.asStr().bytes, "ipv4")) {
@@ -102,7 +110,11 @@ pub const NetBlockListObj = struct {
             } else if (std.ascii.eqlIgnoreCase(type_v.asStr().bytes, "ipv6")) {
                 is_v6 = true;
             } else {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'type' must be 'ipv4' or 'ipv6'");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_VALUE",
+                    "The argument 'type' must be 'ipv4' or 'ipv6'",
+                );
                 return null;
             }
         }
@@ -111,7 +123,11 @@ pub const NetBlockListObj = struct {
             return null;
         };
         if ((parsed == .ip6) != is_v6) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_IP_ADDRESS", "IP address does not match family");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_IP_ADDRESS",
+                "IP address does not match family",
+            );
             return null;
         }
         return addrToBytes(parsed);
@@ -243,13 +259,24 @@ pub const NetBlockListObj = struct {
         const start = parseAddrArg(Builtins.arg(args, 0), type_v) orelse return .undef;
         const end = parseAddrArg(Builtins.arg(args, 1), type_v) orelse return .undef;
         if (start.is_v6 != end.is_v6) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "start and end addresses must have the same family");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "start and end addresses must have the same family",
+            );
         }
         const len: usize = if (start.is_v6) 16 else 4;
         if (std.mem.order(u8, start.ip[0..len], end.ip[0..len]) == .gt) {
-            return RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", "start address must be less than or equal to end address");
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_INVALID_ARG_VALUE",
+                "start address must be less than or equal to end address",
+            );
         }
-        self.rules.append(allocator, .{ .range = .{ .is_v6 = start.is_v6, .start = start.ip, .end = end.ip } }) catch @panic("out of memory");
+        self.rules.append(
+            allocator,
+            .{ .range = .{ .is_v6 = start.is_v6, .start = start.ip, .end = end.ip } },
+        ) catch @panic("out of memory");
         return .undef;
     }
 
@@ -258,16 +285,31 @@ pub const NetBlockListObj = struct {
         const addr = parseAddrArg(Builtins.arg(args, 0), Builtins.arg(args, 2)) orelse return .undef;
         const prefix_v = Builtins.arg(args, 1);
         if (!prefix_v.isNum()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"prefix\" argument must be of type number");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"prefix\" argument must be of type number",
+            );
         }
         const max_p: f64 = if (addr.is_v6) 128.0 else 32.0;
-        if (!std.math.isFinite(prefix_v.asNum()) or @trunc(prefix_v.asNum()) != prefix_v.asNum() or prefix_v.asNum() < 0.0 or prefix_v.asNum() > max_p) {
-            return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"prefix\" is out of range");
+        if (!std.math.isFinite(prefix_v.asNum()) or
+            @trunc(prefix_v.asNum()) != prefix_v.asNum() or
+            prefix_v.asNum() < 0.0 or
+            prefix_v.asNum() > max_p)
+        {
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"prefix\" is out of range",
+            );
         }
         const prefix: u8 = @intFromFloat(prefix_v.asNum());
         var masked = addr.ip;
         maskIp(&masked, addr.is_v6, prefix);
-        self.rules.append(allocator, .{ .subnet = .{ .is_v6 = addr.is_v6, .net = masked, .prefix = prefix } }) catch @panic("out of memory");
+        self.rules.append(
+            allocator,
+            .{ .subnet = .{ .is_v6 = addr.is_v6, .net = masked, .prefix = prefix } },
+        ) catch @panic("out of memory");
         return .undef;
     }
 
@@ -276,7 +318,8 @@ pub const NetBlockListObj = struct {
         if (comptime eq(u8, name, "addAddress")) {
             if (!use_arc) fail("BlockList mutation requires ARC");
             const addr = parseAddrArg(Builtins.arg(args, 0), Builtins.arg(args, 1)) orelse return .undef;
-            self.rules.append(allocator, .{ .addr = .{ .is_v6 = addr.is_v6, .ip = addr.ip } }) catch @panic("out of memory");
+            self.rules.append(allocator, .{ .addr = .{ .is_v6 = addr.is_v6, .ip = addr.ip } }) catch
+                @panic("out of memory");
             return .undef;
         }
         if (comptime eq(u8, name, "addRange")) return self.addRangeOp(args);

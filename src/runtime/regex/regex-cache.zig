@@ -1,4 +1,5 @@
-// Global (pattern, flags) RegExp bytecode cache, 128-bit ASCII mask precompute, and regex_lit_* fast entry points.
+// Global (pattern, flags) RegExp bytecode cache,
+// 128-bit ASCII mask precompute, and regex_lit_* fast entry points.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -31,8 +32,12 @@ pub const RegexCache = struct {
     };
 
     pub const FastMeta = RegexCacheMeta.FastMeta;
-    pub const AotFn = *const fn ([]const u8, *[32]isize) i32;
-    pub var aot_lookup_fn: ?*const fn ([]const u8, []const u8) ?AotFn = if (@hasDecl(@import("root"), "jex_re_aot_lookup")) @import("root").jex_re_aot_lookup else null;
+    pub const AotFn = *const fn ([]const u8, usize, bool, *[32]isize) i32;
+    pub var aot_lookup_fn: ?*const fn ([]const u8, []const u8) ?AotFn =
+        if (@hasDecl(@import("root"), "jex_re_aot_lookup"))
+            @import("root").jex_re_aot_lookup
+        else
+            null;
     var entries: std.StringHashMapUnmanaged(*RegexObject) = .empty;
     var l1_cache: [64]L1Slot = [_]L1Slot{.{}} ** 64;
 
@@ -45,7 +50,8 @@ pub const RegexCache = struct {
             m |= mask;
         }
 
-        return if ((m & 96) == 96) null else m;
+        if ((m & 96) == 96) return null;
+        return m;
     }
 
     const getMeta = RegexCacheMeta.getMeta;
@@ -70,7 +76,16 @@ pub const RegexCache = struct {
         }
 
         if (f.unicode and f.unicode_sets) return null;
-        const pairs = .{ .{ f.has_indices, 'd' }, .{ f.global, 'g' }, .{ f.ignore_case, 'i' }, .{ f.multiline, 'm' }, .{ f.dot_all, 's' }, .{ f.unicode, 'u' }, .{ f.unicode_sets, 'v' }, .{ f.sticky, 'y' } };
+        const pairs = .{
+            .{ f.has_indices, 'd' },
+            .{ f.global, 'g' },
+            .{ f.ignore_case, 'i' },
+            .{ f.multiline, 'm' },
+            .{ f.dot_all, 's' },
+            .{ f.unicode, 'u' },
+            .{ f.unicode_sets, 'v' },
+            .{ f.sticky, 'y' },
+        };
         var buf: [8]u8 = undefined;
         var len: usize = 0;
         inline for (pairs) |pair| {
@@ -98,7 +113,11 @@ pub const RegexCache = struct {
                 const next = raw[i];
                 if (next == '\n') {
                     out.append(allocator, 'n') catch @panic("out of memory");
-                } else if (next == '\r') out.append(allocator, 'r') catch @panic("out of memory") else out.append(allocator, next) catch @panic("out of memory");
+                } else if (next == '\r') {
+                    out.append(allocator, 'r') catch @panic("out of memory");
+                } else {
+                    out.append(allocator, next) catch @panic("out of memory");
+                }
                 continue;
             }
 
@@ -107,7 +126,17 @@ pub const RegexCache = struct {
             } else if (c == ']' and cls_depth > 0) cls_depth -= 1;
             if (c == '/' and cls_depth == 0) {
                 out.appendSlice(allocator, "\\/") catch @panic("out of memory");
-            } else if (c == '\n') out.appendSlice(allocator, "\\n") catch @panic("out of memory") else if (c == '\r') out.appendSlice(allocator, "\\r") catch @panic("out of memory") else out.append(allocator, c) catch @panic("out of memory");
+            } else if (c == '\n') {
+                out.appendSlice(allocator, "\\n") catch @panic("out of memory");
+            } else if (c == '\r') {
+                out.appendSlice(allocator, "\\r") catch @panic("out of memory");
+            } else if (c == 0x2028) {
+                out.appendSlice(allocator, "\\u2028") catch @panic("out of memory");
+            } else if (c == 0x2029) {
+                out.appendSlice(allocator, "\\u2029") catch @panic("out of memory");
+            } else {
+                out.append(allocator, c) catch @panic("out of memory");
+            }
         }
 
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
@@ -115,7 +144,10 @@ pub const RegexCache = struct {
 
     fn buildKey(buf: *[256]u8, flags: []const u8, pat: []const u8) struct { slice: []const u8, heap: bool } {
         const total = flags.len + 1 + pat.len;
-        const dst = if (total <= buf.len) buf[0..total] else allocator.alloc(u8, total) catch @panic("out of memory");
+        const dst = if (total <= buf.len)
+            buf[0..total]
+        else
+            allocator.alloc(u8, total) catch @panic("out of memory");
         @memcpy(dst[0..flags.len], flags);
         dst[flags.len] = 0;
         @memcpy(dst[flags.len + 1 ..], pat);
@@ -140,7 +172,8 @@ pub const RegexCache = struct {
     fn getStatic(pat: []const u8, flags: []const u8) RegexParser.CompileErr!*RegexObject {
         const fm = flagsMask(flags) orelse return get(pat, flags);
         const p_ptr = @intFromPtr(pat.ptr);
-        const idx = ((p_ptr >> 3) ^ (pat.len *% 0x9e3779b9) ^ (@as(usize, fm) *% 0x45d9f3b)) & (l1_cache.len - 1);
+        const mix = (p_ptr >> 3) ^ (pat.len *% 0x9e3779b9) ^ (@as(usize, fm) *% 0x45d9f3b);
+        const idx = mix & (l1_cache.len - 1);
         const slot = &l1_cache[idx];
         if (slot.obj) |cached| {
             if (slot.pat_ptr == p_ptr and slot.pat_len == pat.len and slot.flags_mask == fm) {
@@ -200,10 +233,10 @@ pub const RegexCache = struct {
             if (RegexPrefilter.testFast(re, bytes)) |hit| return boolean(hit);
         }
 
-        if (!re.flags.sticky and re.capture_count <= 15 and RegexAscii.canUse(re, bytes)) {
+        if (re.capture_count <= 15 and RegexAscii.canUse(re, bytes)) {
             if (re.aot_fn) |afn| {
                 var caps: [32]isize = undefined;
-                const r = afn(bytes, &caps);
+                const r = afn(bytes, 0, re.flags.sticky, &caps);
                 if (r != -2) return boolean(r >= 0);
             }
         }
@@ -225,11 +258,17 @@ pub const RegexCache = struct {
         const in_s = in_v.asStr();
         const s0: usize = @intCast(caps[0]);
         const e0: usize = @intCast(caps[1]);
-        col.items[0] = if (s0 == 0 and e0 == bytes.len) in_v.read() else String.sliceOf(in_s, bytes[s0..e0]);
+        col.items[0] = if (s0 == 0 and e0 == bytes.len)
+            in_v.read()
+        else
+            String.sliceOf(in_s, bytes[s0..e0]);
         for (0..n) |i| {
             const cs = caps[(1 + i) * 2];
             const ce = caps[(1 + i) * 2 + 1];
-            col.items[1 + i] = if (cs >= 0 and ce >= cs and @as(usize, @intCast(ce)) <= bytes.len) String.sliceOf(in_s, bytes[@intCast(cs)..@intCast(ce)]) else .undef;
+            col.items[1 + i] = if (cs >= 0 and ce >= cs and @as(usize, @intCast(ce)) <= bytes.len)
+                String.sliceOf(in_s, bytes[@intCast(cs)..@intCast(ce)])
+            else
+                .undef;
         }
 
         const ex = col.ensureArrayExtras();
@@ -243,14 +282,26 @@ pub const RegexCache = struct {
         return buildAotMatchMasked(in_v, bytes, caps, n_groups, 0xFFFF);
     }
 
-    pub inline fn buildAotMatchMasked(in_v: V, bytes: []const u8, caps: []const isize, n_groups: usize, used_mask: u32) V {
+    pub inline fn buildAotMatchMasked(
+        in_v: V,
+        bytes: []const u8,
+        caps: []const isize,
+        n_groups: usize,
+        used_mask: u32,
+    ) V {
         const n: usize = @min(@as(usize, n_groups), @as(usize, 15));
         Collection.next_id += 1;
         const col = Collection.create(.array, @as(usize, 1) + n, Collection.next_id);
         const in_s = in_v.asStr();
         const s0: usize = @intCast(caps[0]);
         const e0: usize = @intCast(caps[1]);
-        col.items[0] = if ((used_mask & 1) == 0) .undef else if (s0 == 0 and e0 == bytes.len) in_v.read() else String.sliceOf(in_s, bytes[s0..e0]);
+        if ((used_mask & 1) == 0) {
+            col.items[0] = .undef;
+        } else if (s0 == 0 and e0 == bytes.len) {
+            col.items[0] = in_v.read();
+        } else {
+            col.items[0] = String.sliceOf(in_s, bytes[s0..e0]);
+        }
         for (0..n) |i| {
             const k: u5 = @intCast(1 + i);
             if ((used_mask & (@as(u32, 1) << k)) == 0) {
@@ -259,7 +310,10 @@ pub const RegexCache = struct {
             }
             const cs = caps[(1 + i) * 2];
             const ce = caps[(1 + i) * 2 + 1];
-            col.items[k] = if (cs >= 0 and ce >= cs and @as(usize, @intCast(ce)) <= bytes.len) String.sliceOf(in_s, bytes[@intCast(cs)..@intCast(ce)]) else .undef;
+            col.items[k] = if (cs >= 0 and ce >= cs and @as(usize, @intCast(ce)) <= bytes.len)
+                String.sliceOf(in_s, bytes[@intCast(cs)..@intCast(ce)])
+            else
+                .undef;
         }
         return V.makeCol(col);
     }
@@ -285,12 +339,16 @@ pub const RegexCache = struct {
             break :blk s;
         };
         const bytes = in_v.asStr().bytes;
-        if (!re.flags.sticky and !re.flags.has_indices and !re.has_named_groups and re.capture_count <= 15 and RegexAscii.canUse(re, bytes)) {
+        if (!re.flags.has_indices and !re.has_named_groups and
+            re.capture_count <= 15 and RegexAscii.canUse(re, bytes))
+        {
             if (re.aot_fn) |afn| {
                 var caps: [32]isize = undefined;
-                const r = afn(bytes, &caps);
+                const r = afn(bytes, 0, re.flags.sticky, &caps);
                 if (r == -1) return V.nil;
-                if (r >= 0 and caps[0] >= 0 and caps[1] >= caps[0] and @as(usize, @intCast(caps[1])) <= bytes.len) {
+                if (r >= 0 and caps[0] >= 0 and caps[1] >= caps[0] and
+                    @as(usize, @intCast(caps[1])) <= bytes.len)
+                {
                     return buildAotMatchN(in_v, bytes, &caps, re.capture_count);
                 }
             }
@@ -346,9 +404,10 @@ pub const RegexCache = struct {
         if (re.capture_count <= 15 and RegexAscii.canUse(re, bytes)) {
             if (re.aot_fn) |afn| {
                 var caps: [32]isize = undefined;
-                const r = afn(bytes, &caps);
+                const r = afn(bytes, 0, false, &caps);
                 if (r != -2) {
-                    return if (r >= 0) Builtins.size(@intCast(r)) else num(-1);
+                    if (r >= 0) return Builtins.size(@intCast(r));
+                    return num(-1);
                 }
             }
         }
@@ -373,12 +432,15 @@ pub const RegexCache = struct {
         const repl_v = Builtins.arg(args, 3);
         const is_all_arg = Builtins.arg(args, 4);
         const require_global = is_all_arg.isBool() and is_all_arg.asBool();
-        if (dispatchObjRegex(if (require_global) "replaceAll" else "replace", raw_recv, re, repl_v)) |res| {
+        const mname = if (require_global) "replaceAll" else "replace";
+        if (dispatchObjRegex(mname, raw_recv, re, repl_v)) |res| {
             return res;
         }
 
-        if (require_global and !re.flags.global)
-            return Flow.throwError("TypeError", "String.prototype.replaceAll called with a non-global RegExp argument");
+        if (require_global and !re.flags.global) {
+            const msg = "String.prototype.replaceAll called with a non-global RegExp argument";
+            return Flow.throwError("TypeError", msg);
+        }
         var owned_recv: ?V = null;
         defer if (owned_recv) |v| v.drop();
 
@@ -389,7 +451,14 @@ pub const RegexCache = struct {
             break :blk s;
         };
         const recv_bytes = recv_v.asStr().bytes;
-        if (RegexAsciiFast.tryReplaceAscii(re, recv_v, recv_bytes, repl_v, re.flags.global, false)) |fast_res| {
+        if (RegexAsciiFast.tryReplaceAscii(
+            re,
+            recv_v,
+            recv_bytes,
+            repl_v,
+            re.flags.global,
+            false,
+        )) |fast_res| {
             return fast_res;
         }
 
@@ -409,12 +478,19 @@ pub const RegexCache = struct {
         const re = getOrThrow(args) orelse return .undef;
         const raw_recv = Builtins.arg(args, 2);
         const limit_v = Builtins.arg(args, 3);
-        if (dispatchObjRegex("split", raw_recv, re, if (limit_v.isUndef()) null else limit_v)) |res| {
+        const lim_arg: ?V = if (limit_v.isUndef()) null else limit_v;
+        if (dispatchObjRegex("split", raw_recv, re, lim_arg)) |res| {
             return res;
         }
 
-        const raw_lim = if (limit_v.isUndef()) 4294967295.0 else Builtins.integer(limit_v);
-        const limit: usize = if (std.math.isFinite(raw_lim)) @intFromFloat(@mod(raw_lim, 4294967296.0)) else 0;
+        const raw_lim = if (limit_v.isUndef())
+            4294967295.0
+        else
+            Builtins.integer(limit_v);
+        const limit: usize = if (std.math.isFinite(raw_lim))
+            @intFromFloat(@mod(raw_lim, 4294967296.0))
+        else
+            0;
         if (limit == 0) return Collection.make(true, &.{});
         var owned_recv: ?V = null;
         defer if (owned_recv) |v| v.drop();
@@ -427,7 +503,7 @@ pub const RegexCache = struct {
         };
         const recv_bytes = recv_v.asStr().bytes;
         if (RegexAscii.canUse(re, recv_bytes)) {
-            return RegexAscii.split(recv_v, recv_bytes, re, limit);
+            return RegexAsciiFast.split(recv_v, recv_bytes, re, limit);
         }
 
         var ubuf: RegexBuiltin.UnitsBuf = .{};

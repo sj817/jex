@@ -48,6 +48,7 @@ pub const NodeDispatchExtraWeb = struct {
             if (comptime eq(u8, name, "web_cstream_new")) {
                 return WebCompression.create(args, false);
             }
+
             if (comptime eq(u8, name, "web_dstream_new")) {
                 return WebCompression.create(args, true);
             }
@@ -55,6 +56,7 @@ pub const NodeDispatchExtraWeb = struct {
 
         if (comptime feat.util_web) {
             if (comptime eq(u8, name, "tty_isatty")) return NodeTty.isatty(args);
+
             if (comptime eq(u8, name, "tty_read_stream_new")) {
                 return NodeTtyStreams.readStreamNew(args);
             }

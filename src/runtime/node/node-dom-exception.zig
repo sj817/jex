@@ -51,8 +51,18 @@ pub const DomExceptionBuiltinMod = struct {
         defer Builtins.release(args);
         const msg_arg = Builtins.arg(args, 0);
         const name_arg = Builtins.arg(args, 1);
-        const message = if (msg_arg.isUndef()) str("") else String.adopt(RtHelpers.toWebString(msg_arg));
-        const name = if (name_arg.isUndef()) str("Error") else String.adopt(RtHelpers.toWebString(name_arg));
+        const message = if_blk_1: {
+            if (msg_arg.isUndef()) {
+                break :if_blk_1 str("");
+            }
+            break :if_blk_1 String.adopt(RtHelpers.toWebString(msg_arg));
+        };
+        const name = if_blk_2: {
+            if (name_arg.isUndef()) {
+                break :if_blk_2 str("Error");
+            }
+            break :if_blk_2 String.adopt(RtHelpers.toWebString(name_arg));
+        };
         const code = codeForName(name.asStr().bytes);
         const val = Collection.make(false, &.{
             str("name"),    name,

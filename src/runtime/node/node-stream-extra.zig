@@ -1,4 +1,5 @@
-// Extended native node:stream (addAbortSignal, compose, duplexPair, destroy, HWM) and node:readline ANSI helpers.
+// Extended native node:stream (addAbortSignal, compose, duplexPair, destroy, HWM) and node:readline ANSI
+// helpers.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -28,15 +29,27 @@ pub const NodeStreamExtra = struct {
     fn getDefaultHighWaterMark(args: []const V) V {
         defer Builtins.release(args);
 
-        return Builtins.size(if (Builtins.arg(args, 0).truthy()) default_hwm_obj else default_hwm_bytes);
+        const hwm: usize = if (Builtins.arg(args, 0).truthy())
+            default_hwm_obj
+        else
+            default_hwm_bytes;
+        return Builtins.size(hwm);
     }
 
     fn setDefaultHighWaterMark(args: []const V) V {
         defer Builtins.release(args);
         const obj_mode = Builtins.arg(args, 0).truthy();
         const val = Builtins.arg(args, 1);
-        if (!val.isNum() or !std.math.isFinite(val.asNum()) or val.asNum() < 0.0 or @trunc(val.asNum()) != val.asNum()) {
-            return RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", "The argument 'value' must be a non-negative integer");
+        if (!val.isNum() or
+            !std.math.isFinite(val.asNum()) or
+            val.asNum() < 0.0 or
+            @trunc(val.asNum()) != val.asNum())
+        {
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The argument 'value' must be a non-negative integer",
+            );
         }
         const n: usize = @intFromFloat(@min(val.asNum(), 9007199254740991.0));
         if (obj_mode) default_hwm_obj = n else default_hwm_bytes = n;
@@ -56,7 +69,8 @@ pub const NodeStreamExtra = struct {
                 const rd_done = ns.role == .writable or ns.readable_ended;
                 const wr_done = ns.role == .readable or ns.writable_finished;
                 if (!ns.closed and !(rd_done and wr_done)) {
-                    const abort_err = NodeStream.makeCodeError("AbortError", "ABORT_ERR", "The operation was aborted");
+                    const abort_err =
+                        NodeStream.makeCodeError("AbortError", "ABORT_ERR", "The operation was aborted");
                     defer abort_err.drop();
                     NodeStream.destroyInternal(s.asCol(), abort_err);
                 } else {
@@ -84,7 +98,8 @@ pub const NodeStreamExtra = struct {
                 if (!r.isUndef()) reason_v = r.read();
             }
         }
-        const reason = reason_v orelse RtHelpers.makeDomError("AbortError", "The operation was aborted", 20);
+        const reason = reason_v orelse
+            RtHelpers.makeDomError("AbortError", "The operation was aborted", 20);
         defer reason.drop();
         NodeStream.destroyInternal(sv.asCol(), reason);
 
@@ -104,18 +119,29 @@ pub const NodeStreamExtra = struct {
         defer Builtins.release(args);
         const sig_v = Builtins.arg(args, 0);
         if (!sig_v.isCol() or sig_v.asCol().kind != .abort_signal) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"signal\" argument must be an instance of AbortSignal");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"signal\" argument must be an instance of AbortSignal",
+            );
         }
         const stream_v = Builtins.arg(args, 1);
         if (!stream_v.isCol() or stream_v.asCol().kind != .node_stream) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"stream\" argument must be a stream");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"stream\" argument must be a stream",
+            );
         }
         const sig_col = sig_v.asCol();
         const sig = sig_col.data.abort_signal.?;
         const stream_col = stream_v.asCol();
         const ns = stream_col.data.node_stream.?;
         if (sig.aborted) {
-            const reason = if (!sig.reason.isUndef()) sig.reason.read() else RtHelpers.makeDomError("AbortError", "The operation was aborted", 20);
+            const reason = b132: {
+                if (!sig.reason.isUndef()) break :b132 sig.reason.read();
+                break :b132 RtHelpers.makeDomError("AbortError", "The operation was aborted", 20);
+            };
             defer reason.drop();
             NodeStream.destroyInternal(stream_col, reason);
 
@@ -146,7 +172,12 @@ pub const NodeStreamExtra = struct {
         const first_col = st.items[1].asCol();
         const chunk = Builtins.arg(frame.args, 0);
         const enc = Builtins.arg(frame.args, 1);
-        _ = NodeStreamOps.writeChunk(first_col, chunk, enc, if (cb.isCall()) cb else null);
+        _ = NodeStreamOps.writeChunk(
+            first_col,
+            chunk,
+            enc,
+            if (cb.isCall()) cb else null,
+        );
         return .undef;
     }
 
@@ -215,7 +246,10 @@ pub const NodeStreamExtra = struct {
         }
         if (outer_v.isCol()) {
             const ev = Builtins.arg(frame.args, 0);
-            const err = if (ev.isUndef() or ev.isNil()) Flow.makeNamedError("Error", str("Stream error")) else ev.read();
+            const err = if (ev.isUndef() or ev.isNil()) Flow.makeNamedError(
+                "Error",
+                str("Stream error"),
+            ) else ev.read();
             defer err.drop();
             NodeStream.destroyInternal(outer_v.asCol(), err);
         }
@@ -247,21 +281,37 @@ pub const NodeStreamExtra = struct {
 
     fn validateComposeList(list: []const V) bool {
         if (list.len == 0) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"streams\" argument must be specified");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_MISSING_ARGS",
+                "The \"streams\" argument must be specified",
+            );
             return false;
         }
         for (list, 0..) |sv, idx| {
             if (!sv.isCol() or sv.asCol().kind != .node_stream) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "compose arguments must be streams");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "compose arguments must be streams",
+                );
                 return false;
             }
             const ns = sv.asCol().data.node_stream.?;
             if (idx + 1 < list.len and !ns.isReadable()) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "compose source stream must be readable");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "compose source stream must be readable",
+                );
                 return false;
             }
             if (idx > 0 and !ns.isWritable()) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "compose destination stream must be writable");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "compose destination stream must be writable",
+                );
                 return false;
             }
         }

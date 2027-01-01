@@ -29,7 +29,10 @@ pub const IteratorHelpers = struct {
     }
 
     fn isSyncGen(c: *Collection) bool {
-        return if (comptime feat.async_rt) c.kind == .async_frame and c.data.async_frame.?.gen_mode == .sync_gen else false;
+        if (comptime feat.async_rt) {
+            return c.kind == .async_frame and c.data.async_frame.?.gen_mode == .sync_gen;
+        }
+        return false;
     }
 
     fn makeIterResult(val: V, done: bool) V {
@@ -38,7 +41,8 @@ pub const IteratorHelpers = struct {
 
     fn finishSrc(st: *Collection) V {
         st.items[0].replace(.undef);
-        return if (pending != null) .undef else makeIterResult(.undef, true);
+        if (pending != null) return .undef;
+        return makeIterResult(.undef, true);
     }
 
     fn selfIterThunk(frame: Frame) V {
@@ -128,7 +132,8 @@ pub const IteratorHelpers = struct {
             const ic = iter_obj.asCol();
             if (ic.kind == .iterator or isSyncGen(ic) or isHelperObj(ic)) return iter_obj;
             if (hasNext(ic)) {
-                return if (wrap_plain_iter) wrapIterObj(iter_obj) else iter_obj;
+                if (wrap_plain_iter) return wrapIterObj(iter_obj);
+                return iter_obj;
             }
         }
 
@@ -170,7 +175,8 @@ pub const IteratorHelpers = struct {
             }
 
             if (hasNext(c)) {
-                return if (wrap_plain_iter) wrapIterObj(src.read()) else src.read();
+                if (wrap_plain_iter) return wrapIterObj(src.read());
+                return src.read();
             }
 
             _ = Flow.throwError("TypeError", err_msg);
@@ -194,7 +200,8 @@ pub const IteratorHelpers = struct {
     fn from(args: []const V) V {
         defer Builtins.release(args);
 
-        return toIterator(Builtins.arg(args, 0), true, "Iterator.from argument is not iterable or an iterator") orelse .undef;
+        const msg = "Iterator.from argument is not iterable or an iterator";
+        return toIterator(Builtins.arg(args, 0), true, msg) orelse .undef;
     }
 
     fn stepOne(src: V) ?V {
@@ -247,23 +254,28 @@ pub const IteratorHelpers = struct {
 
     fn method(comptime name: []const u8, base: V, args: []const V) ?V {
         if (comptime eq(u8, name, "map")) {
-            return IteratorComb.makeLazyCb(IteratorComb.mapNextThunk, "Iterator.map mapper must be a function", false, base, args);
+            const msg = "Iterator.map mapper must be a function";
+            return IteratorComb.makeLazyCb(IteratorComb.mapNextThunk, msg, false, base, args);
         }
 
         if (comptime eq(u8, name, "filter")) {
-            return IteratorComb.makeLazyCb(IteratorComb.filterNextThunk, "Iterator.filter predicate must be a function", false, base, args);
+            const msg = "Iterator.filter predicate must be a function";
+            return IteratorComb.makeLazyCb(IteratorComb.filterNextThunk, msg, false, base, args);
         }
 
         if (comptime eq(u8, name, "flatMap")) {
-            return IteratorComb.makeLazyCb(IteratorComb.flatMapNextThunk, "Iterator.flatMap mapper must be a function", true, base, args);
+            const msg = "Iterator.flatMap mapper must be a function";
+            return IteratorComb.makeLazyCb(IteratorComb.flatMapNextThunk, msg, true, base, args);
         }
 
         if (comptime eq(u8, name, "take")) {
-            return IteratorComb.makeLazyLimit(IteratorComb.takeNextThunk, "Iterator.take limit must be non-negative", base, args);
+            const msg = "Iterator.take limit must be non-negative";
+            return IteratorComb.makeLazyLimit(IteratorComb.takeNextThunk, msg, base, args);
         }
 
         if (comptime eq(u8, name, "drop")) {
-            return IteratorComb.makeLazyLimit(IteratorComb.dropNextThunk, "Iterator.drop limit must be non-negative", base, args);
+            const msg = "Iterator.drop limit must be non-negative";
+            return IteratorComb.makeLazyLimit(IteratorComb.dropNextThunk, msg, base, args);
         }
 
         if (comptime eq(u8, name, "toArray")) return IteratorComb.toArray(base);

@@ -56,7 +56,8 @@ pub const NodeProcessBindingWraps = struct {
                     return .undef;
                 }
                 if (kind == 8) {
-                    return boolean(if (comptime feat.proxy) ProxyOps.isProxy(v) else false);
+                    if (comptime feat.proxy) return boolean(ProxyOps.isProxy(v));
+                    return boolean(false);
                 }
                 if (!v.isCol()) return boolean(false);
                 const c = v.asCol();
@@ -73,8 +74,10 @@ pub const NodeProcessBindingWraps = struct {
                     9 => c.kind == .weak_map,
                     10 => c.kind == .weak_set,
                     11 => c.kind == .data_view,
-                    12 => if (comptime feat.binary) c.kind == .typed_array and c.data.typed_array.?.elem_kind == .bigint64 else false,
-                    13 => if (comptime feat.binary) c.kind == .typed_array and c.data.typed_array.?.elem_kind == .biguint64 else false,
+                    12 => if (comptime feat.binary) c.kind == .typed_array and
+                        c.data.typed_array.?.elem_kind == .bigint64 else false,
+                    13 => if (comptime feat.binary) c.kind == .typed_array and
+                        c.data.typed_array.?.elem_kind == .biguint64 else false,
                     else => false,
                 });
             }
@@ -139,7 +142,11 @@ pub const NodeProcessBindingWraps = struct {
                     1, 2, 3 => num(0),
                     4 => str("localhost"),
                     5, 7, 9 => str(""),
-                    6 => str(if (comptime builtin.os.tag == .windows) "Windows_NT" else if (comptime builtin.os.tag == .macos) "Darwin" else "Linux"),
+                    6 => str(os_name_blk: {
+                        if (comptime builtin.os.tag == .windows) break :os_name_blk "Windows_NT";
+                        if (comptime builtin.os.tag == .macos) break :os_name_blk "Darwin";
+                        break :os_name_blk "Linux";
+                    }),
                     8 => str(switch (builtin.cpu.arch) {
                         .x86_64 => "x86_64",
                         .aarch64 => "arm64",
@@ -217,15 +224,25 @@ pub const NodeProcessBindingWraps = struct {
         defer Builtins.release(frame.args);
         const v = Builtins.arg(frame.args, 0);
         if (!v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"string\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"string\" argument must be of type string",
+            );
         }
 
         return Builtins.size(v.asStr().bytes.len);
     }
 
     fn bindingBuffer() V {
-        const k_max: usize = if (comptime feat.binary) BufferBuiltin.max_bytes else 64 * 1024 * 1024;
-        const k_str_max: usize = if (comptime feat.binary) BufferEs2025.k_string_max_length else 536_870_888;
+        const k_max: usize = b233: {
+            if (comptime feat.binary) break :b233 BufferBuiltin.max_bytes;
+            break :b233 64 * 1024 * 1024;
+        };
+        const k_str_max: usize = b234: {
+            if (comptime feat.binary) break :b234 BufferEs2025.k_string_max_length;
+            break :b234 536_870_888;
+        };
 
         return Collection.make(false, &.{
             str("kMaxLength"),
@@ -250,7 +267,11 @@ pub const NodeProcessBindingWraps = struct {
 
     fn parseFdArg(v: V) ?i32 {
         if (!v.isNum()) return null;
-        if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < 0.0 or v.asNum() > 2_147_483_647.0) {
+        if (!std.math.isFinite(v.asNum()) or
+            @trunc(v.asNum()) != v.asNum() or
+            v.asNum() < 0.0 or
+            v.asNum() > 2_147_483_647.0)
+        {
             return null;
         }
         return @intFromFloat(v.asNum());
@@ -297,7 +318,10 @@ pub const NodeProcessBindingWraps = struct {
             if (ft == WinTty.FILE_TYPE_PIPE) return str("PIPE");
             if (ft == WinTty.FILE_TYPE_CHAR) {
                 var mode: u32 = 0;
-                return if (WinTty.GetConsoleMode(handle, &mode) != 0) str("TTY") else str("FILE");
+                if (WinTty.GetConsoleMode(handle, &mode) != 0) {
+                    return str("TTY");
+                }
+                return str("FILE");
             }
             return str("UNKNOWN");
         } else {
@@ -308,7 +332,10 @@ pub const NodeProcessBindingWraps = struct {
             if (comptime @hasDecl(std.c, "fstat") and @hasDecl(std.c, "Stat")) {
                 var st: std.c.Stat = std.mem.zeroes(std.c.Stat);
                 if (std.c.fstat(@intCast(fd), &st) == 0) {
-                    const mode = if (comptime @hasField(std.c.Stat, "mode")) st.mode else st.st_mode;
+                    const mode = b320: {
+                        if (comptime @hasField(std.c.Stat, "mode")) break :b320 st.mode;
+                        break :b320 st.st_mode;
+                    };
                     const ft = mode & 0o170000;
                     if (ft == 0o100000) return str("FILE");
                     if (ft == 0o010000 or ft == 0o140000) return str("PIPE");
@@ -329,8 +356,19 @@ pub const NodeProcessBindingWraps = struct {
     }
 
     fn bindingCaresWrap() V {
-        const af_inet6: f64 = if (comptime builtin.os.tag == .windows) 23 else if (comptime builtin.os.tag == .macos) 30 else 10;
-        return Collection.make(false, &.{ str("AF_INET"), num(2), str("AF_INET6"), num(af_inet6), str("AF_UNSPEC"), num(0) });
+        const af_inet6: f64 = blk: {
+            if (comptime builtin.os.tag == .windows) {
+                break :blk 23;
+            } else if (comptime builtin.os.tag == .macos) {
+                break :blk 30;
+            } else {
+                break :blk 10;
+            }
+        };
+        return Collection.make(
+            false,
+            &.{ str("AF_INET"), num(2), str("AF_INET6"), num(af_inet6), str("AF_UNSPEC"), num(0) },
+        );
     }
 
     fn wrapCtor(frame: Frame) V {
@@ -340,7 +378,10 @@ pub const NodeProcessBindingWraps = struct {
 
     fn bindingWraps(name: []const u8) ?V {
         if (eq(u8, name, "process_wrap")) {
-            return Collection.make(false, &.{ str("Process"), Callable.make(wrapCtor, 0, 0x5042_0050, &.{}) });
+            return Collection.make(
+                false,
+                &.{ str("Process"), Callable.make(wrapCtor, 0, 0x5042_0050, &.{}) },
+            );
         }
         if (eq(u8, name, "tcp_wrap")) {
             const c = makeNumObj(&.{

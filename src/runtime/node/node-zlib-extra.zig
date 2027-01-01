@@ -89,7 +89,11 @@ pub const NodeZlibExtra = struct {
         const opt = Builtins.arg(args, 1);
 
         if (!opt.isUndef() and !opt.isNil() and (!opt.isCol() or opt.asCol().kind != .object)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
         }
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
@@ -127,13 +131,18 @@ pub const NodeZlibExtra = struct {
         const input = NodeZlib.extractInput(Builtins.arg(args, 0)) orelse return .undef;
         const opt = Builtins.arg(args, 1);
         if (!opt.isUndef() and !opt.isNil() and (!opt.isCol() or opt.asCol().kind != .object)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
         }
         if (input.len < 4) {
             return NodeZlib.throwZlibError("Z_DATA_ERROR", "Invalid zstd input");
         }
         const win_len: u32 = zstd.default_window_len;
-        const win_buf = allocator.alloc(u8, @as(usize, win_len) + zstd.block_size_max) catch @panic("out of memory");
+        const win_buf = allocator.alloc(u8, @as(usize, win_len) + zstd.block_size_max) catch
+            @panic("out of memory");
         defer allocator.free(win_buf);
         const dec = allocator.create(zstd.Decompress) catch @panic("out of memory");
         defer allocator.destroy(dec);
@@ -143,14 +152,20 @@ pub const NodeZlibExtra = struct {
         defer out.deinit(allocator);
         while (dec.reader.peekGreedy(1)) |chunk| {
             if (chunk.len > BufferBuiltin.max_bytes - out.items.len) {
-                return NodeZlib.throwZlibError("Z_BUF_ERROR", "Decompressed output exceeds maximum buffer size");
+                return NodeZlib.throwZlibError(
+                    "Z_BUF_ERROR",
+                    "Decompressed output exceeds maximum buffer size",
+                );
             }
             out.appendSlice(allocator, chunk) catch @panic("out of memory");
             dec.reader.toss(chunk.len);
         } else |err| {
             switch (err) {
                 error.EndOfStream => {},
-                error.ReadFailed => return NodeZlib.throwZlibError("Z_DATA_ERROR", "Zstd decompression failed"),
+                error.ReadFailed => return NodeZlib.throwZlibError(
+                    "Z_DATA_ERROR",
+                    "Zstd decompression failed",
+                ),
             }
         }
         const bytes = out.toOwnedSlice(allocator) catch @panic("out of memory");
@@ -223,7 +238,11 @@ pub const NodeZlibExtra = struct {
         if (!use_arc) fail("callback zlib APIs require ARC");
         defer Builtins.release(args);
         if (args.len == 0 or !args[args.len - 1].isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"callback\" argument must be of type function",
+            );
         }
         const cb = args[args.len - 1];
         const prefix = args[0 .. args.len - 1];
@@ -236,7 +255,11 @@ pub const NodeZlibExtra = struct {
             .zstd_comp, .zstd_decomp => {
                 const opt = Builtins.arg(prefix, 1);
                 if (!opt.isUndef() and !opt.isNil() and (!opt.isCol() or opt.asCol().kind != .object)) {
-                    return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                    return RtHelpers.throwCodeError(
+                        "TypeError",
+                        "ERR_INVALID_ARG_TYPE",
+                        "The \"options\" argument must be of type object",
+                    );
                 }
             },
             else => {},

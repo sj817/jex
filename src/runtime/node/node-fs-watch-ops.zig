@@ -47,7 +47,11 @@ pub const NodeFsWatchOps = struct {
             return res;
         }
         if (!opt.isCol() or opt.asCol().kind != .object) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type string or an object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type string or an object",
+            );
             return null;
         }
 
@@ -61,7 +65,11 @@ pub const NodeFsWatchOps = struct {
             if (opt.asCol().lookup("signal")) |ss| {
                 if (!ss.*.isUndef() and !ss.*.isNil()) {
                     if (!ss.*.isCol() or ss.asCol().kind != .abort_signal) {
-                        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.signal\" property must be an instance of AbortSignal");
+                        _ = RtHelpers.throwCodeError(
+                            "TypeError",
+                            "ERR_INVALID_ARG_TYPE",
+                            "The \"options.signal\" property must be an instance of AbortSignal",
+                        );
                         return null;
                     }
                     const sig = ss.asCol().data.abort_signal.?;
@@ -79,11 +87,27 @@ pub const NodeFsWatchOps = struct {
     pub fn makeState(path: []const u8, fst: anytype, is_promise: bool, as_buf: bool, recursive: bool) V {
         const is_dir = fst.kind == .directory;
         const file_sig: V = if (is_dir) .undef else formatStatSig(fst);
-        const dir_snap: V = if (is_dir) (snapshotDir(path, recursive) orelse Collection.make(true, &.{})) else .undef;
+        const dir_snap: V = if (is_dir)
+            (snapshotDir(path, recursive) orelse Collection.make(true, &.{}))
+        else
+            .undef;
         return Collection.make(true, &.{
-            RtHelpers.makeStr(path),     boolean(is_dir),             file_sig,                    dir_snap, boolean(false), num(0),          boolean(is_promise),
-            Collection.make(true, &.{}), Collection.make(true, &.{}), Collection.make(true, &.{}), .undef,   boolean(false), boolean(as_buf), .undef,
-            .undef,                      boolean(recursive),
+            RtHelpers.makeStr(path),
+            boolean(is_dir),
+            file_sig,
+            dir_snap,
+            boolean(false),
+            num(0),
+            boolean(is_promise),
+            Collection.make(true, &.{}),
+            Collection.make(true, &.{}),
+            Collection.make(true, &.{}),
+            .undef,
+            boolean(false),
+            boolean(as_buf),
+            .undef,
+            .undef,
+            boolean(recursive),
         });
     }
 
@@ -108,7 +132,11 @@ pub const NodeFsWatchOps = struct {
         const listener_v: V = if (a1.isCall()) a1 else Builtins.arg(args, 2);
         var opts = parseOpts(if (a1.isCall()) .undef else a1) orelse return .undef;
         defer opts.reason.drop();
-        const fst = std.Io.Dir.cwd().statFile(global_io, path, .{}) catch |err| return NodeFs.throwFsError(err, "watch", path);
+        const fst = std.Io.Dir.cwd().statFile(
+            global_io,
+            path,
+            .{},
+        ) catch |err| return NodeFs.throwFsError(err, "watch", path);
 
         if (opts.aborted) return makeWatcherObj(0);
         const id = NodeFsWatch.next_id;
@@ -133,7 +161,10 @@ pub const NodeFsWatchOps = struct {
         }
         const poll_cb = Callable.make(pollStep, 0, 0, &.{st.read()});
         st.asCol().items[5] = EventLoop.scheduleTimer(&.{ poll_cb, num(15) }, true);
-        NodeFsWatch.watchers.append(allocator, .{ .id = id, .st = st.asCol() }) catch @panic("out of memory");
+        NodeFsWatch.watchers.append(
+            allocator,
+            .{ .id = id, .st = st.asCol() },
+        ) catch @panic("out of memory");
 
         return makeWatcherObj(id);
     }
@@ -145,8 +176,19 @@ pub const NodeFsWatchOps = struct {
 
     pub fn makeAsyncIterObj(next_fn: V, ret_fn: V) V {
         if (comptime feat.symbol) {
-            const sym = SymbolRuntime.makeWellKnown(SymbolRuntime.ASYNC_ITERATOR_ID, "Symbol.asyncIterator");
-            return Collection.make(false, &.{ str("next"), next_fn, str("return"), ret_fn, sym, Callable.make(selfAsyncIter, 0, 0, &.{}) });
+            const sym = SymbolRuntime.makeWellKnown(
+                SymbolRuntime.ASYNC_ITERATOR_ID,
+                "Symbol.asyncIterator",
+            );
+            return Collection.make(
+                false,
+                &.{ str("next"), next_fn, str("return"), ret_fn, sym, Callable.make(
+                    selfAsyncIter,
+                    0,
+                    0,
+                    &.{},
+                ) },
+            );
         }
         return Collection.make(false, &.{ str("next"), next_fn, str("return"), ret_fn });
     }
@@ -208,7 +250,9 @@ pub const NodeFsWatchOps = struct {
             st.items[4] = boolean(true);
             _ = EventLoop.clearTimer(&.{st.items[5]});
             if (comptime feat.events) {
-                if (frame.env[1].isCol() and frame.env[1].asCol().kind == .abort_signal and frame.env[2].isCall()) {
+                if (frame.env[1].isCol() and frame.env[1].asCol().kind == .abort_signal and
+                    frame.env[2].isCall())
+                {
                     frame.env[1].asCol().data.abort_signal.?.removeListener("abort", frame.env[2]);
                 }
             }
@@ -231,14 +275,34 @@ pub const NodeFsWatchOps = struct {
         const opts = parseOpts(Builtins.arg(args, 1)) orelse return .undef;
         if (opts.aborted) {
             const st = Collection.make(true, &.{
-                str(""),                     boolean(false),              .undef,                      .undef,                    boolean(true), num(0),               boolean(true),
-                Collection.make(true, &.{}), Collection.make(true, &.{}), Collection.make(true, &.{}), makeAbortErr(opts.reason), boolean(true), boolean(opts.as_buf), .undef,
-                .undef,                      boolean(opts.recursive),
+                str(""),
+                boolean(false),
+                .undef,
+                .undef,
+                boolean(true),
+                num(0),
+                boolean(true),
+                Collection.make(true, &.{}),
+                Collection.make(true, &.{}),
+                Collection.make(true, &.{}),
+                makeAbortErr(opts.reason),
+                boolean(true),
+                boolean(opts.as_buf),
+                .undef,
+                .undef,
+                boolean(opts.recursive),
             });
             defer st.drop();
-            return makeAsyncIterObj(Callable.make(promiseNext, 0, 0, &.{st.read()}), Callable.make(promiseReturn, 1, 0, &.{ st.read(), .undef, .undef }));
+            return makeAsyncIterObj(
+                Callable.make(promiseNext, 0, 0, &.{st.read()}),
+                Callable.make(promiseReturn, 1, 0, &.{ st.read(), .undef, .undef }),
+            );
         }
-        const fst = std.Io.Dir.cwd().statFile(global_io, path, .{}) catch |err| return NodeFs.throwFsError(err, "watch", path);
+        const fst = std.Io.Dir.cwd().statFile(
+            global_io,
+            path,
+            .{},
+        ) catch |err| return NodeFs.throwFsError(err, "watch", path);
         const st = makeState(path, fst, true, opts.as_buf, opts.recursive);
 
         defer st.drop();
@@ -254,6 +318,9 @@ pub const NodeFsWatchOps = struct {
         st.asCol().items[5] = EventLoop.scheduleTimer(&.{ poll_cb, num(15) }, true);
         const sig_v: V = if (opts.sig_col) |sc| sc.read() else .undef;
 
-        return makeAsyncIterObj(Callable.make(promiseNext, 0, 0, &.{st.read()}), Callable.make(promiseReturn, 1, 0, &.{ st.read(), sig_v, on_abort_v.read() }));
+        return makeAsyncIterObj(
+            Callable.make(promiseNext, 0, 0, &.{st.read()}),
+            Callable.make(promiseReturn, 1, 0, &.{ st.read(), sig_v, on_abort_v.read() }),
+        );
     }
 };

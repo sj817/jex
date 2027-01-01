@@ -106,7 +106,10 @@ pub const BroadcastChannelBuiltin = struct {
         if (!use_arc) fail("BroadcastChannel requires ARC");
         defer Builtins.release(args);
         if (args.len == 0) {
-            return Flow.throwError("TypeError", "Failed to construct 'BroadcastChannel': 1 argument required");
+            return Flow.throwError(
+                "TypeError",
+                "Failed to construct 'BroadcastChannel': 1 argument required",
+            );
         }
 
         const ch_name = RtHelpers.toWebString(args[0]);
@@ -275,7 +278,10 @@ pub const BroadcastChannelBuiltin = struct {
     fn listenerOp(comptime is_add: bool, base: V, args: []const V) V {
         const bc = base.asCol().data.broadcast_channel.?;
         if (args.len < 2) {
-            return Flow.throwError("TypeError", "BroadcastChannel listener method requires at least 2 arguments");
+            return Flow.throwError(
+                "TypeError",
+                "BroadcastChannel listener method requires at least 2 arguments",
+            );
         }
 
         if (args[1].isNil() or args[1].isUndef()) return .undef;

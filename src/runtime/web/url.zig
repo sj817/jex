@@ -74,7 +74,10 @@ pub const UrlBuiltin = struct {
 
     fn parseStatic(args: []const V) V {
         defer Builtins.release(args);
-        return if (parseFromArgs(args)) |u| Collection.makeUrl(u) else .nil;
+        return if (parseFromArgs(args)) |u|
+            Collection.makeUrl(u)
+        else
+            .nil;
     }
 
     fn getProperty(u: *UrlObject, name: []const u8) V {
@@ -83,7 +86,10 @@ pub const UrlBuiltin = struct {
         if (eq(u8, name, "host")) return String.adopt(u.formatHost());
         inline for (UrlObject.str_fields) |f| if (eq(u8, name, f)) {
             const s = @field(u, f);
-            return if (s.len == 0) str("") else String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
+            return if (s.len == 0)
+                str("")
+            else
+                String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
         };
         if (eq(u8, name, "searchParams")) {
             if (use_arc and u.params_col != null) return u.params_col.?.read();
@@ -111,7 +117,11 @@ pub const UrlBuiltin = struct {
             const next = allocator.alloc(u8, end + 1) catch @panic("out of memory");
             for (cleaned[0..end], 0..) |c, i| next[i] = std.ascii.toLower(c);
             next[end] = ':';
-            if (isSpecial(next) != isSpecial(u.protocol) or eq(u8, next, "file:") != eq(u8, u.protocol, "file:")) {
+            if (isSpecial(next) != isSpecial(u.protocol) or eq(u8, next, "file:") != eq(
+                u8,
+                u.protocol,
+                "file:",
+            )) {
                 allocator.free(next);
                 return;
             }
@@ -179,11 +189,24 @@ pub const UrlBuiltin = struct {
         } else if (eq(u8, name, "pathname")) {
             if (u.has_authority) replace(&u.pathname, normalizePath(cleaned, special, is_file));
         } else if (eq(u8, name, "search")) {
-            const q: ?[]const u8 = if (cleaned.len == 0) null else if (cleaned[0] == '?') cleaned[1..] else cleaned;
-            applyOptPart(&u.search, &u.has_empty_query, q, "?", if (special) .special_query else .query);
+            const q: ?[]const u8 = if (cleaned.len == 0)
+                null
+            else if (cleaned[0] == '?')
+                cleaned[1..]
+            else
+                cleaned;
+            applyOptPart(&u.search, &u.has_empty_query, q, "?", if (special)
+                .special_query
+            else
+                .query);
             u.syncToParams();
         } else if (eq(u8, name, "hash")) {
-            const h: ?[]const u8 = if (cleaned.len == 0) null else if (cleaned[0] == '#') cleaned[1..] else cleaned;
+            const h: ?[]const u8 = if (cleaned.len == 0)
+                null
+            else if (cleaned[0] == '#')
+                cleaned[1..]
+            else
+                cleaned;
             applyOptPart(&u.hash, &u.has_empty_hash, h, "#", .fragment);
         }
     }
@@ -223,22 +246,38 @@ pub const UrlBuiltin = struct {
         const u: *const UrlObject = if (first.isCol() and first.asCol().kind == .url)
             first.asCol().data.url.?
         else if (first.isStr()) blk: {
-            temp_u = parseUrl(first.asStr().bytes, null) orelse return throwErr("TypeError", "ERR_INVALID_URL", "Invalid URL");
+            temp_u = parseUrl(first.asStr().bytes, null) orelse return throwErr(
+                "TypeError",
+                "ERR_INVALID_URL",
+                "Invalid URL",
+            );
             break :blk temp_u.?;
-        } else return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string or an instance of URL");
+        } else return throwErr(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "The \"path\" argument must be of type string or an instance of URL",
+        );
         if (!eq(u8, u.protocol, "file:")) {
             return throwErr("TypeError", "ERR_INVALID_URL_SCHEME", "The URL must be of scheme file");
         }
 
         if (hasEncodedSep(u.pathname, NodePath.native_win)) {
-            return throwErr("TypeError", "ERR_INVALID_FILE_URL_PATH", "File URL path must not include encoded separators");
+            return throwErr(
+                "TypeError",
+                "ERR_INVALID_FILE_URL_PATH",
+                "File URL path must not include encoded separators",
+            );
         }
 
         const decoded = SearchParams.decodePercent(u.pathname, false);
         if (!NodePath.native_win) {
             if (u.hostname.len > 0) {
                 allocator.free(decoded);
-                return throwErr("TypeError", "ERR_INVALID_FILE_URL_HOST", "File URL host must be \"localhost\" or empty on POSIX");
+                return throwErr(
+                    "TypeError",
+                    "ERR_INVALID_FILE_URL_HOST",
+                    "File URL host must be \"localhost\" or empty on POSIX",
+                );
             }
 
             return String.adopt(decoded);
@@ -249,10 +288,16 @@ pub const UrlBuiltin = struct {
             c.* = '\\';
         };
         if (u.hostname.len > 0) {
-            return String.adopt(std.mem.concat(allocator, u8, &.{ "\\\\", u.hostname, decoded }) catch @panic("out of memory"));
+            return String.adopt(std.mem.concat(
+                allocator,
+                u8,
+                &.{ "\\\\", u.hostname, decoded },
+            ) catch @panic("out of memory"));
         }
 
-        if (decoded.len < 3 or decoded[0] != '\\' or !std.ascii.isAlphabetic(decoded[1]) or decoded[2] != ':' or (decoded.len > 3 and decoded[3] != '\\')) {
+        if (decoded.len < 3 or decoded[0] != '\\' or !std.ascii.isAlphabetic(decoded[1]) or
+            decoded[2] != ':' or (decoded.len > 3 and decoded[3] != '\\'))
+        {
             return throwErr("TypeError", "ERR_INVALID_FILE_URL_PATH", "File URL path must be absolute");
         }
 
@@ -266,7 +311,11 @@ pub const UrlBuiltin = struct {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
         if (!first.isStr()) {
-            return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string");
+            return throwErr(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"path\" argument must be of type string",
+            );
         }
 
         const raw = first.asStr().bytes;
@@ -290,13 +339,21 @@ pub const UrlBuiltin = struct {
             path_src = if (slash < rest.len) rest[slash..] else "/";
         }
 
-        if (NodePath.native_win) for (resolved) |*c| if (c.* == '\\') {
-            c.* = '/';
-        };
+        if (NodePath.native_win)
+            for (resolved) |*c|
+                if (c.* == '\\') {
+                    c.* = '/';
+                };
         const enc = SearchParams.percentEncode(path_src, .file_path);
         defer if (enc.len > 0) allocator.free(enc);
-        const pre: []const u8 = if (NodePath.native_win and u.hostname.len == 0) "/" else "";
-        const suf: []const u8 = if (trailing and (enc.len == 0 or enc[enc.len - 1] != '/')) "/" else "";
+        const pre: []const u8 = if (NodePath.native_win and u.hostname.len == 0)
+            "/"
+        else
+            "";
+        const suf: []const u8 = if (trailing and (enc.len == 0 or enc[enc.len - 1] != '/'))
+            "/"
+        else
+            "";
         u.pathname = std.mem.concat(allocator, u8, &.{ pre, enc, suf }) catch @panic("out of memory");
         return Collection.makeUrl(u);
     }

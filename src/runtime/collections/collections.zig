@@ -146,7 +146,10 @@ pub const IterState = struct {
 
                 const i = self.cursor;
                 self.cursor += 1;
-                const val = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
+                const val = if (BigIntTypedArray.isBigIntKind(ta.elem_kind))
+                    BigIntTypedArray.readElemV(ta, i)
+                else
+                    num(ta.getElem(i));
                 return switch (self.mode) {
                     .keys => blk: {
                         val.drop();

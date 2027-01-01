@@ -23,7 +23,11 @@ var allocator: std.mem.Allocator = undefined;
 pub const CryptoPrimeOps = struct {
     const Big = std.math.big.int.Managed;
     const Limb = std.math.big.Limb;
-    const small_primes = [_]u64{ 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127 };
+    const small_primes = [_]u64{
+        3,  5,  7,  11, 13,  17,  19,  23,  29,  31,
+        37, 41, 43, 47, 53,  59,  61,  67,  71,  73,
+        79, 83, 89, 97, 101, 103, 107, 109, 113, 127,
+    };
 
     fn modSmallPrime(n: *const Big, p: u64) u64 {
         const nc = n.toConst();
@@ -44,7 +48,14 @@ pub const CryptoPrimeOps = struct {
         return tz;
     }
 
-    fn millerRabinWitness(n: *const Big, n_minus_1: *const Big, d: *const Big, shift_s: usize, span: *const Big, rand_buf: []u8) bool {
+    fn millerRabinWitness(
+        n: *const Big,
+        n_minus_1: *const Big,
+        d: *const Big,
+        shift_s: usize,
+        span: *const Big,
+        rand_buf: []u8,
+    ) bool {
         NodeCrypto.fillRandom(rand_buf);
         var rm = CryptoDhObj.bigFromBeBytes(rand_buf);
         defer rm.deinit();
@@ -90,7 +101,17 @@ pub const CryptoPrimeOps = struct {
         span.addScalar(n, @as(i32, -3)) catch @panic("out of memory");
         const rand_buf = allocator.alloc(u8, (n.bitCountAbs() + 7) / 8) catch @panic("out of memory");
         defer allocator.free(rand_buf);
-        for (0..(if (rounds == 0) 16 else rounds)) |_| if (!millerRabinWitness(n, &n_minus_1, &d, shift_s, &span, rand_buf)) return false;
+        const iters = if (rounds == 0) 16 else rounds;
+        for (0..iters) |_| {
+            if (!millerRabinWitness(
+                n,
+                &n_minus_1,
+                &d,
+                shift_s,
+                &span,
+                rand_buf,
+            )) return false;
+        }
         return true;
     }
 
@@ -120,7 +141,11 @@ pub const CryptoPrimeOps = struct {
         const fv = CryptoKeyObj.objField(opts, key);
         if (fv.isUndef()) return true;
         if (!fv.isBool()) {
-            _ = NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Option property must be of type boolean");
+            _ = NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "Option property must be of type boolean",
+            );
             return false;
         }
         out.* = fv.asBool();
@@ -133,11 +158,21 @@ pub const CryptoPrimeOps = struct {
         const opts = Builtins.arg(args, 1);
         if (!opts.isUndef() and !opts.isNil()) {
             if (!opts.isCol() or opts.asCol().kind != .object) {
-                return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                return NodeCrypto.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                );
             }
             const cv = CryptoKeyObj.objField(opts, "checks");
             if (!cv.isUndef()) {
-                checks = NodeCrypto.parseRangeInt(cv, 0.0, 2147483647.0, "The \"options.checks\" property must be of type number", "Invalid checks value") orelse return .undef;
+                checks = NodeCrypto.parseRangeInt(
+                    cv,
+                    0.0,
+                    2147483647.0,
+                    "The \"options.checks\" property must be of type number",
+                    "Invalid checks value",
+                ) orelse return .undef;
                 if (checks == 0) checks = 16;
             }
         }
@@ -147,12 +182,20 @@ pub const CryptoPrimeOps = struct {
             if (BigIntBuiltin.isBigInt(cand_v)) {
                 const bv = &cand_v.asCol().data.bigint.?.val;
                 if (!bv.isPositive() and !bv.eqlZero()) {
-                    return NodeCrypto.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Candidate cannot be negative");
+                    return NodeCrypto.throwCodeError(
+                        "RangeError",
+                        "ERR_OUT_OF_RANGE",
+                        "Candidate cannot be negative",
+                    );
                 }
                 return boolean(checkPrimeManaged(bv, checks));
             }
         }
-        const bytes = BinaryViews.extractBytes(cand_v) orelse return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"candidate\" argument must be a BigInt, Buffer, TypedArray, DataView, or ArrayBuffer");
+        const bytes = BinaryViews.extractBytes(cand_v) orelse return NodeCrypto.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "The \"candidate\" argument must be a BigInt, Buffer, TypedArray, DataView, or ArrayBuffer",
+        );
         var big_val = CryptoDhObj.bigFromBeBytes(bytes);
 
         defer big_val.deinit();
@@ -161,13 +204,23 @@ pub const CryptoPrimeOps = struct {
 
     fn generatePrimeSync(args: []const V) V {
         defer Builtins.release(args);
-        const size = NodeCrypto.parseRangeInt(Builtins.arg(args, 0), 2.0, 8192.0, "The \"size\" argument must be of type number", "The value of \"size\" is out of range") orelse return .undef;
+        const size = NodeCrypto.parseRangeInt(
+            Builtins.arg(args, 0),
+            2.0,
+            8192.0,
+            "The \"size\" argument must be of type number",
+            "The value of \"size\" is out of range",
+        ) orelse return .undef;
         var want_bigint = false;
         var safe = false;
         const opts = Builtins.arg(args, 1);
         if (!opts.isUndef() and !opts.isNil()) {
             if (!opts.isCol() or opts.asCol().kind != .object) {
-                return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                return NodeCrypto.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                );
             }
             if (!readOptBool(opts, "bigint", &want_bigint) or !readOptBool(opts, "safe", &safe)) {
                 return .undef;
@@ -175,7 +228,11 @@ pub const CryptoPrimeOps = struct {
         }
 
         if (safe and size < 3) {
-            return NodeCrypto.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Safe prime size must be at least 3 bits");
+            return NodeCrypto.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "Safe prime size must be at least 3 bits",
+            );
         }
         const bytes = generatePrimeBytes(size, safe);
         if (want_bigint) {
@@ -192,10 +249,24 @@ pub const CryptoPrimeOps = struct {
     fn keyObjectFrom(args: []const V) V {
         defer Builtins.release(args);
         const key_v = Builtins.arg(args, 0);
-        if (!key_v.isCol() or key_v.asCol().kind != .crypto_key or !key_v.asCol().data.crypto_key.?.is_web_key)
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"key\" argument must be an instance of CryptoKey");
+        if (!key_v.isCol() or key_v.asCol().kind != .crypto_key or
+            !key_v.asCol().data.crypto_key.?.is_web_key)
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"key\" argument must be an instance of CryptoKey",
+            );
         const src = key_v.asCol().data.crypto_key.?;
-        return Collection.makeCryptoKey(CryptoKeyObj.create(false, src.key_type, src.algo, src.hash_algo, src.aes_bits, src.extractable, src.usages, src.raw));
+        return Collection.makeCryptoKey(CryptoKeyObj.create(
+            false,
+            src.key_type,
+            src.algo,
+            src.hash_algo,
+            src.aes_bits,
+            src.extractable,
+            src.usages,
+            src.raw,
+        ));
     }
 
     fn sameAsymAlgo(a: CryptoKeyObj.AlgoKind, b: CryptoKeyObj.AlgoKind) bool {
@@ -207,14 +278,20 @@ pub const CryptoPrimeOps = struct {
 
     fn keyEquals(self: *const CryptoKeyObj, other_v: V) V {
         if (!other_v.isCol() or other_v.asCol().kind != .crypto_key)
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"otherKeyObject\" argument must be an instance of KeyObject");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"otherKeyObject\" argument must be an instance of KeyObject",
+            );
         const other = other_v.asCol().data.crypto_key.?;
         if (self.key_type != other.key_type or self.raw.len != other.raw.len) {
             return boolean(false);
         }
+
         if (self.key_type != .secret and !sameAsymAlgo(self.algo, other.algo)) {
             return boolean(false);
         }
+
         var diff: u8 = 0;
         for (self.raw, other.raw) |lhs, rhs| diff |= lhs ^ rhs;
         return boolean(diff == 0);

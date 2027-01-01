@@ -42,13 +42,22 @@ pub const NodeParseArgsRun = struct {
         if (multiple) {
             var list: std.ArrayList(V) = .empty;
             list.append(allocator, val) catch @panic("out of memory");
-            state.vals.append(allocator, .{ .name = name, .is_array = true, .list = list }) catch @panic("out of memory");
+            state.vals.append(allocator, .{ .name = name, .is_array = true, .list = list }) catch
+                @panic("out of memory");
         } else {
-            state.vals.append(allocator, .{ .name = name, .is_array = false, .single = val }) catch @panic("out of memory");
+            state.vals.append(allocator, .{ .name = name, .is_array = false, .single = val }) catch
+                @panic("out of memory");
         }
     }
 
-    fn pushOptToken(state: *ParseState, name: []const u8, raw_name: []const u8, idx: usize, val: ?[]const u8, inline_val: ?bool) void {
+    fn pushOptToken(
+        state: *ParseState,
+        name: []const u8,
+        raw_name: []const u8,
+        idx: usize,
+        val: ?[]const u8,
+        inline_val: ?bool,
+    ) void {
         if (!state.cfg.tokens) return;
         const val_v: V = if (val) |s| RtHelpers.makeStr(s) else .undef;
         const inl_v: V = if (inline_val) |b| boolean(b) else .undef;
@@ -66,7 +75,11 @@ pub const NodeParseArgsRun = struct {
 
     fn addPositional(state: *ParseState, value: []const u8, idx: usize) bool {
         if (!state.cfg.allow_positionals) {
-            _ = throwFmt("ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL", "Unexpected argument '{s}'. This command does not take positional arguments", .{value});
+            _ = throwFmt(
+                "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL",
+                "Unexpected argument '{s}'. This command does not take positional arguments",
+                .{value},
+            );
             return false;
         }
         state.positionals.append(allocator, RtHelpers.makeStr(value)) catch @panic("out of memory");
@@ -83,11 +96,21 @@ pub const NodeParseArgsRun = struct {
         return true;
     }
 
-    fn consumeStringNext(state: *ParseState, spec: *const OptSpec, raw_name: []const u8, idx: usize, consumed_next: *bool) bool {
+    fn consumeStringNext(
+        state: *ParseState,
+        spec: *const OptSpec,
+        raw_name: []const u8,
+        idx: usize,
+        consumed_next: *bool,
+    ) bool {
         const inp = state.cfg.input_args.items;
         if (idx + 1 >= inp.len) {
             if (state.cfg.strict) {
-                _ = throwFmt("ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "Option '{s} <value>' argument missing", .{raw_name});
+                _ = throwFmt(
+                    "ERR_PARSE_ARGS_INVALID_OPTION_VALUE",
+                    "Option '{s} <value>' argument missing",
+                    .{raw_name},
+                );
                 return false;
             }
             setVal(state, spec.name, spec.multiple, boolean(true));
@@ -115,7 +138,11 @@ pub const NodeParseArgsRun = struct {
 
         const has_inline = eq_pos != null and eq_pos.? > 0;
         const opt_name = if (has_inline) body[0..eq_pos.?] else body;
-        const inline_str: ?[]const u8 = if (has_inline) body[eq_pos.? + 1 ..] else null;
+        const inline_str: ?[]const u8 =
+            if (has_inline)
+                body[eq_pos.? + 1 ..]
+            else
+                null;
         const raw_name = arg[0 .. 2 + opt_name.len];
 
         const exact = cfg.findLong(opt_name);
@@ -125,7 +152,11 @@ pub const NodeParseArgsRun = struct {
                 if (pos_spec.kind == .boolean) {
                     if (inline_str != null) {
                         if (cfg.strict) {
-                            _ = throwFmt("ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "Option '--{s}' does not take an argument", .{pos_spec.name});
+                            _ = throwFmt(
+                                "ERR_PARSE_ARGS_INVALID_OPTION_VALUE",
+                                "Option '--{s}' does not take an argument",
+                                .{pos_spec.name},
+                            );
                             return false;
                         }
                     } else {
@@ -149,7 +180,11 @@ pub const NodeParseArgsRun = struct {
             if (spec.kind == .boolean) {
                 if (inline_str) |iv| {
                     if (cfg.strict) {
-                        _ = throwFmt("ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "Option '{s}' does not take an argument", .{raw_name});
+                        _ = throwFmt(
+                            "ERR_PARSE_ARGS_INVALID_OPTION_VALUE",
+                            "Option '{s}' does not take an argument",
+                            .{raw_name},
+                        );
                         return false;
                     }
                     setVal(state, spec.name, spec.multiple, RtHelpers.makeStr(iv));
@@ -232,9 +267,14 @@ pub const NodeParseArgsRun = struct {
                 for (spec.default_val.asCol().items) |el| {
                     list.append(allocator, el.read()) catch @panic("out of memory");
                 }
-                state.vals.append(allocator, .{ .name = spec.name, .is_array = true, .list = list }) catch @panic("out of memory");
+                state.vals.append(allocator, .{ .name = spec.name, .is_array = true, .list = list }) catch
+                    @panic("out of memory");
             } else {
-                state.vals.append(allocator, .{ .name = spec.name, .is_array = false, .single = spec.default_val.read() }) catch @panic("out of memory");
+                state.vals.append(
+                    allocator,
+                    .{ .name = spec.name, .is_array = false, .single = spec.default_val.read() },
+                ) catch
+                    @panic("out of memory");
             }
         }
     }

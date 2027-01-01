@@ -27,20 +27,27 @@ pub const NodeStreamOps = struct {
 
     fn emitReadableEnd(col: *Collection) void {
         const s = col.data.node_stream.?;
+
         if (s.end_emitted or s.destroyed) return;
         s.readable_ended = true;
         s.end_emitted = true;
         s.flowing = false;
+
         var saved_dests = s.pipe_dests;
+
         var saved_flags = s.pipe_end_flags;
         s.pipe_dests = .empty;
         s.pipe_end_flags = .empty;
+
         defer saved_dests.deinit(allocator);
         defer saved_flags.deinit(allocator);
         _ = NodeStream.emitInternal(col, "end", &.{});
         for (saved_dests.items, 0..) |dest, idx| {
             defer dest.drop();
-            const should_end = if (idx < saved_flags.items.len) saved_flags.items[idx] else true;
+            const should_end = b43: {
+                if (idx < saved_flags.items.len) break :b43 saved_flags.items[idx];
+                break :b43 true;
+            };
             if (should_end and pending == null) NodeStreamIo.pipeEndDest(dest);
         }
         if (pending == null and (!s.isWritable() or s.finish_emitted)) {
@@ -55,14 +62,20 @@ pub const NodeStreamOps = struct {
                 s.in_read = true;
                 NodeStream.callHook(s.read_hook.asCall(), col, &.{Builtins.size(s.readable_hwm)}).drop();
                 s.in_read = false;
-                if (NodeStream.catchToDestroy(col) or s.destroyed or !s.flowing or s.paused or s.pipe_paused) {
+                if (NodeStream.catchToDestroy(col) or
+                    s.destroyed or
+                    !s.flowing or
+                    s.paused or
+                    s.pipe_paused)
+                {
                     return;
                 }
             }
             if (s.read_queue.items.len > 0) {
                 const chunk = NodeStream.formatOutChunk(s, s.read_queue.orderedRemove(0));
                 defer chunk.drop();
-                const dest_snap = allocator.alloc(*Collection, s.pipe_dests.items.len) catch @panic("out of memory");
+                const dest_snap = allocator.alloc(*Collection, s.pipe_dests.items.len) catch
+                    @panic("out of memory");
                 defer allocator.free(dest_snap);
                 for (s.pipe_dests.items, 0..) |d, i| dest_snap[i] = d.read().asCol();
                 defer for (dest_snap) |d| d.drop();
@@ -143,7 +156,14 @@ pub const NodeStreamOps = struct {
         return .undef;
     }
 
-    fn runWriteHook(col: *Collection, hook: Callable, call_args: []const V, cb_val: V, is_xform: bool, sz: usize) void {
+    fn runWriteHook(
+        col: *Collection,
+        hook: Callable,
+        call_args: []const V,
+        cb_val: V,
+        is_xform: bool,
+        sz: usize,
+    ) void {
         const s = col.data.node_stream.?;
         s.pending_writes += 1;
         s.in_flight_size += sz;
@@ -164,9 +184,24 @@ pub const NodeStreamOps = struct {
     fn dispatchWriteReq(col: *Collection, req: NodeStreamObj.WriteReq) void {
         const s = col.data.node_stream.?;
         const is_xform = s.role == .transform and s.transform_hook.isCall();
-        const hook: ?Callable = if (is_xform) s.transform_hook.asCall() else if ((s.role == .writable or s.role == .duplex) and s.write_hook.isCall()) s.write_hook.asCall() else null;
+        const hook: ?Callable = blk: {
+            if (is_xform) {
+                break :blk s.transform_hook.asCall();
+            } else if ((s.role == .writable or s.role == .duplex) and s.write_hook.isCall()) {
+                break :blk s.write_hook.asCall();
+            } else {
+                break :blk null;
+            }
+        };
         if (hook) |h| {
-            return runWriteHook(col, h, &.{ req.chunk, str(NodeStream.encName(req.enc)) }, req.cb orelse .undef, is_xform, req.size);
+            return runWriteHook(
+                col,
+                h,
+                &.{ req.chunk, str(NodeStream.encName(req.enc)) },
+                req.cb orelse .undef,
+                is_xform,
+                req.size,
+            );
         }
         defer req.chunk.drop();
         defer if (req.cb) |cb| cb.drop();
@@ -189,11 +224,25 @@ pub const NodeStreamOps = struct {
         var batch_size: usize = 0;
         for (batch.items, 0..) |req, idx| {
             batch_size += req.size;
-            items[idx] = Collection.make(false, &.{ str("chunk"), req.chunk, str("encoding"), str(NodeStream.encName(req.enc)) });
+            items[idx] =
+                Collection.make(
+                    false,
+                    &.{ str("chunk"), req.chunk, str("encoding"), str(NodeStream.encName(req.enc)) },
+                );
             if (req.cb) |cb| cbs.append(allocator, cb) catch @panic("out of memory");
         }
-        const cb_arr = if (cbs.items.len > 0) Collection.make(true, cbs.items) else V.undef;
-        runWriteHook(col, s.writev_hook.asCall(), &.{Collection.make(true, items)}, cb_arr, false, batch_size);
+        const cb_arr = b197: {
+            if (cbs.items.len > 0) break :b197 Collection.make(true, cbs.items);
+            break :b197 V.undef;
+        };
+        runWriteHook(
+            col,
+            s.writev_hook.asCall(),
+            &.{Collection.make(true, items)},
+            cb_arr,
+            false,
+            batch_size,
+        );
     }
 
     fn pumpWriteQueue(col: *Collection) void {
@@ -241,23 +290,45 @@ pub const NodeStreamOps = struct {
         const s = col.data.node_stream.?;
         if (!s.isWritable()) return Flow.throwError("TypeError", "Stream is not writable");
         if (s.destroyed) {
-            return reportWriteErr(col, cb, "ERR_STREAM_DESTROYED", "Cannot call write after a stream was destroyed");
+            return reportWriteErr(
+                col,
+                cb,
+                "ERR_STREAM_DESTROYED",
+                "Cannot call write after a stream was destroyed",
+            );
         }
         if (s.writable_ended) {
             return reportWriteErr(col, cb, "ERR_STREAM_WRITE_AFTER_END", "write after end");
         }
         if (chunk.isNil()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_STREAM_NULL_VALUES", "May not write null values to stream");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_STREAM_NULL_VALUES",
+                "May not write null values to stream",
+            );
         }
         if (chunk.isUndef()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array",
+            );
         }
         const owned: NodeStream.ChunkBuf = if (s.writable_object_mode)
             .{ .val = chunk.read(), .enc = .utf8 }
         else
             NodeStream.toBufferChunk(chunk, enc_arg) orelse return .undef;
-        const req = NodeStreamObj.WriteReq{ .chunk = owned.val, .enc = owned.enc, .cb = if (cb) |f| f.read() else null, .size = StreamBp.chunkSize(s.writable_object_mode, owned.val) };
-        if (s.corked > 0) s.cork_queue.append(allocator, req) catch @panic("out of memory") else {
+        const req =
+            NodeStreamObj.WriteReq{ .chunk = owned.val, .enc = owned.enc, .cb = cb_blk: {
+                if (cb) |f| break :cb_blk f.read();
+                break :cb_blk null;
+            }, .size = StreamBp.chunkSize(
+                s.writable_object_mode,
+                owned.val,
+            ) };
+        if (s.corked > 0) {
+            s.cork_queue.append(allocator, req) catch @panic("out of memory");
+        } else {
             s.write_queue.append(allocator, req) catch @panic("out of memory");
             pumpWriteQueue(col);
         }
@@ -283,10 +354,22 @@ pub const NodeStreamOps = struct {
         const s = col.data.node_stream.?;
         if (s.destroyed or s.finish_emitted) return;
         const is_xform = s.role == .transform or s.role == .passthrough;
-        const hook: ?Callable = if (is_xform and s.flush_hook.isCall()) s.flush_hook.asCall() else if (!is_xform and s.final_hook.isCall()) s.final_hook.asCall() else null;
+        const hook: ?Callable = blk: {
+            if (is_xform and s.flush_hook.isCall()) {
+                break :blk s.flush_hook.asCall();
+            } else if (!is_xform and s.final_hook.isCall()) {
+                break :blk s.final_hook.asCall();
+            } else {
+                break :blk null;
+            }
+        };
         if (hook) |h| {
             const id = StreamBp.registerHook(col, .undef, is_xform, true, 0);
-            NodeStream.callHook(h, col, &.{Callable.make(hookCallbackFn, 2, 0, &.{num(@floatFromInt(id))})}).drop();
+            NodeStream.callHook(
+                h,
+                col,
+                &.{Callable.make(hookCallbackFn, 2, 0, &.{num(@floatFromInt(id))})},
+            ).drop();
             if (pending != null) {
                 if (StreamBp.takeHook(id)) |sl| sl.deinit();
             }
@@ -302,14 +385,25 @@ pub const NodeStreamOps = struct {
         const w = RtHelpers.parseWriteArgs(args, true);
         if (s.destroyed) {
             if (w.cb) |cb| {
-                StreamRuntime.scheduleCb(cb, NodeStream.makeCodeError("Error", "ERR_STREAM_DESTROYED", "Cannot call end after a stream was destroyed"));
+                StreamRuntime.scheduleCb(
+                    cb,
+                    NodeStream.makeCodeError(
+                        "Error",
+                        "ERR_STREAM_DESTROYED",
+                        "Cannot call end after a stream was destroyed",
+                    ),
+                );
             }
 
             return col.read();
         }
         if (s.writable_ended) {
             if (w.cb) |cb| {
-                if (s.finish_emitted) StreamRuntime.scheduleCb(cb, null) else s.addListener("finish", cb, true);
+                if (s.finish_emitted) {
+                    StreamRuntime.scheduleCb(cb, null);
+                } else {
+                    s.addListener("finish", cb, true);
+                }
             }
 
             return col.read();
@@ -332,13 +426,33 @@ pub const NodeStreamOps = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        if (comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener") or eq(u8, name, "off") or eq(u8, name, "removeListener") or eq(u8, name, "removeAllListeners") or eq(u8, name, "listenerCount") or eq(u8, name, "listeners") or eq(u8, name, "rawListeners") or eq(u8, name, "eventNames") or eq(u8, name, "emit")) {
+        if (comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(
+            u8,
+            name,
+            "prependListener",
+        ) or eq(
+            u8,
+            name,
+            "prependOnceListener",
+        ) or eq(u8, name, "off") or eq(u8, name, "removeListener") or eq(
+            u8,
+            name,
+            "removeAllListeners",
+        ) or eq(u8, name, "listenerCount") or eq(u8, name, "listeners") or
+            eq(u8, name, "rawListeners") or eq(u8, name, "eventNames") or eq(u8, name, "emit"))
+        {
             return NodeStream.listenerOp(name, base, args);
         }
         if (comptime eq(u8, name, "setEncoding")) {
             const s = base.asCol().data.node_stream.?;
             const arg0 = Builtins.arg(args, 0);
-            s.encoding = if (arg0.isNil()) null else (BufferBuiltin.parseEncoding(arg0) orelse return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding"));
+            s.encoding =
+                if (arg0.isNil()) null else (BufferBuiltin.parseEncoding(arg0) orelse
+                    return RtHelpers.throwCodeError(
+                        "TypeError",
+                        "ERR_UNKNOWN_ENCODING",
+                        "Unknown encoding",
+                    ));
             return base.read();
         }
         if (comptime eq(u8, name, "push")) {

@@ -14,6 +14,7 @@ const NodeFs = _zls.NodeFs;
 const NodeHttpsMod = _zls.NodeHttpsMod;
 const NodeModuleExtra = _zls.NodeModuleExtra;
 const NodeModuleHooksLoad = _zls.NodeModuleHooksLoad;
+const NodeModuleHooksReq = _zls.NodeModuleHooksReq;
 const NodeNapi = _zls.NodeNapi;
 const NodePath = _zls.NodePath;
 const NodeSourceMap = _zls.NodeSourceMap;
@@ -60,20 +61,33 @@ pub const NodeModuleHooks = struct {
     }
 
     fn throwNotFound(spec: []const u8) V {
-        const msg = std.fmt.allocPrint(allocator, "Cannot find module '{s}'", .{spec}) catch @panic("out of memory");
-        const val = Collection.make(false, &.{ str("name"), str("Error"), str("message"), String.adopt(msg), str("code"), str("MODULE_NOT_FOUND") });
+        const msg = std.fmt.allocPrint(allocator, "Cannot find module '{s}'", .{spec}) catch
+            @panic("out of memory");
+        const val =
+            Collection.make(
+                false,
+                &.{ str("name"), str("Error"), str("message"), String.adopt(msg), str("code"), str("MODULE_NOT_FOUND") },
+            );
         val.asCol().is_error = true;
         pending = val;
         return .undef;
     }
 
     fn parseJsonBytes(raw: []const u8) V {
-        return JsonBuiltin.parse(&.{RtHelpers.makeStr(if (std.mem.startsWith(u8, raw, "\xEF\xBB\xBF")) raw[3..] else raw)});
+        return JsonBuiltin.parse(&.{RtHelpers.makeStr(if (std.mem.startsWith(
+            u8,
+            raw,
+            "\xEF\xBB\xBF",
+        )) raw[3..] else raw)});
     }
 
     fn extJsThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
-        return throwErr("Error", "ERR_UNSUPPORTED_DYNAMIC_JS", "Dynamic JS execution is not supported in Jex AOT mode");
+        return throwErr(
+            "Error",
+            "ERR_UNSUPPORTED_DYNAMIC_JS",
+            "Dynamic JS execution is not supported in Jex AOT mode",
+        );
     }
 
     fn extJsonThunk(frame: Frame) V {
@@ -81,12 +95,27 @@ pub const NodeModuleHooks = struct {
         const mod = Builtins.arg(frame.args, 0);
         const file_v = Builtins.arg(frame.args, 1);
         if (!file_v.isStr()) {
-            return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"filename\" argument must be of type string");
+            return throwErr(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"filename\" argument must be of type string",
+            );
         }
-        const bytes = std.Io.Dir.cwd().readFileAlloc(global_io, file_v.asStr().bytes, allocator, .limited(max_file_bytes)) catch |err| return NodeFs.throwFsError(err, "open", file_v.asStr().bytes);
+        const bytes =
+            std.Io.Dir.cwd().readFileAlloc(
+                global_io,
+                file_v.asStr().bytes,
+                allocator,
+                .limited(max_file_bytes),
+            ) catch |err| return NodeFs.throwFsError(err, "open", file_v.asStr().bytes);
         defer allocator.free(bytes);
         const parsed = parseJsonBytes(bytes);
-        if (pending != null or !mod.isCol() or mod.asCol().kind != .object) parsed.drop() else CollectionOps.define(mod, str("exports"), parsed);
+        if (pending != null or !mod.isCol() or
+            mod.asCol().kind != .object) parsed.drop() else CollectionOps.define(
+            mod,
+            str("exports"),
+            parsed,
+        );
         return .undef;
     }
 
@@ -102,7 +131,18 @@ pub const NodeModuleHooks = struct {
 
     fn getExtensions() V {
         if (!use_arc or extensions_obj.isUndef()) {
-            const obj = Collection.make(false, &.{ str(".js"), V.makeCall(.{ .code = extJsThunk, .arity = 2, .named = 0, .env = null }), str(".json"), V.makeCall(.{ .code = extJsonThunk, .arity = 2, .named = 0, .env = null }), str(".node"), V.makeCall(.{ .code = extNodeThunk, .arity = 2, .named = 0, .env = null }) });
+            const obj =
+                Collection.make(
+                    false,
+                    &.{
+                        str(".js"),
+                        V.makeCall(.{ .code = extJsThunk, .arity = 2, .named = 0, .env = null }),
+                        str(".json"),
+                        V.makeCall(.{ .code = extJsonThunk, .arity = 2, .named = 0, .env = null }),
+                        str(".node"),
+                        V.makeCall(.{ .code = extNodeThunk, .arity = 2, .named = 0, .env = null }),
+                    },
+                );
             if (!use_arc) return obj;
             extensions_obj = obj;
         }
@@ -118,7 +158,11 @@ pub const NodeModuleHooks = struct {
     fn removeObjKey(c: *Collection, key_bytes: []const u8) void {
         c.ensurePairs();
         var i: usize = 0;
-        while (i < c.items.len) : (i += 2) if (c.items[i].isStr() and eq(u8, c.items[i].asStr().bytes, key_bytes)) {
+        while (i < c.items.len) : (i += 2) if (c.items[i].isStr() and eq(
+            u8,
+            c.items[i].asStr().bytes,
+            key_bytes,
+        )) {
             c.items[i].drop();
             c.items[i + 1].drop();
             if (c.items.len > i + 2) {
@@ -134,9 +178,21 @@ pub const NodeModuleHooks = struct {
         var base: usize = filename.len;
         while (base > 0 and !Extra.isSep(filename[base - 1])) base -= 1;
         var i = base + 1;
-        while (i < filename.len) : (i += 1) if (filename[i] == '.')
-            if (exts.lookup(filename[i..])) |sl| if (sl.isCall()) return sl.read();
-        return if (fallback_js) (if (exts.lookup(".js")) |sl| (if (sl.isCall()) sl.read() else null) else null) else null;
+        while (i < filename.len) : (i += 1) {
+            if (filename[i] == '.') {
+                if (exts.lookup(filename[i..])) |sl| {
+                    if (sl.isCall()) return sl.read();
+                }
+            }
+        }
+        if (fallback_js) {
+            if (exts.lookup(".js")) |sl| {
+                if (sl.isCall()) return sl.read();
+            }
+            return null;
+        } else {
+            return null;
+        }
     }
 
     fn tryExt(base: []const u8, ext: []const u8) ?[]u8 {
@@ -151,9 +207,15 @@ pub const NodeModuleHooks = struct {
             extensions_obj.asCol().ensurePairs();
             const items = extensions_obj.asCol().items;
             var i: usize = 0;
-            while (i < items.len) : (i += 2) if (items[i].isStr() and items[i].asStr().bytes.len > 1 and items[i].asStr().bytes[0] == '.') if (tryExt(base, items[i].asStr().bytes)) |hit| return hit;
+            while (i < items.len) : (i += 2) if (items[i].isStr() and
+                items[i].asStr().bytes.len > 1 and items[i].asStr().bytes[0] == '.') if (tryExt(
+                base,
+                items[i].asStr().bytes,
+            )) |hit| return hit;
         }
-        for ([_][]const u8{ ".js", ".json", ".node", ".cjs", ".mjs" }) |ext| if (tryExt(base, ext)) |hit| return hit;
+        for ([_][]const u8{ ".js", ".json", ".node", ".cjs", ".mjs" }) |ext| {
+            if (tryExt(base, ext)) |hit| return hit;
+        }
         return null;
     }
 
@@ -173,7 +235,16 @@ pub const NodeModuleHooks = struct {
             defer allocator.free(pkg);
             if (std.Io.Dir.cwd().readFileAlloc(global_io, pkg, allocator, .limited(4 * 1024 * 1024))) |raw| {
                 defer allocator.free(raw);
-                if (std.json.parseFromSlice(std.json.Value, allocator, if (std.mem.startsWith(u8, raw, "\xEF\xBB\xBF")) raw[3..] else raw, .{ .duplicate_field_behavior = .use_last, .parse_numbers = false })) |parsed| {
+                if (std.json.parseFromSlice(
+                    std.json.Value,
+                    allocator,
+                    if (std.mem.startsWith(
+                        u8,
+                        raw,
+                        "\xEF\xBB\xBF",
+                    )) raw[3..] else raw,
+                    .{ .duplicate_field_behavior = .use_last, .parse_numbers = false },
+                )) |parsed| {
                     defer parsed.deinit();
                     if (parsed.value == .object) {
                         if (parsed.value.object.get("main")) |mv| {
@@ -211,10 +282,20 @@ pub const NodeModuleHooks = struct {
         }
         if (Extra.isRelSpecifier(spec) or Extra.isAbsPath(spec)) {
             const dir_only = Extra.refersToDir(spec);
-            if (opt_paths) |paths| if (Extra.isRelSpecifier(spec)) {
-                for (paths.items) |pv| if (pv.isStr()) if (tryResolved(&.{ base_dir, pv.asStr().bytes, spec }, dir_only, true)) |hit| return hit;
-                return null;
-            };
+            if (opt_paths) |paths| {
+                if (Extra.isRelSpecifier(spec)) {
+                    for (paths.items) |pv| {
+                        if (pv.isStr()) {
+                            if (tryResolved(
+                                &.{ base_dir, pv.asStr().bytes, spec },
+                                dir_only,
+                                true,
+                            )) |hit| return hit;
+                        }
+                    }
+                    return null;
+                }
+            }
             return tryResolved(&.{ base_dir, spec }, dir_only, true);
         }
         const spec_nat = allocator.dupe(u8, spec) catch @panic("out of memory");
@@ -223,7 +304,15 @@ pub const NodeModuleHooks = struct {
             c.* = if (c.* == '/') '\\' else c.*;
         };
         if (opt_paths) |paths| {
-            for (paths.items) |pv| if (pv.isStr()) if (tryResolved(&.{ pv.asStr().bytes, spec_nat }, false, true) orelse searchNodeModules(pv.asStr().bytes, spec_nat)) |hit| return hit;
+            for (paths.items) |pv| {
+                if (pv.isStr()) {
+                    if (tryResolved(
+                        &.{ pv.asStr().bytes, spec_nat },
+                        false,
+                        true,
+                    ) orelse searchNodeModules(pv.asStr().bytes, spec_nat)) |hit| return hit;
+                }
+            }
             return null;
         }
         return searchNodeModules(base_dir, spec_nat);
@@ -232,13 +321,21 @@ pub const NodeModuleHooks = struct {
     fn extractOptPaths(opt_v: V) ?struct { paths: ?*Collection } {
         if (opt_v.isUndef() or opt_v.isNil()) return .{ .paths = null };
         if (!opt_v.isCol() or opt_v.asCol().kind != .object) {
-            _ = throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            _ = throwErr(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
             return null;
         }
         const ps = opt_v.asCol().lookup("paths") orelse return .{ .paths = null };
         if (ps.isUndef()) return .{ .paths = null };
         if (ps.isCol() and ps.asCol().kind == .array) return .{ .paths = ps.asCol() };
-        _ = throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.paths\" property must be an instance of Array");
+        _ = throwErr(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "The \"options.paths\" property must be an instance of Array",
+        );
         return null;
     }
 
@@ -254,16 +351,48 @@ pub const NodeModuleHooks = struct {
         defer Builtins.release(args);
         const req_v = Builtins.arg(args, 0);
         if (!req_v.isStr()) {
-            return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"request\" argument must be of type string");
+            return throwErr(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"request\" argument must be of type string",
+            );
         }
         const opt = extractOptPaths(Builtins.arg(args, 3)) orelse return .undef;
         const p = Builtins.arg(args, 1);
-        const p_file: ?[]const u8 = if (p.isCol() and p.asCol().kind == .object) (if (p.asCol().lookup("filename")) |fs| (if (fs.isStr() and fs.asStr().bytes.len > 0) fs.asStr().bytes else null) else null) else null;
-        const base_dir = if (p_file) |pf| Extra.normalizeAbsPath(Extra.dirnameSlice(pf)) else if (p.isStr() and p.asStr().bytes.len > 0) Extra.normalizeAbsPath(p.asStr().bytes) else if (p.isCol() and p.asCol().kind == .object) (if (p.asCol().lookup("path")) |ps| (if (ps.isStr() and ps.asStr().bytes.len > 0) Extra.normalizeAbsPath(ps.asStr().bytes) else Extra.currentCwd()) else Extra.currentCwd()) else Extra.currentCwd();
+        const p_file: ?[]u8 = pf_blk: {
+            if (p.isCol() and p.asCol().kind == .object) {
+                if (p.asCol().lookup("filename")) |fs| {
+                    if (fs.isStr() and fs.asStr().bytes.len > 0) {
+                        break :pf_blk Extra.normalizeAbsPath(fs.asStr().bytes);
+                    }
+                }
+            }
+            break :pf_blk null;
+        };
+        const base_dir = b292: {
+            if (p_file) |pf| {
+                break :b292 Extra.normalizeAbsPath(Extra.dirnameSlice(pf));
+            } else if (p.isStr() and p.asStr().bytes.len > 0) {
+                break :b292 Extra.normalizeAbsPath(p.asStr().bytes);
+            } else if (p.isCol() and p.asCol().kind == .object) {
+                if (p.asCol().lookup("path")) |ps| {
+                    if (ps.isStr() and ps.asStr().bytes.len > 0) {
+                        break :b292 Extra.normalizeAbsPath(ps.asStr().bytes);
+                    }
+                }
+                break :b292 Extra.currentCwd();
+            } else {
+                break :b292 Extra.currentCwd();
+            }
+        };
 
         defer allocator.free(base_dir);
         if (use_arc and hasHook(true)) {
-            const p_url = String.adopt(if (p_file) |pf| Extra.pathToFileUrlAlloc(pf, false) else Extra.pathToFileUrlAlloc(base_dir, true));
+            const p_url =
+                String.adopt(url_blk: {
+                    if (p_file) |pf| break :url_blk Extra.pathToFileUrlAlloc(pf, false);
+                    break :url_blk Extra.pathToFileUrlAlloc(base_dir, true);
+                });
             defer p_url.drop();
             const bd_v = RtHelpers.makeStr(base_dir);
             defer bd_v.drop();
@@ -271,18 +400,27 @@ pub const NodeModuleHooks = struct {
             defer res.drop();
             if (pending != null) return .undef;
             const url_s = res.asCol().lookup("url").?.asStr().bytes;
-            return if (Extra.isFileUrlStr(url_s)) String.adopt(Extra.parseFileUrl(url_s) orelse return .undef) else RtHelpers.makeStr(url_s);
+            if (Extra.isFileUrlStr(url_s)) {
+                return String.adopt(Extra.parseFileUrl(url_s) orelse return .undef);
+            }
+            return RtHelpers.makeStr(url_s);
         }
 
         if (NodeHttpsMod.isBuiltinName(req_v.asStr().bytes)) return req_v.read();
         if (resolveNativePath(req_v.asStr().bytes, base_dir, opt.paths)) |hit| {
             return String.adopt(hit);
         }
-        return if (pending != null) .undef else throwNotFound(req_v.asStr().bytes);
+        if (pending != null) {
+            return .undef;
+        }
+        return throwNotFound(req_v.asStr().bytes);
     }
 
     fn hasHook(is_resolve: bool) bool {
-        for (hooks.items) |h| if (if (is_resolve) h.resolve_fn.isCall() else h.load_fn.isCall()) return true;
+        for (hooks.items) |h| {
+            const f = if (is_resolve) h.resolve_fn else h.load_fn;
+            if (f.isCall()) return true;
+        }
         return false;
     }
 
@@ -291,7 +429,10 @@ pub const NodeModuleHooks = struct {
         defer pack.free();
         var i = hooks.items.len;
         while (i > 0) : (i -= 1) {
-            const f = if (is_resolve) hooks.items[i - 1].resolve_fn else hooks.items[i - 1].load_fn;
+            const f = b300: {
+                if (is_resolve) break :b300 hooks.items[i - 1].resolve_fn;
+                break :b300 hooks.items[i - 1].load_fn;
+            };
             if (f.isCall()) pack.add(f.read());
         }
         return Collection.make(true, pack.values.items);
@@ -321,34 +462,25 @@ pub const NodeModuleHooks = struct {
         if (!use_arc) fail("module.registerHooks requires ARC");
         const opt = Builtins.arg(args, 0);
         if (!opt.isCol() or opt.asCol().kind != .object) {
-            return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            return throwErr(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
         }
         const res_fn = optHookFn(opt.asCol(), "resolve") orelse return .undef;
         const load_fn = optHookFn(opt.asCol(), "load") orelse return .undef;
         const id = next_hook_id;
         next_hook_id += 1;
-        hooks.append(allocator, .{ .id = id, .resolve_fn = res_fn.read(), .load_fn = load_fn.read() }) catch @panic("out of memory");
-        return Collection.make(false, &.{ str("deregister"), Callable.make(deregisterThunk, 0, 0, &.{num(@floatFromInt(id))}) });
+        hooks.append(allocator, .{ .id = id, .resolve_fn = res_fn.read(), .load_fn = load_fn.read() }) catch
+            @panic("out of memory");
+        return Collection.make(
+            false,
+            &.{ str("deregister"), Callable.make(deregisterThunk, 0, 0, &.{num(@floatFromInt(id))}) },
+        );
     }
 
-    fn register(args: []const V) V {
-        defer Builtins.release(args);
-        const spec = Builtins.arg(args, 0);
-        if (!spec.isStr() and !(spec.isCol() and spec.asCol().kind == .url)) {
-            return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"specifier\" argument must be of type string or an instance of URL");
-        }
-        const pa = Builtins.arg(args, 1);
-        if (!pa.isUndef()) {
-            if (!pa.isStr() and !(pa.isCol() and (pa.asCol().kind == .url or pa.asCol().kind == .object))) {
-                return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parentURL\" argument must be of type string or an instance of URL");
-            }
-            if (pa.isStr() and !Extra.hasUrlScheme(pa.asStr().bytes)) {
-                return throwErr("TypeError", "ERR_INVALID_URL", "Invalid URL");
-            }
-        }
-        const opt = Builtins.arg(args, 2);
-        return if (!opt.isUndef() and (!opt.isCol() or opt.asCol().kind != .object)) throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object") else .undef;
-    }
+    const register = NodeModuleHooksReq.register;
 
     const guessFormat = NodeModuleHooksLoad.guessFormat;
     const makeCtx = NodeModuleHooksLoad.makeCtx;

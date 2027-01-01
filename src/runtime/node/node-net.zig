@@ -1,4 +1,5 @@
-// Native node:net runtime: IP helpers, TCP & Unix Domain Socket Server/Socket objects, background workers, and event bridge.
+// Native node:net runtime: IP helpers, TCP & Unix Domain Socket Server/Socket objects, background
+// workers, and event bridge.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -30,7 +31,7 @@ var global_io: std.Io = undefined;
 var pending: ?V = null;
 // @jex-zls:end
 pub fn isIPv4Str(s: []const u8) bool {
-    return if (std.Io.net.Ip4Address.parse(s, 0)) |_| true else |_| false;
+    if (std.Io.net.Ip4Address.parse(s, 0)) |_| return true else |_| return false;
 }
 
 pub fn isIPv6Str(s: []const u8) bool {
@@ -38,26 +39,49 @@ pub fn isIPv6Str(s: []const u8) bool {
     for (s) |c| {
         if (c == '[' or c == ']' or c == '%') return false;
     }
+
     if (std.mem.indexOf(u8, s, "::")) |pos| {
         const l = s[0..pos];
         const r = s[pos + 2 ..];
-        if (std.mem.indexOf(u8, r, "::") != null or (l.len > 0 and (l[0] == ':' or l[l.len - 1] == ':')) or (r.len > 0 and (r[0] == ':' or r[r.len - 1] == ':'))) {
+        if (std.mem.indexOf(u8, r, "::") != null or (l.len > 0 and (l[0] == ':' or
+            l[l.len - 1] == ':')) or (r.len > 0 and (r[0] == ':' or r[r.len - 1] == ':')))
+        {
             return false;
         }
-        return (if (l.len == 0) @as(u8, 0) else countIp6Groups(l, false) orelse return false) + (if (r.len == 0) @as(u8, 0) else countIp6Groups(r, true) orelse return false) < 8;
+
+        const lc: u8 = if (l.len == 0) 0 else countIp6Groups(l, false) orelse
+            return false;
+        const rc: u8 = rc_blk: {
+            if (r.len == 0) break :rc_blk 0;
+            break :rc_blk countIp6Groups(r, true) orelse return false;
+        };
+        return lc + rc < 8;
     }
+
     return s[0] != ':' and s[s.len - 1] != ':' and (countIp6Groups(s, true) orelse return false) == 8;
 }
 
 pub fn formatIp(addr: std.Io.net.IpAddress, buf: *[64]u8) []const u8 {
     return switch (addr) {
-        .ip4 => |a| std.fmt.bufPrint(buf, "{d}.{d}.{d}.{d}", .{ a.bytes[0], a.bytes[1], a.bytes[2], a.bytes[3] }) catch unreachable,
-        .ip6 => |a| std.fmt.bufPrint(buf, "{f}", .{std.Io.net.Ip6Address.Unresolved{ .bytes = a.bytes, .interface_name = null }}) catch unreachable,
+        .ip4 => |a| std.fmt.bufPrint(
+            buf,
+            "{d}.{d}.{d}.{d}",
+            .{ a.bytes[0], a.bytes[1], a.bytes[2], a.bytes[3] },
+        ) catch unreachable,
+        .ip6 => |a| std.fmt.bufPrint(
+            buf,
+            "{f}",
+            .{std.Io.net.Ip6Address.Unresolved{ .bytes = a.bytes, .interface_name = null }},
+        ) catch unreachable,
     };
 }
 
 pub fn addrFamily(addr: std.Io.net.IpAddress) []const u8 {
-    return if (addr == .ip4) "IPv4" else "IPv6";
+    if (addr == .ip4) {
+        return "IPv4";
+    }
+
+    return "IPv6";
 }
 
 pub fn addrPort(addr: std.Io.net.IpAddress) u16 {
@@ -97,13 +121,20 @@ pub const NetServerObj = struct {
     }
 
     fn reaches(self: *const NetServerObj, target: *Collection) bool {
-        return (if (self.pending_err.storage()) |n| n.reaches(target) else false) or NetEventList.reachesAll(&self.listeners, target);
+        return (if (self.pending_err.storage()) |n| n.reaches(target) else false) or
+            NetEventList.reachesAll(&self.listeners, target);
     }
 
     fn stop(self: *NetServerObj, drain: bool) void {
         self.stopping.store(true, .release);
         if (self.accept_thread) |t| {
-            const dummy = if (self.unix_fs_path.len > 0) NetUnix.wakeUnixServer(self.unix_fs_path) else wakeLoopbackAddr(self.bound_addr).connect(global_io, .{ .mode = .stream, .protocol = .tcp }) catch null;
+            const dummy = wake_blk: {
+                if (self.unix_fs_path.len > 0) break :wake_blk NetUnix.wakeUnixServer(self.unix_fs_path);
+                break :wake_blk wakeLoopbackAddr(self.bound_addr).connect(
+                    global_io,
+                    .{ .mode = .stream, .protocol = .tcp },
+                ) catch null;
+            };
             t.join();
             if (dummy) |d| d.close(global_io);
         }
@@ -139,7 +170,8 @@ pub const NetServerObj = struct {
         while (!srv.stopping.load(.acquire)) {
             const stream = srv.net_server.?.accept(global_io) catch continue;
             srv.queue_mutex.lockUncancelable(global_io);
-            const ok = !srv.stopping.load(.acquire) and (srv.accepted.append(work_alloc, stream) catch null) != null;
+            const ok = !srv.stopping.load(.acquire) and
+                (srv.accepted.append(work_alloc, stream) catch null) != null;
             srv.queue_mutex.unlock(global_io);
             if (ok) netWakeLoop() else stream.close(global_io);
         }
@@ -153,7 +185,9 @@ pub const NodeNet = struct {
         defer Builtins.release(args);
         const a0 = Builtins.arg(args, 0);
         if (!a0.isStr()) return num(0);
-        return if (isIPv4Str(a0.asStr().bytes)) num(4) else if (isIPv6Str(a0.asStr().bytes)) num(6) else num(0);
+        if (isIPv4Str(a0.asStr().bytes)) return num(4);
+        if (isIPv6Str(a0.asStr().bytes)) return num(6);
+        return num(0);
     }
 
     fn isIPv4(args: []const V) V {
@@ -171,7 +205,13 @@ pub const NodeNet = struct {
         defer Builtins.release(args);
         const srv = allocator.create(NetServerObj) catch @panic("out of memory");
         const a0 = Builtins.arg(args, 0);
-        const half = a0.isCol() and a0.asCol().kind == .object and if (a0.asCol().lookup("allowHalfOpen")) |s| (s.*.isBool() and s.asBool()) else false;
+        const half = a0.isCol() and a0.asCol().kind == .object and
+            half_blk: {
+                if (a0.asCol().lookup("allowHalfOpen")) |s| {
+                    break :half_blk s.*.isBool() and s.asBool();
+                }
+                break :half_blk false;
+            };
         srv.* = .{ .f = .{ .half_open = half } };
         NetRuntime.all_servers.append(allocator, srv) catch @panic("out of memory");
         const cb = if (a0.isCall()) a0 else Builtins.arg(args, 1);
@@ -183,7 +223,13 @@ pub const NodeNet = struct {
         if (!use_arc) fail("node:net requires ARC");
         defer Builtins.release(args);
         const a0 = Builtins.arg(args, 0);
-        const half = a0.isCol() and a0.asCol().kind == .object and if (a0.asCol().lookup("allowHalfOpen")) |s| (s.*.isBool() and s.asBool()) else false;
+        const half = a0.isCol() and a0.asCol().kind == .object and
+            half_blk2: {
+                if (a0.asCol().lookup("allowHalfOpen")) |s| {
+                    break :half_blk2 s.*.isBool() and s.asBool();
+                }
+                break :half_blk2 false;
+            };
         const sock = allocator.create(NetSocketObj) catch @panic("out of memory");
         sock.* = .{ .f = .{ .half_open = half } };
         NetRuntime.all_sockets.append(allocator, sock) catch @panic("out of memory");
@@ -206,7 +252,8 @@ pub const NodeNet = struct {
             sock.target_unix_path = NetUnix.resolveFsPath(NetSocketObj.work_alloc, target.unix.path);
         }
         NetRuntime.addActive(&NetRuntime.active_sockets, base.asCol());
-        sock.worker_thread = std.Thread.spawn(.{}, NetSocketObj.socketWorker, .{sock}) catch @panic("thread spawn failed");
+        sock.worker_thread = std.Thread.spawn(.{}, NetSocketObj.socketWorker, .{sock}) catch
+            @panic("thread spawn failed");
         return base.read();
     }
 
@@ -238,27 +285,40 @@ pub const NodeNet = struct {
     fn serverListen(base: V, args: []const V) V {
         const srv = base.asCol().data.net_server.?;
         if (srv.f.listening) {
-            return RtHelpers.throwCodeError("Error", "ERR_SERVER_ALREADY_LISTEN", "Server is already listening");
+            return RtHelpers.throwCodeError(
+                "Error",
+                "ERR_SERVER_ALREADY_LISTEN",
+                "Server is already listening",
+            );
         }
         const target = NetUnix.parseListenTarget(args) orelse return .undef;
         const cb: ?V = if (target == .tcp) target.tcp.cb else target.unix.cb;
         if (target == .tcp) {
-            const addr = resolveHostIp(target.tcp.host, target.tcp.port, null) catch return RtHelpers.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid listen host");
-            srv.net_server = addr.listen(global_io, .{ .reuse_address = true }) catch |err| return queueListenErr(srv, base, if (err == error.AddressInUse) "EADDRINUSE" else "EADDRNOTAVAIL");
+            const addr = resolveHostIp(target.tcp.host, target.tcp.port, null) catch
+                return RtHelpers.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid listen host");
+            srv.net_server = addr.listen(global_io, .{ .reuse_address = true }) catch |err|
+                return queueListenErr(
+                    srv,
+                    base,
+                    if (err == error.AddressInUse) "EADDRINUSE" else "EADDRNOTAVAIL",
+                );
             RtHelpers.replaceStr(&srv.unix_path, "");
             srv.bound_addr = srv.net_server.?.socket.address;
         } else {
             const fs_path = NetUnix.resolveFsPath(NetServerObj.work_alloc, target.unix.path);
-            srv.net_server = NetUnix.listenUnix(fs_path, target.unix.readable_all, target.unix.writable_all) catch |err| {
-                RtHelpers.freeBytes(NetServerObj.work_alloc, fs_path);
-                return queueListenErr(srv, base, NetUnix.mapListenErr(err));
-            };
+            srv.net_server =
+                NetUnix.listenUnix(fs_path, target.unix.readable_all, target.unix.writable_all) catch |err|
+                    {
+                        RtHelpers.freeBytes(NetServerObj.work_alloc, fs_path);
+                        return queueListenErr(srv, base, NetUnix.mapListenErr(err));
+                    };
             RtHelpers.replaceStr(&srv.unix_path, target.unix.path);
             srv.unix_fs_path = fs_path;
         }
         srv.stopping.store(false, .release);
         srv.f = .{ .half_open = srv.f.half_open, .listening = true, .emit_listening = true };
-        srv.accept_thread = std.Thread.spawn(.{}, NetServerObj.acceptWorker, .{srv}) catch @panic("thread spawn failed");
+        srv.accept_thread = std.Thread.spawn(.{}, NetServerObj.acceptWorker, .{srv}) catch
+            @panic("thread spawn failed");
         NetRuntime.addActive(&NetRuntime.active_servers, base.asCol());
         if (cb) |f| srv.listeners[0].add(f, true);
         netWakeLoop();
@@ -268,18 +328,35 @@ pub const NodeNet = struct {
     fn serverMethod(comptime name: []const u8, base: V, args: []const V) V {
         const srv = base.asCol().data.net_server.?;
         if (comptime eq(u8, name, "listen")) return serverListen(base, args);
-        if (comptime eq(u8, name, "address")) return if (!srv.f.listening) .nil else if (srv.unix_path.len > 0) RtHelpers.makeStr(srv.unix_path) else makeAddrObj(srv.bound_addr);
+        if (comptime eq(
+            u8,
+            name,
+            "address",
+        )) {
+            if (!srv.f.listening) return .nil;
+            if (srv.unix_path.len > 0) return RtHelpers.makeStr(srv.unix_path);
+            return makeAddrObj(srv.bound_addr);
+        }
         if (comptime eq(u8, name, "close")) {
             srv.f = .{ .half_open = srv.f.half_open, .closed = true };
             srv.stop(false);
             netWakeLoop();
-            const active = std.mem.indexOfScalar(*Collection, NetRuntime.active_servers.items, base.asCol()) != null;
+            const active =
+                std.mem.indexOfScalar(*Collection, NetRuntime.active_servers.items, base.asCol()) != null;
             if (Builtins.arg(args, 0).isCall()) {
-                if (active) srv.listeners[2].add(args[0], true) else RtHelpers.scheduleCallback(args[0], null);
+                if (active) {
+                    srv.listeners[2].add(args[0], true);
+                } else {
+                    RtHelpers.scheduleCallback(args[0], null);
+                }
             }
             return base.read();
         }
-        if (comptime eq(u8, name, "on") or eq(u8, name, "once") or eq(u8, name, "off") or eq(u8, name, "removeListener")) {
+        if (comptime eq(u8, name, "on") or eq(u8, name, "once") or eq(u8, name, "off") or eq(
+            u8,
+            name,
+            "removeListener",
+        )) {
             return NetEventList.applyMethod(name, base, args, &NetServerObj.ev_names, &srv.listeners);
         }
         fail("unsupported net.Server method");
@@ -288,16 +365,42 @@ pub const NodeNet = struct {
     fn socketGetProperty(sock: *const NetSocketObj, name: []const u8) V {
         var buf: [64]u8 = undefined;
         const ok = !sock.f.connecting;
-        if (eq(u8, name, "remoteAddress")) return if (ok and sock.remote_addr != null) RtHelpers.makeStr(formatIp(sock.remote_addr.?, &buf)) else .undef;
-        if (eq(u8, name, "remotePort")) return if (ok and sock.remote_addr != null) num(@floatFromInt(addrPort(sock.remote_addr.?))) else .undef;
-        if (eq(u8, name, "remoteFamily")) return if (ok and sock.remote_addr != null) str(addrFamily(sock.remote_addr.?)) else .undef;
-        if (eq(u8, name, "localAddress")) return if (ok and sock.local_addr != null) RtHelpers.makeStr(formatIp(sock.local_addr.?, &buf)) else .undef;
-        if (eq(u8, name, "localPort")) return if (ok and sock.local_addr != null) num(@floatFromInt(addrPort(sock.local_addr.?))) else .undef;
+        if (eq(u8, name, "remoteAddress")) {
+            if (ok and sock.remote_addr != null) return RtHelpers.makeStr(formatIp(sock.remote_addr.?, &buf));
+            return .undef;
+        }
+        if (eq(u8, name, "remotePort")) {
+            if (ok and sock.remote_addr != null) return num(@floatFromInt(addrPort(sock.remote_addr.?)));
+            return .undef;
+        }
+        if (eq(u8, name, "remoteFamily")) {
+            if (ok and sock.remote_addr != null) return str(addrFamily(sock.remote_addr.?));
+            return .undef;
+        }
+        if (eq(u8, name, "localAddress")) {
+            if (ok and sock.local_addr != null) return RtHelpers.makeStr(formatIp(sock.local_addr.?, &buf));
+            return .undef;
+        }
+        if (eq(u8, name, "localPort")) {
+            if (ok and sock.local_addr != null) return num(@floatFromInt(addrPort(sock.local_addr.?)));
+            return .undef;
+        }
         if (eq(u8, name, "bytesRead")) return num(@floatFromInt(sock.bytes_read));
         if (eq(u8, name, "bytesWritten")) return num(@floatFromInt(sock.bytes_written));
         if (eq(u8, name, "destroyed")) return boolean(sock.f.destroyed);
         if (eq(u8, name, "readyState")) return str(sock.readyStateStr());
-        for ([_][]const u8{ "connect", "write", "end", "destroy", "setEncoding", "on", "once", "off", "removeListener" }) |m| {
+        const methods = [_][]const u8{
+            "connect",
+            "write",
+            "end",
+            "destroy",
+            "setEncoding",
+            "on",
+            "once",
+            "off",
+            "removeListener",
+        };
+        for (methods) |m| {
             if (eq(u8, name, m)) fail("net.Socket methods require direct calls");
         }
         return .undef;
@@ -305,11 +408,15 @@ pub const NodeNet = struct {
 
     fn socketWriteEnd(base: V, args: []const V, comptime is_end: bool) V {
         const sock = base.asCol().data.net_socket.?;
-        if (sock.f.write_ended or sock.f.destroyed) return if (is_end) base.read() else RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
+        if (sock.f.write_ended or sock.f.destroyed) {
+            if (is_end) return base.read();
+            return RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
+        }
         const w = RtHelpers.parseWriteArgs(args, is_end);
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(allocator);
-        if (BinaryViews.extractBytes(w.chunk)) |raw| buf.appendSlice(allocator, raw) catch @panic("out of memory") else if (!RtHelpers.appendChunk(&buf, w.chunk, w.enc)) return .undef;
+        if (BinaryViews.extractBytes(w.chunk)) |raw| buf.appendSlice(allocator, raw) catch
+            @panic("out of memory") else if (!RtHelpers.appendChunk(&buf, w.chunk, w.enc)) return .undef;
         if (!sock.f.has_conn) {
             return RtHelpers.throwCodeError("Error", "ERR_SOCKET_CLOSED", "Socket is closed");
         }
@@ -321,7 +428,8 @@ pub const NodeNet = struct {
         sock.io_mutex.lockUncancelable(global_io);
         if (!sock.connected) {
             if (buf.items.len > 0) {
-                sock.out_queue.appendSlice(NetSocketObj.work_alloc, buf.items) catch @panic("out of memory");
+                sock.out_queue.appendSlice(NetSocketObj.work_alloc, buf.items) catch
+                    @panic("out of memory");
             }
             if (is_end) sock.pending_end = true;
         } else if (sock.stream) |s| {
@@ -336,7 +444,10 @@ pub const NodeNet = struct {
         }
         sock.io_mutex.unlock(global_io);
         if (w.cb) |cb| RtHelpers.scheduleCallback(cb, null);
-        return if (is_end) base.read() else boolean(true);
+        if (is_end) {
+            return base.read();
+        }
+        return boolean(true);
     }
 
     fn socketMethod(comptime name: []const u8, base: V, args: []const V) V {
@@ -357,12 +468,24 @@ pub const NodeNet = struct {
         }
         if (comptime eq(u8, name, "setEncoding")) {
             const a0 = Builtins.arg(args, 0);
-            sock.encoding = if (a0.isUndef() or a0.isNil()) null else BufferBuiltin.parseEncoding(a0) orelse return Flow.throwError("TypeError", "Unknown encoding");
+            sock.encoding = enc_blk: {
+                if (a0.isUndef() or a0.isNil()) break :enc_blk null;
+                break :enc_blk BufferBuiltin.parseEncoding(a0) orelse
+                    return Flow.throwError("TypeError", "Unknown encoding");
+            };
             return base.read();
         }
-        if (comptime eq(u8, name, "on") or eq(u8, name, "once") or eq(u8, name, "off") or eq(u8, name, "removeListener")) {
+        if (comptime eq(u8, name, "on") or eq(u8, name, "once") or eq(u8, name, "off") or eq(
+            u8,
+            name,
+            "removeListener",
+        )) {
             const out = NetEventList.applyMethod(name, base, args, &NetSocketObj.ev_names, &sock.listeners);
-            if (pending == null and (comptime eq(u8, name, "on") or eq(u8, name, "once")) and eq(u8, args[0].asStr().bytes, "data")) {
+            if (pending == null and (comptime eq(u8, name, "on") or eq(u8, name, "once")) and eq(
+                u8,
+                args[0].asStr().bytes,
+                "data",
+            )) {
                 sock.flushBuffered();
             }
             return out;

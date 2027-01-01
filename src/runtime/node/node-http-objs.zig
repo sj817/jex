@@ -53,7 +53,11 @@ pub const HttpIncoming = struct {
     listeners: [5]NetEventList = .{ .{}, .{}, .{}, .{}, .{} },
 
     fn sliceAlloc(self: *const HttpIncoming) std.mem.Allocator {
-        return if (self.slices_on_work_alloc) work_alloc else allocator;
+        if (self.slices_on_work_alloc) {
+            return work_alloc;
+        } else {
+            return allocator;
+        }
     }
 
     fn ensureHeaders(self: *HttpIncoming) V {
@@ -99,7 +103,13 @@ pub const HttpIncoming = struct {
         self.url_v = .undef;
         self.headers_obj = .undef;
         self.body = &.{};
-        self.delivered, self.body_emitted, self.destroyed, self.paused, self.resumed = .{ false, false, false, false, false };
+        self.delivered, self.body_emitted, self.destroyed, self.paused, self.resumed = .{
+            false,
+            false,
+            false,
+            false,
+            false,
+        };
         self.in_dispatch, self.flush_scheduled, self.encoding = .{ false, false, null };
     }
 
@@ -110,7 +120,13 @@ pub const HttpIncoming = struct {
     }
 
     fn reaches(self: *const HttpIncoming, target: *Collection) bool {
-        return (if (self.headers_obj.storage()) |n| n.reaches(target) else false) or NetEventList.reachesAll(&self.listeners, target);
+        return (if (self.headers_obj.storage()) |n|
+            n.reaches(target)
+        else
+            false) or NetEventList.reachesAll(
+            &self.listeners,
+            target,
+        );
     }
 
     fn hasFlowTrigger(self: *const HttpIncoming) bool {
@@ -167,14 +183,21 @@ pub const HttpServerRes = struct {
 
     fn appendResHeaderVal(self: *HttpServerRes, name: []const u8, val: V) bool {
         if (val.isUndef() or val.isCol() or val.isCall()) {
-            return !RtHelpers.throwCodeError("TypeError", "ERR_HTTP_INVALID_HEADER_VALUE", "Invalid header value").isUndef();
+            return !RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_HTTP_INVALID_HEADER_VALUE",
+                "Invalid header value",
+            ).isUndef();
         }
         var buf: [64]u8 = undefined;
         const txt = Builtins.asText(val, &buf);
         if (!NodeHttpClient.validateHeader(name, txt)) return false;
         const kn = self.internOrCopy(name, true);
         const kv = self.internOrCopy(txt, false);
-        self.headers.append(work_alloc, .{ .name = kn.ptr, .value = kv.ptr, .name_owned = kn.owned, .value_owned = kv.owned }) catch @panic("out of memory");
+        self.headers.append(
+            work_alloc,
+            .{ .name = kn.ptr, .value = kv.ptr, .name_owned = kn.owned, .value_owned = kv.owned },
+        ) catch @panic("out of memory");
         return true;
     }
 
@@ -186,7 +209,11 @@ pub const HttpServerRes = struct {
             return true;
         }
         if (value.isUndef() or value.isCol() or value.isCall()) {
-            return !RtHelpers.throwCodeError("TypeError", "ERR_HTTP_INVALID_HEADER_VALUE", "Invalid header value").isUndef();
+            return !RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_HTTP_INVALID_HEADER_VALUE",
+                "Invalid header value",
+            ).isUndef();
         }
         var buf: [64]u8 = undefined;
         const txt = Builtins.asText(value, &buf);
@@ -215,7 +242,10 @@ pub const HttpServerRes = struct {
         if (found != null) return true;
         const kn = self.internOrCopy(name, true);
         const kv = self.internOrCopy(txt, false);
-        self.headers.append(work_alloc, .{ .name = kn.ptr, .value = kv.ptr, .name_owned = kn.owned, .value_owned = kv.owned }) catch @panic("out of memory");
+        self.headers.append(
+            work_alloc,
+            .{ .name = kn.ptr, .value = kv.ptr, .name_owned = kn.owned, .value_owned = kv.owned },
+        ) catch @panic("out of memory");
         return true;
     }
 
@@ -258,18 +288,30 @@ pub const HttpServerRes = struct {
         const order = Objects.ownIndices(pairs);
 
         defer allocator.free(order);
-        for (order) |pos| if (!pairs[pos + 1].isUndef() and !self.setResHeader(pairs[pos].asStr().bytes, pairs[pos + 1])) return false;
+        for (order) |pos| if (!pairs[pos + 1].isUndef() and
+            !self.setResHeader(pairs[pos].asStr().bytes, pairs[pos + 1]))
+            return false;
         return true;
     }
 
     fn isUtf8Encoding(enc_arg: V) bool {
         if (enc_arg.isUndef()) return true;
-        return enc_arg.isStr() and (std.ascii.eqlIgnoreCase(enc_arg.asStr().bytes, "utf8") or std.ascii.eqlIgnoreCase(enc_arg.asStr().bytes, "utf-8"));
+        return enc_arg.isStr() and
+            (std.ascii.eqlIgnoreCase(enc_arg.asStr().bytes, "utf8") or std.ascii.eqlIgnoreCase(
+                enc_arg.asStr().bytes,
+                "utf-8",
+            ));
     }
 
     fn writeDirectChunk(self: *HttpServerRes, conn: *HttpNbConn, bytes: []const u8, is_end: bool) void {
         if (!self.wire_head_flushed) {
-            self.stream_chunked = conn.writeHeadAndChunk(self.status_code, self.status_message, self.headers.items, bytes, is_end);
+            self.stream_chunked = conn.writeHeadAndChunk(
+                self.status_code,
+                self.status_message,
+                self.headers.items,
+                bytes,
+                is_end,
+            );
             self.wire_head_flushed = true;
         } else conn.writeMoreChunk(bytes, is_end, self.stream_chunked);
     }
@@ -282,7 +324,10 @@ pub const HttpServerRes = struct {
                 return b;
             }
         }
-        return if (RtHelpers.appendChunkAlloc(allocator, tmp, chunk, enc_arg)) tmp.items else null;
+        if (RtHelpers.appendChunkAlloc(allocator, tmp, chunk, enc_arg)) {
+            return tmp.items;
+        }
+        return null;
     }
 
     fn finishExchange(self: *HttpServerRes) void {
@@ -332,9 +377,13 @@ pub const HttpServerRes = struct {
             conn.release();
             return true;
         }
-        const fast_str = (comptime feat.binary) and self.body.items.len == 0 and chunk.isStr() and enc_arg.isUndef();
+        const fast_str =
+            (comptime feat.binary) and self.body.items.len == 0 and chunk.isStr() and enc_arg.isUndef();
         if (fast_str and chunk.asStr().bytes.len > 0) {
-            self.body.ensureTotalCapacityPrecise(work_alloc, chunk.asStr().bytes.len) catch @panic("out of memory");
+            self.body.ensureTotalCapacityPrecise(
+                work_alloc,
+                chunk.asStr().bytes.len,
+            ) catch @panic("out of memory");
             self.body.appendSliceAssumeCapacity(chunk.asStr().bytes);
         } else if (!fast_str and !NodeHttpAgent.appendBodyChunk(work_alloc, &self.body, chunk, enc_arg)) {
             return false;
@@ -362,7 +411,15 @@ pub const HttpServerRes = struct {
     fn setProp(self: *HttpServerRes, name: []const u8, value: V) bool {
         if (std.mem.eql(u8, name, "statusCode")) {
             const n = NumberBuiltin.toNumber(value);
-            if (!std.math.isFinite(n) or n < 100 or n > 999) _ = RtHelpers.throwCodeError("RangeError", "ERR_HTTP_INVALID_STATUS_CODE", "Invalid status code") else self.status_code = @intFromFloat(@trunc(n));
+            if (!std.math.isFinite(n) or n < 100 or n > 999) {
+                _ = RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_HTTP_INVALID_STATUS_CODE",
+                    "Invalid status code",
+                );
+            } else {
+                self.status_code = @intFromFloat(@trunc(n));
+            }
             return true;
         }
         if (std.mem.eql(u8, name, "statusMessage")) {

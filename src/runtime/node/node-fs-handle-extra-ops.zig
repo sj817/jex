@@ -37,8 +37,11 @@ pub const FsHandleExtraOps = struct {
     const createWriteStream = FsHandleExtra.createWriteStream;
 
     const eq = FsHandleExtra.eq;
+
     const handleStreamCloseFn = FsHandleExtra.handleStreamCloseFn;
+
     const makeEbadfVal = FsHandleExtra.makeEbadfVal;
+
     const readvHandle = FsHandleExtra.readvHandle;
     const writevHandle = FsHandleExtra.writevHandle;
 
@@ -73,7 +76,12 @@ pub const FsHandleExtraOps = struct {
             return .undef;
         }
         ent.pos += @as(u64, @intCast(n));
-        const chunk_bytes = if (n == buf.len) buf else allocator.realloc(buf, n) catch @panic("out of memory");
+        const chunk_bytes = if_blk_1: {
+            if (n == buf.len) {
+                break :if_blk_1 buf;
+            }
+            break :if_blk_1 allocator.realloc(buf, n) catch @panic("out of memory");
+        };
         const chunk_v = BufferBuiltin.makeFromRaw(chunk_bytes, false);
 
         defer chunk_v.drop();
@@ -102,30 +110,49 @@ pub const FsHandleExtraOps = struct {
             var chunk_size: usize = 16384;
             if (!opt_v.isUndef() and !opt_v.isNil()) {
                 if (!opt_v.isCol() or opt_v.asCol().kind != .object) {
-                    return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                    return RtHelpers.throwCodeError(
+                        "TypeError",
+                        "ERR_INVALID_ARG_TYPE",
+                        "The \"options\" argument must be of type object",
+                    );
                 }
-                if (opt_v.asCol().lookup("type")) |sl| if (!sl.*.isUndef()) {
-                    if (sl.*.isStr() and eq(u8, sl.asStr().bytes, "bytes")) {
-                        is_bytes = true;
-                    } else {
-                        return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'options.type' must be 'bytes' or undefined");
+                if (opt_v.asCol().lookup("type")) |sl| {
+                    if (!sl.*.isUndef()) {
+                        if (sl.*.isStr() and eq(u8, sl.asStr().bytes, "bytes")) {
+                            is_bytes = true;
+                        } else {
+                            return RtHelpers.throwCodeError(
+                                "TypeError",
+                                "ERR_INVALID_ARG_VALUE",
+                                "The argument 'options.type' must be 'bytes' or undefined",
+                            );
+                        }
                     }
-                };
+                }
                 var hwm_opt: ?u64 = null;
                 if (!NodeStreamIo.parseOptInt(opt_v.asCol(), "highWaterMark", false, &hwm_opt)) {
                     return .undef;
                 }
                 if (hwm_opt) |hwm| {
-                    chunk_size = @max(@as(usize, @intCast(@min(hwm, @as(u64, NodeStreamIo.max_chunk_size)))), 1);
+                    chunk_size = @max(
+                        @as(usize, @intCast(@min(hwm, @as(u64, NodeStreamIo.max_chunk_size)))),
+                        1,
+                    );
                 }
             }
             const auto_close = NodeStream.optBool(opt_v, "autoClose", false);
-            const st = Collection.make(true, &.{ base.read(), boolean(auto_close), num(@floatFromInt(chunk_size)) });
+            const st = Collection.make(
+                true,
+                &.{ base.read(), boolean(auto_close), num(@floatFromInt(chunk_size)) },
+            );
             defer st.drop();
             const pull_fn = Callable.make(handleWebPullFn, 1, 0, &.{st.read()});
             const cancel_fn = Callable.make(handleWebCancelFn, 1, 0, &.{st.read()});
             const src = if (is_bytes)
-                Collection.make(false, &.{ str("type"), str("bytes"), str("pull"), pull_fn, str("cancel"), cancel_fn })
+                Collection.make(
+                    false,
+                    &.{ str("type"), str("bytes"), str("pull"), pull_fn, str("cancel"), cancel_fn },
+                )
             else
                 Collection.make(false, &.{ str("pull"), pull_fn, str("cancel"), cancel_fn });
             return WebStreams.readableNew(&.{src});
@@ -170,7 +197,18 @@ pub const FsHandleExtraOps = struct {
             if (comptime eq(u8, name, "writev")) {
                 return NodeFs.wrapAsync(writevHandle(self, args));
             }
-            if (comptime eq(u8, name, "utimes")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("futime") else FsFdTable.futimesFd(self.fd, Builtins.arg(args, 0), Builtins.arg(args, 1)));
+            if (comptime eq(u8, name, "utimes")) {
+                return NodeFs.wrapAsync(
+                    if (self.closed)
+                        FsFdTable.throwEbadf("futime")
+                    else
+                        FsFdTable.futimesFd(
+                            self.fd,
+                            Builtins.arg(args, 0),
+                            Builtins.arg(args, 1),
+                        ),
+                );
+            }
             if (comptime eq(u8, name, "appendFile")) {
                 return NodeFs.wrapAsync(appendFileHandle(self, args));
             }

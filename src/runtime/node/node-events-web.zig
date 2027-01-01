@@ -32,9 +32,23 @@ pub const EventObj = struct {
     target_borrowed: bool = false,
     current_borrowed: bool = false,
     dispatching: bool = false,
-    fn create(ev_type: []const u8, bubbles: bool, cancelable: bool, composed: bool, is_custom: bool, detail: V) *EventObj {
+    fn create(
+        ev_type: []const u8,
+        bubbles: bool,
+        cancelable: bool,
+        composed: bool,
+        is_custom: bool,
+        detail: V,
+    ) *EventObj {
         const self = allocator.create(EventObj) catch @panic("out of memory");
-        self.* = .{ .ev_type = allocator.dupe(u8, ev_type) catch @panic("out of memory"), .bubbles = bubbles, .cancelable = cancelable, .composed = composed, .is_custom = is_custom, .detail = detail };
+        self.* = .{
+            .ev_type = allocator.dupe(u8, ev_type) catch @panic("out of memory"),
+            .bubbles = bubbles,
+            .cancelable = cancelable,
+            .composed = composed,
+            .is_custom = is_custom,
+            .detail = detail,
+        };
         return self;
     }
 
@@ -68,12 +82,23 @@ pub const EventObj = struct {
     }
 
     fn clone(self: *const EventObj) *EventObj {
-        const copy = create(self.ev_type, self.bubbles, self.cancelable, self.composed, self.is_custom, self.detail.read());
+        const copy = create(
+            self.ev_type,
+            self.bubbles,
+            self.cancelable,
+            self.composed,
+            self.is_custom,
+            self.detail.read(),
+        );
         copy.default_prevented = self.default_prevented;
         copy.stop_prop = self.stop_prop;
         copy.stop_imm = self.stop_imm;
         copy.target = if (self.target_borrowed) .nil else self.target.read();
-        copy.current_target = if (self.current_borrowed) .nil else self.current_target.read();
+        if (self.current_borrowed) {
+            copy.current_target = .nil;
+        } else {
+            copy.current_target = self.current_target.read();
+        }
         return copy;
     }
 
@@ -120,19 +145,37 @@ pub const EventTargetObj = struct {
     }
 
     fn reaches(self: *const EventTargetObj, target: *Collection) bool {
-        for (self.entries.items) |item| if (item.listener.storage()) |node| if (node.reaches(target)) return true;
+        for (self.entries.items) |item| {
+            if (item.listener.storage()) |node| {
+                if (node.reaches(target)) return true;
+            }
+        }
         return false;
     }
 
-    fn addEntry(self: *EventTargetObj, owner: *Collection, ev_type: []const u8, listener: V, once_flag: bool) void {
-        for (self.entries.items) |item| if (std.mem.eql(u8, item.ev_type, ev_type) and V.same(item.listener, listener)) return;
+    fn addEntry(
+        self: *EventTargetObj,
+        owner: *Collection,
+        ev_type: []const u8,
+        listener: V,
+        once_flag: bool,
+    ) void {
+        for (self.entries.items) |item| if (std.mem.eql(u8, item.ev_type, ev_type) and
+            V.same(item.listener, listener)) return;
         if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
             if (listener.storage()) |node| {
                 Collection.epoch += 1;
                 if (node.reaches(owner)) fail("cyclic reference");
             }
         }
-        self.entries.append(allocator, .{ .ev_type = allocator.dupe(u8, ev_type) catch @panic("out of memory"), .listener = listener.read(), .once = once_flag }) catch @panic("out of memory");
+        self.entries.append(
+            allocator,
+            .{
+                .ev_type = allocator.dupe(u8, ev_type) catch @panic("out of memory"),
+                .listener = listener.read(),
+                .once = once_flag,
+            },
+        ) catch @panic("out of memory");
     }
 
     fn dropAt(self: *EventTargetObj, idx: usize) void {
@@ -155,7 +198,13 @@ pub const WebEventsBuiltin = struct {
 
     fn eventNew(args: []const V, is_custom: bool) V {
         defer Builtins.release(args);
-        if (args.len < 1) return Flow.throwError("TypeError", if (is_custom) "CustomEvent constructor requires at least 1 argument" else "Event constructor requires at least 1 argument");
+        if (args.len < 1) return Flow.throwError(
+            "TypeError",
+            if (is_custom)
+                "CustomEvent constructor requires at least 1 argument"
+            else
+                "Event constructor requires at least 1 argument",
+        );
         const ev_type = RtHelpers.toWebString(args[0]);
         defer allocator.free(ev_type);
         var bubbles = false;
@@ -171,23 +220,46 @@ pub const WebEventsBuiltin = struct {
             if (obj.lookup("bubbles")) |s| bubbles = s.truthy();
             if (obj.lookup("cancelable")) |s| cancelable = s.truthy();
             if (obj.lookup("composed")) |s| composed = s.truthy();
-            if (is_custom)
-                if (obj.lookup("detail")) |s| if (!s.*.isUndef()) {
-                    detail = s.read();
-                };
+            if (is_custom) {
+                if (obj.lookup("detail")) |s| {
+                    if (!s.*.isUndef()) {
+                        detail = s.read();
+                    }
+                }
+            }
         }
-        return Collection.makeWebEvent(EventObj.create(ev_type, bubbles, cancelable, composed, is_custom, detail));
+        return Collection.makeWebEvent(EventObj.create(
+            ev_type,
+            bubbles,
+            cancelable,
+            composed,
+            is_custom,
+            detail,
+        ));
     }
 
     fn eventGetProperty(ev: *const EventObj, name: []const u8) V {
         if (eq(u8, name, "type")) {
             return String.adopt(allocator.dupe(u8, ev.ev_type) catch @panic("out of memory"));
         }
-        inline for (.{ .{ "bubbles", "bubbles" }, .{ "cancelable", "cancelable" }, .{ "composed", "composed" }, .{ "defaultPrevented", "default_prevented" }, .{ "cancelBubble", "stop_prop" } }) |sp| if (eq(u8, name, sp[0])) return boolean(@field(ev, sp[1]));
-        if (eq(u8, name, "detail")) return if (ev.is_custom) ev.detail.read() else .undef;
+        inline for (.{
+            .{ "bubbles", "bubbles" },
+            .{ "cancelable", "cancelable" },
+            .{ "composed", "composed" },
+            .{ "defaultPrevented", "default_prevented" },
+            .{ "cancelBubble", "stop_prop" },
+        }) |sp| if (eq(u8, name, sp[0])) return boolean(@field(ev, sp[1]));
+        if (eq(u8, name, "detail")) {
+            if (ev.is_custom) {
+                return ev.detail.read();
+            }
+            return .undef;
+        }
         if (eq(u8, name, "target")) return ev.target.read();
         if (eq(u8, name, "currentTarget")) return ev.current_target.read();
-        if (eq(u8, name, "preventDefault") or eq(u8, name, "stopPropagation") or eq(u8, name, "stopImmediatePropagation")) {
+        if (eq(u8, name, "preventDefault") or eq(u8, name, "stopPropagation") or
+            eq(u8, name, "stopImmediatePropagation"))
+        {
             fail("Event methods require direct calls");
         }
         return .undef;
@@ -218,7 +290,9 @@ pub const WebEventsBuiltin = struct {
 
     fn targetGetProperty(t: *const EventTargetObj, name: []const u8) V {
         _ = t;
-        if (eq(u8, name, "addEventListener") or eq(u8, name, "removeEventListener") or eq(u8, name, "dispatchEvent")) {
+        if (eq(u8, name, "addEventListener") or eq(u8, name, "removeEventListener") or
+            eq(u8, name, "dispatchEvent"))
+        {
             fail("EventTarget methods require direct calls");
         }
         return .undef;
@@ -280,7 +354,10 @@ pub const WebEventsBuiltin = struct {
         const t = base.asCol().data.event_target.?;
         if (comptime eq(u8, name, "addEventListener")) {
             if (args.len < 2) {
-                return Flow.throwError("TypeError", "EventTarget.addEventListener requires at least 2 arguments");
+                return Flow.throwError(
+                    "TypeError",
+                    "EventTarget.addEventListener requires at least 2 arguments",
+                );
             }
             if (args[1].isNil() or args[1].isUndef()) return .undef;
             if (!args[1].isCall()) {
@@ -296,7 +373,10 @@ pub const WebEventsBuiltin = struct {
 
         if (comptime eq(u8, name, "removeEventListener")) {
             if (args.len < 2) {
-                return Flow.throwError("TypeError", "EventTarget.removeEventListener requires at least 2 arguments");
+                return Flow.throwError(
+                    "TypeError",
+                    "EventTarget.removeEventListener requires at least 2 arguments",
+                );
             }
             if (!args[1].isCall()) return .undef;
             const ev_type = RtHelpers.toWebString(args[0]);

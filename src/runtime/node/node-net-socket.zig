@@ -74,11 +74,22 @@ pub const NetSocketObj = struct {
     }
 
     fn reaches(self: *const NetSocketObj, target: *Collection) bool {
-        return (if (self.pending_err.storage()) |n| n.reaches(target) else false) or NetEventList.reachesAll(&self.listeners, target);
+        return (if (self.pending_err.storage()) |n| n.reaches(target) else false) or
+            NetEventList.reachesAll(&self.listeners, target);
     }
 
     fn readyStateStr(self: *const NetSocketObj) []const u8 {
-        return if (self.f.connecting) "opening" else if (self.f.readable and self.f.writable) "open" else if (self.f.readable) "readOnly" else if (self.f.writable) "writeOnly" else "closed";
+        if (self.f.connecting) {
+            return "opening";
+        } else if (self.f.readable and self.f.writable) {
+            return "open";
+        } else if (self.f.readable) {
+            return "readOnly";
+        } else if (self.f.writable) {
+            return "writeOnly";
+        } else {
+            return "closed";
+        }
     }
 
     fn markClosed(self: *NetSocketObj) void {
@@ -99,7 +110,8 @@ pub const NetSocketObj = struct {
         if (self.err_code == null) {
             self.err_code = code;
             self.err_syscall = syscall;
-            self.err_msg = std.fmt.allocPrint(work_alloc, "{s} {s}", .{ syscall, code }) catch @panic("out of memory");
+            self.err_msg = std.fmt.allocPrint(work_alloc, "{s} {s}", .{ syscall, code }) catch
+                @panic("out of memory");
         }
 
         return false;
@@ -128,6 +140,7 @@ pub const NetSocketObj = struct {
             RtHelpers.freeBytes(work_alloc, p.*);
             p.* = &.{};
         }
+
         self.out_queue.clearAndFree(work_alloc);
         for (self.in_chunks.items) |c| work_alloc.free(c);
         self.in_chunks.clearAndFree(work_alloc);
@@ -137,6 +150,7 @@ pub const NetSocketObj = struct {
         if (std.mem.indexOfScalar(*NetSocketObj, NetRuntime.all_sockets.items, self)) |i| {
             _ = NetRuntime.all_sockets.swapRemove(i);
         }
+
         self.stop(true);
         self.clearListeners();
         for (self.buffered_in.items) |c| allocator.free(c);
@@ -147,7 +161,13 @@ pub const NetSocketObj = struct {
     fn flushBuffered(self: *NetSocketObj) void {
         while (self.buffered_in.items.len > 0 and pending == null and self.listeners[1].items.items.len > 0) {
             const raw = self.buffered_in.orderedRemove(0);
-            const v = if (self.encoding) |e| BufferBuiltin.decodeBytes(raw, e) else BufferBuiltin.makeFromRaw(raw, true);
+            const v = b152: {
+                if (self.encoding) |e| {
+                    break :b152 BufferBuiltin.decodeBytes(raw, e);
+                } else {
+                    break :b152 BufferBuiltin.makeFromRaw(raw, true);
+                }
+            };
             if (self.encoding != null) allocator.free(raw);
             defer v.drop();
             self.listeners[1].emit(&.{v});
@@ -156,9 +176,12 @@ pub const NetSocketObj = struct {
 
     fn connectPhase(self: *NetSocketObj) bool {
         var remote_ip: ?std.Io.net.IpAddress = null;
-        const stream = if (self.f.is_unix) NetUnix.connectUnix(self.target_unix_path) catch |err| return self.setErrCode("connect", NetUnix.mapConnectErr(err)) else blk: {
-            remote_ip = resolveHostIp(self.target_host, self.target_port, null) catch |err| return self.setError("getaddrinfo", err);
-            break :blk remote_ip.?.connect(global_io, .{ .mode = .stream, .protocol = .tcp }) catch |err| return self.setError("connect", err);
+        const stream = if (self.f.is_unix) NetUnix.connectUnix(self.target_unix_path) catch |err|
+            return self.setErrCode("connect", NetUnix.mapConnectErr(err)) else blk: {
+            remote_ip = resolveHostIp(self.target_host, self.target_port, null) catch |err|
+                return self.setError("getaddrinfo", err);
+            break :blk remote_ip.?.connect(global_io, .{ .mode = .stream, .protocol = .tcp }) catch |err|
+                return self.setError("connect", err);
         };
         self.io_mutex.lockUncancelable(global_io);
         defer self.io_mutex.unlock(global_io);
@@ -167,10 +190,14 @@ pub const NetSocketObj = struct {
 
             return false;
         }
+
         self.stream = stream;
         self.connected = true;
         self.remote_addr = remote_ip;
-        self.local_addr = if (remote_ip) |addr| effectiveLocalAddr(stream.socket.address, addr) else null;
+        self.local_addr = if (remote_ip) |addr| effectiveLocalAddr(
+            stream.socket.address,
+            addr,
+        ) else null;
         self.connect_ok.store(true, .release);
         netWakeLoop();
         if (self.out_queue.items.len > 0) writeTcpStream(stream, self.out_queue.items) catch |err| {
@@ -181,6 +208,7 @@ pub const NetSocketObj = struct {
             self.pending_end = false;
             stream.shutdown(global_io, .send) catch {};
         }
+
         return true;
     }
 
@@ -202,7 +230,10 @@ pub const NetSocketObj = struct {
         var sr = s.reader(global_io, &rbuf);
         while (!sock.stopping.load(.acquire)) {
             const chunk = sr.interface.peekGreedy(1) catch |err| {
-                if (err == error.EndOfStream) sock.eof = true else if (!sock.stopping.load(.acquire)) _ = sock.setError("read", sr.err orelse error.ConnectionResetByPeer);
+                if (err == error.EndOfStream) {
+                    sock.eof = true;
+                } else if (!sock.stopping.load(.acquire)) _ =
+                    sock.setError("read", sr.err orelse error.ConnectionResetByPeer);
                 break;
             };
             const copy = work_alloc.dupe(u8, chunk) catch @panic("out of memory");
@@ -236,9 +267,18 @@ pub const NetRuntime = struct {
         const u = srv.unix_path.len > 0;
         const sock = allocator.create(NetSocketObj) catch @panic("out of memory");
         sock.* = .{
-            .f = .{ .half_open = srv.f.half_open, .has_conn = true, .readable = true, .writable = true, .is_unix = u },
+            .f = .{
+                .half_open = srv.f.half_open,
+                .has_conn = true,
+                .readable = true,
+                .writable = true,
+                .is_unix = u,
+            },
             .remote_addr = if (u) null else stream.socket.address,
-            .local_addr = if (u) null else effectiveLocalAddr(srv.bound_addr, stream.socket.address),
+            .local_addr = if (u) null else effectiveLocalAddr(
+                srv.bound_addr,
+                stream.socket.address,
+            ),
             .stream = stream,
             .connected = true,
         };
@@ -247,13 +287,26 @@ pub const NetRuntime = struct {
         defer sock_v.drop();
         addActive(&active_sockets, sock_v.asCol());
         srv.listeners[1].emit(&.{sock_v});
-        if (pending != null or sock.f.destroyed) sock.reader_done.store(true, .release) else sock.worker_thread = std.Thread.spawn(.{}, NetSocketObj.socketWorker, .{sock}) catch @panic("thread spawn failed");
+        if (pending != null or
+            sock.f.destroyed)
+        {
+            sock.reader_done.store(true, .release);
+        } else sock.worker_thread = std.Thread.spawn(
+            .{},
+            NetSocketObj.socketWorker,
+            .{sock},
+        ) catch
+            @panic("thread spawn failed");
     }
 
     fn deliverPendingErr(err_slot: *V, list: *NetEventList) void {
         const ev = err_slot.*;
         err_slot.* = .undef;
-        if (pending != null) ev.drop() else if (list.items.items.len == 0) pending = ev else {
+        if (pending != null) {
+            ev.drop();
+        } else if (list.items.items.len == 0) {
+            pending = ev;
+        } else {
             defer ev.drop();
             list.emit(&.{ev});
         }
@@ -282,7 +335,8 @@ pub const NetRuntime = struct {
         srv.queue_mutex.unlock(global_io);
         defer batch.deinit(work_alloc);
         if (batch.items.len > 0) did = true;
-        for (batch.items) |stream| if (pending != null or srv.f.closed) stream.close(global_io) else acceptStream(srv, stream);
+        for (batch.items) |stream| if (pending != null or
+            srv.f.closed) stream.close(global_io) else acceptStream(srv, stream);
         if (pending == null and srv.f.closed) {
             srv.listeners[2].emit(&.{});
             srv.clearListeners();
@@ -337,7 +391,11 @@ pub const NetRuntime = struct {
                 defer work_alloc.free(c);
                 if (pending == null and !sock.f.destroyed) {
                     sock.bytes_read += c.len;
-                    sock.buffered_in.append(allocator, allocator.dupe(u8, c) catch @panic("out of memory")) catch @panic("out of memory");
+                    sock.buffered_in.append(
+                        allocator,
+                        allocator.dupe(u8, c) catch @panic("out of memory"),
+                    ) catch
+                        @panic("out of memory");
                     sock.flushBuffered();
                     did = true;
                 }

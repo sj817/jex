@@ -100,7 +100,12 @@ pub const BuiltinArray = struct {
         var out_ptr: [*]V = undefined;
         var out_cap: usize = 0;
         if (is_out) {
-            const init_cap: usize = if (is_map) len else if (len >= 16) len / 2 else @min(len, 8);
+            const init_cap: usize = if (is_map)
+                len
+            else if (len >= 16)
+                len / 2
+            else
+                @min(len, 8);
             if (init_cap > 0) out_col.reserveItems(init_cap);
             out_ptr = out_col.items.ptr;
             out_cap = out_col.cap;
@@ -149,12 +154,18 @@ pub const BuiltinArray = struct {
             } else {
                 const pass = value.truth();
                 if (is_filter) {
-                    if (pass) pushOut(out_col, &out_ptr, &out_cap, &out_len, if (raw_is_num) raw else item.read());
+                    if (pass) {
+                        const pushed_v = if (raw_is_num) raw else item.read();
+                        pushOut(out_col, &out_ptr, &out_cap, &out_len, pushed_v);
+                    }
                 } else if (is_every) {
                     if (!pass) return boolean(false);
                 } else if (pass) {
                     if (is_some) return boolean(true);
-                    if (is_find) return if (raw_is_num) raw else item.read();
+                    if (is_find) {
+                        if (raw_is_num) return raw;
+                        return item.read();
+                    }
                     return size(i);
                 }
             }
@@ -264,8 +275,16 @@ pub const BuiltinArray = struct {
 
     fn joinFast(items: []const V, sep: []const u8) ?V {
         var total = std.math.mul(usize, sep.len, items.len - 1) catch return null;
+        var all_ascii = true;
+        for (sep) |ch| {
+            if (ch >= 0x80) {
+                all_ascii = false;
+                break;
+            }
+        }
         var tmp: [64]u8 = undefined;
         for (items) |v| {
+            if (all_ascii and v.isStr() and !String.isAsciiValue(v)) all_ascii = false;
             const n = joinPrimLen(v, &tmp) orelse return null;
             total = std.math.add(usize, total, n) catch return null;
         }
@@ -274,13 +293,14 @@ pub const BuiltinArray = struct {
         if (total == 1) {
             var one: [1]u8 = undefined;
             const pos = joinFill(&one, items, sep, &tmp);
+            if (pos == 1 and one[0] < 0x80) return V.mk(V.TAG_CHAR1_STR, one[0]);
             return String.copy(one[0..pos]);
         }
 
-        if (use_arc) {
+        if (use_arc and total <= 4096) {
             const mem = String.allocInline(total);
             _ = joinFill(mem.dst, items, sep, &tmp);
-            return String.finishInline(mem, total, 0);
+            return String.finishInline(mem, total, if (all_ascii) 1 else 0);
         }
 
         const out = allocator.alloc(u8, total) catch @panic("out of memory");
@@ -290,7 +310,13 @@ pub const BuiltinArray = struct {
 
     fn joinFallback(items: []const V, sep: []const u8) V {
         var est = std.math.mul(usize, sep.len, items.len - 1) catch @panic("out of memory");
-        for (items) |v| est +|= if (v.isStr()) v.asStr().bytes.len else if (v.isNil() or v.isUndef()) 0 else 8;
+        for (items) |v| {
+            if (v.isStr()) {
+                est +|= v.asStr().bytes.len;
+            } else if (!v.isNil() and !v.isUndef()) {
+                est +|= 8;
+            }
+        }
         var buf: std.ArrayList(u8) = .empty;
         buf.ensureTotalCapacity(allocator, @min(est, 1024 * 1024)) catch @panic("out of memory");
         for (items, 0..) |v, i| {
@@ -310,7 +336,8 @@ pub const BuiltinArray = struct {
     }
 
     fn array(comptime name: []const u8, base: V, a: *Collection, args: []const V) V {
-        inline for (.{ "map", "filter", "reduce", "forEach", "some", "every", "find", "findIndex" }) |method_name| {
+        const names = .{ "map", "filter", "reduce", "forEach", "some", "every", "find", "findIndex" };
+        inline for (names) |method_name| {
             if (comptime eq(u8, name, method_name)) return iterate(name, a, args);
         }
 
@@ -335,11 +362,16 @@ pub const BuiltinArray = struct {
             const includes = comptime eq(u8, name, "includes");
             const start = position(arg(args, 1), items.len, 0, true);
             for (items[start..], start..) |v, i| {
-                if (v.same(first) or (includes and v.isNum() and first.isNum() and std.math.isNan(v.asNum()) and std.math.isNan(first.asNum())))
-                    return if (includes) boolean(true) else size(i);
+                const same_nan = includes and v.isNum() and first.isNum() and
+                    std.math.isNan(v.asNum()) and std.math.isNan(first.asNum());
+                if (v.same(first) or same_nan) {
+                    if (includes) return boolean(true);
+                    return size(i);
+                }
             }
 
-            return if (includes) boolean(false) else num(-1);
+            if (includes) return boolean(false);
+            return num(-1);
         }
 
         if (comptime eq(u8, name, "join")) {
@@ -347,7 +379,9 @@ pub const BuiltinArray = struct {
             var sep_buf: [64]u8 = undefined;
             const sep = if (first.isUndef()) "," else asText(first, &sep_buf);
             if (items.len == 1) {
-                return if (items[0].isNil() or items[0].isUndef()) str("") else if (items[0].isStr()) items[0].read() else String.copy(asText(items[0], &sep_buf));
+                if (items[0].isNil() or items[0].isUndef()) return str("");
+                if (items[0].isStr()) return items[0].read();
+                return String.copy(asText(items[0], &sep_buf));
             }
             if (joinFast(items, sep)) |res| return res;
             return joinFallback(items, sep);

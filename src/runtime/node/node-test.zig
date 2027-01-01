@@ -1,4 +1,4 @@
-// Native node:test runtime: TestCtxObj, bounded-concurrency test/suite/hook runner, timeout, and deterministic TAP output.
+// Native node:test runtime: TestCtxObj, bounded-concurrency runner, timeout, TAP output.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -9,11 +9,11 @@ const EventLoop = _zls.EventLoop;
 const Flow = _zls.Flow;
 const Frame = _zls.Frame;
 const NodeTestPro = _zls.NodeTestPro;
-const NodeUtil = _zls.NodeUtil;
 const PromiseBuiltin = _zls.PromiseBuiltin;
 const RtHelpers = _zls.RtHelpers;
 const TestCtxObj = _zls.TestCtxObj;
 const TestNode = _zls.TestNode;
+const TestTap = _zls.TestTap;
 const V = _zls.V;
 const num = _zls.num;
 var allocator: std.mem.Allocator = undefined;
@@ -23,6 +23,7 @@ var pending: ?V = null;
 
 // @jex-rt:begin
 pub const TestRuntime = struct {
+    const NodePhase = TestNode.Phase;
     const StateFlags = struct {
         root_before_ran: bool = false,
         root_after_ran: bool = false,
@@ -47,14 +48,21 @@ pub const TestRuntime = struct {
     }
 
     fn currentNode() ?*TestNode {
-        return current_node orelse if (active_nodes.items.len > 0) active_nodes.items[active_nodes.items.len - 1] else null;
+        return current_node orelse
+            if (active_nodes.items.len > 0)
+                active_nodes.items[active_nodes.items.len - 1]
+            else
+                null;
     }
 
     fn canStep(n: *const TestNode) bool {
         return switch (n.phase) {
             .init, .invoke_body, .done => true,
             .run_before, .run_before_each, .run_after, .run_after_each => !n.f.hook_pending,
-            .run_children, .await_body => (n.active_children < n.concurrency and n.next_child < n.children.items.len) or (n.active_children == 0 and n.next_child >= n.children.items.len and !(n.phase == .await_body and n.f.body_pending)),
+            .run_children, .await_body => (n.active_children < n.concurrency and
+                n.next_child < n.children.items.len) or
+                (n.active_children == 0 and n.next_child >= n.children.items.len and
+                    !(n.phase == .await_body and n.f.body_pending)),
         };
     }
 
@@ -66,50 +74,14 @@ pub const TestRuntime = struct {
             }
             return false;
         }
-        return top_queue.items.len > 0 or (sf.root_before_ran and !sf.root_after_ran and root_hooks[1].items.len > 0);
+        return top_queue.items.len > 0 or
+            (sf.root_before_ran and !sf.root_after_ran and root_hooks[1].items.len > 0);
     }
 
-    fn writeStatus(depth: usize, ok: bool, name: []const u8, tag: []const u8, detail: []const u8) void {
-        for (0..depth) |_| output.writeAll("  ") catch @panic("stdout");
-        const sep: []const u8 = if (detail.len == 0) "" else if (tag.len > 0) " " else ": ";
-        output.print("{s}{s}{s}{s}{s}\n", .{ if (ok) "ok - " else "not ok - ", name, tag, sep, detail }) catch @panic("stdout");
-        output.flush() catch @panic("stdout");
-    }
-
-    fn flushSubtree(node: *TestNode) void {
-        for (node.children.items) |ch| flushSubtree(ch);
-        if (node.f.reported or node.f.filtered) return;
-        node.f.reported = true;
-        if (node.skip_mode == .todo) {
-            return writeStatus(node.depth, true, node.name, " # TODO", node.skip_msg);
-        }
-        if (node.f.body_failed or node.f.child_failed) {
-            return writeStatus(node.depth, false, node.name, "", node.body_err);
-        }
-        const is_skip = node.skip_mode == .skip;
-        writeStatus(node.depth, true, node.name, if (is_skip) " # SKIP" else if (node.f.is_ef) " # EXPECTED FAILURE" else "", if (is_skip) node.skip_msg else "");
-    }
-
-    fn flushParentReady(parent: *TestNode) void {
-        var cur: ?*const TestNode = parent;
-        while (cur) |n| {
-            const par = n.parent orelse break;
-            if (par.reported_idx >= par.children.items.len or par.children.items[par.reported_idx] != n) {
-                return;
-            }
-            cur = par;
-        }
-        while (parent.reported_idx < parent.children.items.len and parent.children.items[parent.reported_idx].phase == .done) : (parent.reported_idx += 1) {
-            flushSubtree(parent.children.items[parent.reported_idx]);
-        }
-    }
-
-    fn formatError(err_v: V) []u8 {
-        defer err_v.drop();
-        const s = NodeUtil.inspectToString(err_v, false);
-        defer s.drop();
-        return RtHelpers.dupeBytes(allocator, s.asStr().bytes);
-    }
+    const writeStatus = TestTap.writeStatus;
+    const flushSubtree = TestTap.flushSubtree;
+    const flushParentReady = TestTap.flushParentReady;
+    const formatError = TestTap.formatError;
 
     fn findActiveNode(id: u64) ?*TestNode {
         var i = active_nodes.items.len;
@@ -142,7 +114,9 @@ pub const TestRuntime = struct {
                 const id: u64 = @intFromFloat(frame.env[0].asNum());
                 const meta: u64 = @intFromFloat(frame.env[1].asNum());
                 const target: ?*TestNode = if (id == 0) null else findActiveNode(id);
-                if (id == 0) sf.root_hook_pending = false else if (target) |n| {
+                if (id == 0) {
+                    sf.root_hook_pending = false;
+                } else if (target) |n| {
                     if ((meta & 1) != 0) {
                         if (n.hook_gen == @as(u32, @intCast(meta >> 1))) {
                             n.f.hook_pending = false;
@@ -164,8 +138,18 @@ pub const TestRuntime = struct {
         const env = Collection.make(true, &.{ num(@floatFromInt(node_id)), num(@floatFromInt(meta)) });
         defer env.drop();
         PromiseBuiltin.attachReaction(p_col, .{
-            .on_fulfilled = V.makeCall(.{ .code = settleCb(false), .arity = 1, .named = 0, .env = env.read().asCol() }),
-            .on_rejected = V.makeCall(.{ .code = settleCb(true), .arity = 1, .named = 0, .env = env.read().asCol() }),
+            .on_fulfilled = V.makeCall(.{
+                .code = settleCb(false),
+                .arity = 1,
+                .named = 0,
+                .env = env.read().asCol(),
+            }),
+            .on_rejected = V.makeCall(.{
+                .code = settleCb(true),
+                .arity = 1,
+                .named = 0,
+                .env = env.read().asCol(),
+            }),
         });
     }
 
@@ -193,7 +177,12 @@ pub const TestRuntime = struct {
         if (node.phase == .done or node.f.timed_out) return .undef;
         node.f.timed_out = true;
         var nb: [64]u8 = undefined;
-        const msg = std.fmt.allocPrint(allocator, "test timed out after {s}ms", .{num(node.timeout_ms orelse 0).text(&nb)}) catch @panic("out of memory");
+        const msg = std.fmt.allocPrint(
+            allocator,
+            "test timed out after {s}ms",
+            .{num(node.timeout_ms orelse 0).text(&nb)},
+        ) catch
+            @panic("out of memory");
         defer allocator.free(msg);
         node.markFailed(msg);
         for (node.children.items) |ch| cancelNode(ch);
@@ -202,7 +191,13 @@ pub const TestRuntime = struct {
         node.hook_gen += 1;
         node.f.body_pending = false;
         node.f.hook_pending = false;
-        if (node.phase == .run_after or node.phase == .run_after_each) node.phase = .done else enterPhase(node, if (node.kind == .suite) .run_after else .run_after_each, true);
+        if (node.phase == .run_after or node.phase == .run_after_each) {
+            node.phase = .done;
+        } else {
+            const ph: NodePhase =
+                if (node.kind == .suite) .run_after else .run_after_each;
+            enterPhase(node, ph, true);
+        }
         return .undef;
     }
 
@@ -252,7 +247,12 @@ pub const TestRuntime = struct {
         if (!is_after) appendHooks(&node.hook_stack, root_hooks[slot].items);
         var i: usize = 0;
         while (i < suites.items.len) : (i += 1) {
-            appendHooks(&node.hook_stack, suites.items[if (is_after) i else suites.items.len - 1 - i].hooks[slot].items);
+            appendHooks(
+                &node.hook_stack,
+                suites.items[
+                    if (is_after) i else suites.items.len - 1 - i
+                ].hooks[slot].items,
+            );
         }
         if (is_after) appendHooks(&node.hook_stack, root_hooks[slot].items);
     }
@@ -282,7 +282,10 @@ pub const TestRuntime = struct {
             if (is_case) stats[2] += 1;
             sf.had_failure = true;
             if (node.parent) |p| p.f.child_failed = true;
-        } else if (is_case) stats[if (node.skip_mode == .skip) 3 else 1] += 1;
+        } else if (is_case) {
+            const idx: usize = if (node.skip_mode == .skip) 3 else 1;
+            stats[idx] += 1;
+        }
         const p_opt = node.promise_col;
         node.promise_col = null;
         node.releaseRefs();
@@ -337,19 +340,39 @@ pub const TestRuntime = struct {
     fn stepNode(node: *TestNode) void {
         const is_suite = node.kind == .suite;
         switch (node.phase) {
-            .init => if (!NodeTestPro.shouldRunNode(node)) skipFilteredNode(node) else if (node.skip_mode == .skip or (is_suite and (node.skip_mode == .todo or node.f.body_failed))) finishNode(node) else {
-                armTimeout(node);
-                enterPhase(node, if (is_suite) .run_before else .run_before_each, false);
+            .init => {
+                if (!NodeTestPro.shouldRunNode(node)) {
+                    skipFilteredNode(node);
+                } else if (node.skip_mode == .skip or
+                    (is_suite and (node.skip_mode == .todo or node.f.body_failed)))
+                {
+                    finishNode(node);
+                } else {
+                    armTimeout(node);
+                    const ph: NodePhase =
+                        if (is_suite) .run_before else .run_before_each;
+                    enterPhase(node, ph, false);
+                }
             },
             .run_before, .run_before_each => {
                 if (node.f.hook_pending) return;
-                const list = if (is_suite) node.hooks[0].items else node.hook_stack.items;
-                if (node.f.body_failed) enterPhase(node, if (is_suite) .run_after else .run_after_each, true) else if (node.idx < list.len) {
+                const list =
+                    if (is_suite)
+                        node.hooks[0].items
+                    else
+                        node.hook_stack.items;
+                if (node.f.body_failed) {
+                    const ph: NodePhase =
+                        if (is_suite) .run_after else .run_after_each;
+                    enterPhase(node, ph, true);
+                } else if (node.idx < list.len) {
                     invokeHook(list[node.idx], node);
                     node.idx += 1;
                 } else {
                     if (!is_suite) RtHelpers.dropList(&node.hook_stack);
-                    enterPhase(node, if (is_suite) .run_children else .invoke_body, false);
+                    const ph: NodePhase =
+                        if (is_suite) .run_children else .invoke_body;
+                    enterPhase(node, ph, false);
                 }
             },
             .invoke_body => runTestBody(node),
@@ -359,13 +382,22 @@ pub const TestRuntime = struct {
                     node.next_child += 1;
                     node.active_children += 1;
                     active_nodes.append(allocator, ch) catch @panic("out of memory");
-                } else if (node.active_children == 0 and node.next_child >= node.children.items.len and !(node.phase == .await_body and node.f.body_pending)) {
-                    enterPhase(node, if (is_suite) .run_after else .run_after_each, true);
+                } else if (node.active_children == 0 and
+                    node.next_child >= node.children.items.len and
+                    !(node.phase == .await_body and node.f.body_pending))
+                {
+                    const ph: NodePhase =
+                        if (is_suite) .run_after else .run_after_each;
+                    enterPhase(node, ph, true);
                 }
             },
             .run_after, .run_after_each => {
                 if (node.f.hook_pending) return;
-                const list = if (is_suite) node.hooks[1].items else node.hook_stack.items;
+                const list =
+                    if (is_suite)
+                        node.hooks[1].items
+                    else
+                        node.hook_stack.items;
                 if (node.idx < list.len) {
                     invokeHook(list[node.idx], node);
                     node.idx += 1;
@@ -414,7 +446,11 @@ pub const TestRuntime = struct {
     fn cleanup() void {
         if (!sf.summary_printed and stats[0] > 0 and pending == null) {
             sf.summary_printed = true;
-            output.print("# tests {d}\n# pass {d}\n# fail {d}\n# skipped {d}\n# todo {d}\n", .{ stats[0], stats[1], stats[2], stats[3], stats[4] }) catch @panic("stdout");
+            output.print(
+                "# tests {d}\n# pass {d}\n# fail {d}\n# skipped {d}\n# todo {d}\n",
+                .{ stats[0], stats[1], stats[2], stats[3], stats[4] },
+            ) catch
+                @panic("stdout");
             output.flush() catch @panic("stdout");
         }
         if (active_root) |root| {

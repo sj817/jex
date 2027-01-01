@@ -99,7 +99,10 @@ pub const AsyncFrame = struct {
         if (frame.env.len == 0) {
             af.env = &.{};
         } else {
-            af.env = if (frame.env.len <= inline_env_n) af.inline_env[0..frame.env.len] else ensureBuf(&af.env_buf, frame.env.len, false);
+            af.env = if (frame.env.len <= inline_env_n)
+                af.inline_env[0..frame.env.len]
+            else
+                ensureBuf(&af.env_buf, frame.env.len, false);
             for (frame.env, 0..) |v, i| af.env[i] = v.read();
         }
 
@@ -117,11 +120,19 @@ pub const AsyncFrame = struct {
             af.gen_mode = mode;
         }
 
-        af.gen_state = if (comptime mode == .async_fn) .executing else .suspended_start;
+        af.gen_state = if (comptime mode == .async_fn)
+            .executing
+        else
+            .suspended_start;
         return af;
     }
 
-    fn alloc(slot_count: usize, frame: Frame, out: ?*Collection, step_fn: *const fn (*Collection) void) *AsyncFrame {
+    fn alloc(
+        slot_count: usize,
+        frame: Frame,
+        out: ?*Collection,
+        step_fn: *const fn (*Collection) void,
+    ) *AsyncFrame {
         return allocGen(.async_fn, slot_count, frame, out, step_fn);
     }
 
@@ -285,7 +296,12 @@ pub const AsyncFrame = struct {
         self.finish(err, true);
     }
 
-    fn start(slot_count: usize, init_fn: *const fn (*Collection, Frame) void, step_fn: *const fn (*Collection) void, frame: Frame) V {
+    fn start(
+        slot_count: usize,
+        init_fn: *const fn (*Collection, Frame) void,
+        step_fn: *const fn (*Collection) void,
+        frame: Frame,
+    ) V {
         if (!use_arc) fail("Promise and async require ARC");
         const out_v = PromiseBuiltin.makePromise();
         const af_v = Collection.initEmbeddedAsyncFrame(alloc(slot_count, frame, out_v.asCol(), step_fn));

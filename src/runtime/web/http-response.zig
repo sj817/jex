@@ -177,7 +177,9 @@ pub const ResponseBuiltin = struct {
         if (args.len > 1 and !args[1].isUndef()) {
             const raw_s = NumberBuiltin.toNumber(args[1]);
             const trunc = @trunc(raw_s);
-            if (!std.math.isFinite(raw_s) or (trunc != 301.0 and trunc != 302.0 and trunc != 303.0 and trunc != 307.0 and trunc != 308.0)) {
+            if (!std.math.isFinite(raw_s) or (trunc != 301.0 and trunc != 302.0 and trunc != 303.0 and
+                trunc != 307.0 and trunc != 308.0))
+            {
                 return Flow.throwError("RangeError", "Invalid redirect status");
             }
 
@@ -204,14 +206,28 @@ pub const ResponseBuiltin = struct {
         if (eq(u8, name, "ok")) return boolean(r.status >= 200 and r.status <= 299);
         if (eq(u8, name, "url")) return HttpBody.dupStr(r.url);
         if (eq(u8, name, "redirected")) return boolean(r.redirected);
-        if (eq(u8, name, "type")) return str(if (r.is_error) "error" else "default");
+        if (eq(u8, name, "type"))
+            return str(if (r.is_error)
+                "error"
+            else
+                "default");
         if (eq(u8, name, "headers")) return r.headers_col.read();
         if (eq(u8, name, "bodyUsed")) return boolean(r.body_used);
         if (eq(u8, name, "body")) {
-            return if (r.body.len > 0) (if (comptime feat.streams) WebStreams.fromBytes(r.body) else V.nil) else V.nil;
+            return if (r.body.len > 0)
+                (if (comptime feat.streams)
+                    WebStreams.fromBytes(r.body)
+                else
+                    V.nil)
+            else
+                V.nil;
         }
 
-        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData") or eq(u8, name, "clone")) {
+        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(
+            u8,
+            name,
+            "arrayBuffer",
+        ) or eq(u8, name, "blob") or eq(u8, name, "formData") or eq(u8, name, "clone")) {
             fail("Response methods require direct calls");
         }
 
@@ -221,12 +237,19 @@ pub const ResponseBuiltin = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
         const r = base.asCol().data.http_response.?;
-        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData")) {
+        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(
+            u8,
+            name,
+            "arrayBuffer",
+        ) or eq(u8, name, "blob") or eq(u8, name, "formData")) {
             return HttpBody.consume(name, r.body, r.headers_col, &r.body_used);
         }
 
         if (comptime eq(u8, name, "clone")) {
-            return if (r.body_used) Flow.throwError("TypeError", "Body is unusable") else Collection.makeHttpResponse(r.clone());
+            return if (r.body_used)
+                Flow.throwError("TypeError", "Body is unusable")
+            else
+                Collection.makeHttpResponse(r.clone());
         }
 
         fail("unsupported Response method");

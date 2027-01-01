@@ -38,20 +38,57 @@ pub const NodeHttpAgentDispatch = struct {
     const res_keys = NodeHttpAgent.res_keys;
     pub fn incomingGetProperty(inc: *HttpIncoming, name: []const u8) V {
         return switch (incoming_keys.get(name) orelse return .undef) {
-            .method => if (inc.status_code != null) .nil else if (!inc.method_owned) str(inc.method) else RtHelpers.makeStr(inc.method),
+            .method => sw_blk: {
+                if (inc.status_code != null) {
+                    break :sw_blk .nil;
+                }
+                if (!inc.method_owned) {
+                    break :sw_blk str(inc.method);
+                }
+                break :sw_blk RtHelpers.makeStr(inc.method);
+            },
             .url => if (inc.status_code != null) str("") else blk: {
                 if (inc.url_v.isUndef()) inc.url_v = RtHelpers.makeStr(inc.url);
                 break :blk inc.url_v.read();
             },
             ._hasBody => boolean(inc.body.len > 0),
-            .httpVersion => if (!inc.http_ver_owned and inc.http_version.len > 0) str(inc.http_version) else if (inc.http_version.len == 0 or eq(u8, inc.http_version, "1.1")) str("1.1") else if (eq(u8, inc.http_version, "1.0")) str("1.0") else RtHelpers.makeStr(inc.http_version),
+            .httpVersion => sw_blk: {
+                if (!inc.http_ver_owned and inc.http_version.len > 0) {
+                    break :sw_blk str(inc.http_version);
+                }
+                if (inc.http_version.len == 0 or eq(u8, inc.http_version, "1.1")) {
+                    break :sw_blk str("1.1");
+                }
+                if (eq(u8, inc.http_version, "1.0")) {
+                    break :sw_blk str("1.0");
+                }
+                break :sw_blk RtHelpers.makeStr(inc.http_version);
+            },
             .httpVersionMajor => num(1),
             .httpVersionMinor => num(if (eq(u8, inc.http_version, "1.0")) 0 else 1),
             .headers => inc.ensureHeaders().read(),
-            .rawHeaders => NodeHttpClient.buildIncomingHeaders(true, inc.raw_headers.items, inc.headers_obj),
-            .headersDistinct => NodeHttpClient.buildIncomingHeaders(false, inc.raw_headers.items, inc.headers_obj),
-            .statusCode => if (inc.status_code) |c| num(@floatFromInt(c)) else .nil,
-            .statusMessage => if (inc.status_message) |sm| RtHelpers.makeStr(sm) else .nil,
+            .rawHeaders => NodeHttpClient.buildIncomingHeaders(
+                true,
+                inc.raw_headers.items,
+                inc.headers_obj,
+            ),
+            .headersDistinct => NodeHttpClient.buildIncomingHeaders(
+                false,
+                inc.raw_headers.items,
+                inc.headers_obj,
+            ),
+            .statusCode => sw_blk: {
+                if (inc.status_code) |c| {
+                    break :sw_blk num(@floatFromInt(c));
+                }
+                break :sw_blk .nil;
+            },
+            .statusMessage => sw_blk: {
+                if (inc.status_message) |sm| {
+                    break :sw_blk RtHelpers.makeStr(sm);
+                }
+                break :sw_blk .nil;
+            },
             .readable => boolean(!inc.delivered and !inc.destroyed),
             .readableEnded => boolean(inc.delivered),
             .destroyed => boolean(inc.destroyed),
@@ -65,50 +102,100 @@ pub const NodeHttpAgentDispatch = struct {
         };
     }
 
-    pub fn dispatchEventList(comptime name: []const u8, comptime is_res: bool, base: V, lists: *[5]NetEventList, args: []const V) V {
-        const is_add = comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
+    pub fn dispatchEventList(
+        comptime name: []const u8,
+        comptime is_res: bool,
+        base: V,
+        lists: *[5]NetEventList,
+        args: []const V,
+    ) V {
+        const is_add =
+            comptime eq(u8, name, "on") or
+            eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "prependListener") or eq(
+                u8,
+                name,
+                "prependOnceListener",
+            );
         if (comptime is_add or eq(u8, name, "off") or eq(u8, name, "removeListener")) {
             const ev = Builtins.arg(args, 0);
             const cb = Builtins.arg(args, 1);
             if (!ev.isStr() or !cb.isCall()) {
                 return Flow.throwError("TypeError", "Event listener requires event name and callback");
             }
-            if (eventIdx(if (is_res) .http_server_res else .http_incoming, ev.asStr().bytes)) |idx| if (comptime is_add) {
-                const once_f = comptime eq(u8, name, "once") or eq(u8, name, "prependOnceListener");
-                const prep_f = comptime eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
-                if (comptime is_res) {
-                    if (!base.asCol().data.http_server_res.?.writable_finished or (idx != 0 and idx != 1)) {
-                        lists[idx].addEntry(cb, once_f, prep_f);
-                    }
-                } else {
-                    const inc = base.asCol().data.http_incoming.?;
-                    if (!inc.delivered and !inc.destroyed) {
-                        lists[idx].addEntry(cb, once_f, prep_f);
-                        if (idx == 0) {
-                            inc.paused = false;
-                            inc.resumed = true;
+            if (eventIdx(
+                if (is_res) .http_server_res else .http_incoming,
+                ev.asStr().bytes,
+            )) |idx|
+                if (comptime is_add) {
+                    const once_f = comptime eq(u8, name, "once") or eq(u8, name, "prependOnceListener");
+                    const prep_f = comptime eq(u8, name, "prependListener") or eq(
+                        u8,
+                        name,
+                        "prependOnceListener",
+                    );
+                    if (comptime is_res) {
+                        const rs = base.asCol().data.http_server_res.?;
+                        if (!rs.writable_finished or (idx != 0 and idx != 1)) {
+                            lists[idx].addEntry(cb, once_f, prep_f);
                         }
-                        if (idx == 0 and inc.in_dispatch and inc.body.len > 0 and !inc.body_emitted) {
-                            NodeHttpAgent.emitIncomingBody(inc, base);
-                        } else if (idx == 1 and inc.in_dispatch and inc.body_emitted and !inc.paused) {
-                            NodeHttpAgent.emitIncomingEnd(inc, base);
-                        } else if ((idx == 0 or idx == 1) and !inc.in_dispatch and !inc.paused) {
-                            scheduleIncomingFlush(inc, base);
+                    } else {
+                        const inc = base.asCol().data.http_incoming.?;
+                        if (!inc.delivered and !inc.destroyed) {
+                            lists[idx].addEntry(cb, once_f, prep_f);
+                            if (idx == 0) {
+                                inc.paused = false;
+                                inc.resumed = true;
+                            }
+                            if (idx == 0 and inc.in_dispatch and inc.body.len > 0 and !inc.body_emitted) {
+                                NodeHttpAgent.emitIncomingBody(inc, base);
+                            } else if (idx == 1 and inc.in_dispatch and inc.body_emitted and !inc.paused) {
+                                NodeHttpAgent.emitIncomingEnd(inc, base);
+                            } else if ((idx == 0 or idx == 1) and !inc.in_dispatch and !inc.paused) {
+                                scheduleIncomingFlush(inc, base);
+                            }
                         }
                     }
-                }
-            } else lists[idx].remove(cb);
+                } else lists[idx].remove(cb);
             return base.read();
         }
-
         if (comptime eq(u8, name, "removeAllListeners")) {
-            if (args.len == 0 or args[0].isUndef()) NetEventList.clearAll(lists) else if (args[0].isStr()) if (eventIdx(if (is_res) .http_server_res else .http_incoming, args[0].asStr().bytes)) |idx| lists[idx].clear();
+            if (args.len == 0 or args[0].isUndef())
+                NetEventList.clearAll(lists)
+            else if (args[0].isStr())
+                if (eventIdx(
+                    if (is_res) .http_server_res else .http_incoming,
+                    args[0].asStr().bytes,
+                )) |idx|
+                    lists[idx].clear();
             return base.read();
         }
-        if (comptime eq(u8, name, "listeners")) return if (Builtins.arg(args, 0).isStr()) (if (eventIdx(if (is_res) .http_server_res else .http_incoming, args[0].asStr().bytes)) |idx| lists[idx].toArray() else Collection.make(true, &.{})) else Collection.make(true, &.{});
-
-        if (comptime eq(u8, name, "listenerCount")) return if (Builtins.arg(args, 0).isStr()) (if (eventIdx(if (is_res) .http_server_res else .http_incoming, args[0].asStr().bytes)) |idx| Builtins.size(lists[idx].count(if (args.len > 1 and args[1].isCall()) args[1] else null)) else num(0)) else num(0);
-
+        if (comptime eq(u8, name, "listeners"))
+            return if (Builtins.arg(args, 0).isStr())
+                (if (eventIdx(
+                    if (is_res) .http_server_res else .http_incoming,
+                    args[0].asStr().bytes,
+                )) |idx|
+                    lists[idx].toArray()
+                else
+                    Collection.make(true, &.{}))
+            else
+                Collection.make(true, &.{});
+        if (comptime eq(u8, name, "listenerCount")) {
+            if (Builtins.arg(args, 0).isStr()) {
+                return (if (eventIdx(
+                    if (is_res) .http_server_res else .http_incoming,
+                    args[0].asStr().bytes,
+                )) |idx|
+                    Builtins.size(lists[idx].count(if (args.len > 1 and args[1].isCall())
+                        args[1]
+                    else
+                        null))
+                else
+                    num(0));
+            } else {
+                return num(0);
+            }
+        }
         if (comptime eq(u8, name, "emit")) {
             if (!Builtins.arg(args, 0).isStr()) return boolean(false);
             const rest = if (args.len > 1) args[1..] else &.{};
@@ -116,11 +203,25 @@ pub const NodeHttpAgentDispatch = struct {
                 return boolean(emitResEvent(base.asCol(), args[0].asStr().bytes, rest));
             }
             const idx = eventIdx(.http_incoming, args[0].asStr().bytes) orelse return boolean(false);
-            const ran = if (lists[idx].items.items.len > 0) emitListWithReceiver(&lists[idx], base, rest) else false;
-            if (!ran and idx == 3) pending = if (rest.len > 0 and !rest[0].isUndef()) rest[0].read() else Flow.makeNamedError("Error", str("Unhandled error"));
+            const ran = if (lists[idx].items.items.len > 0) emitListWithReceiver(
+                &lists[idx],
+                base,
+                rest,
+            ) else false;
+            if (!ran and idx == 3)
+                pending = if (rest.len > 0 and !rest[0].isUndef())
+                    rest[0].read()
+                else
+                    Flow.makeNamedError(
+                        "Error",
+                        str("Unhandled error"),
+                    );
             return boolean(ran);
         }
-        fail(if (is_res) "unsupported http.ServerResponse method" else "unsupported http.IncomingMessage method");
+        fail(if (is_res)
+            "unsupported http.ServerResponse method"
+        else
+            "unsupported http.IncomingMessage method");
     }
 
     pub fn incomingMethod(comptime name: []const u8, base: V, args: []const V) V {
@@ -136,7 +237,6 @@ pub const NodeHttpAgentDispatch = struct {
             }
             return base.read();
         }
-
         if (comptime eq(u8, name, "destroy")) {
             if (inc.destroyed) return base.read();
             inc.destroyed = true;
@@ -145,18 +245,25 @@ pub const NodeHttpAgentDispatch = struct {
             inc.clearListeners();
             return base.read();
         }
-
         if (comptime eq(u8, name, "setEncoding")) {
-            inc.encoding = BufferBuiltin.parseEncoding(Builtins.arg(args, 0)) orelse return Flow.throwError("TypeError", "Unknown encoding");
+            inc.encoding = BufferBuiltin.parseEncoding(Builtins.arg(args, 0)) orelse return Flow.throwError(
+                "TypeError",
+                "Unknown encoding",
+            );
             return base.read();
         }
         if (comptime eq(u8, name, "pipe")) {
             const dest = Builtins.arg(args, 0);
             if (comptime feat.streams)
-                if (dest.isCol() and dest.asCol().kind == .node_stream and !inc.delivered and !inc.destroyed) {
+                if (dest.isCol() and dest.asCol().kind == .node_stream and
+                    !inc.delivered and !inc.destroyed)
+                {
                     inc.delivered = true;
                     if (inc.body.len > 0) {
-                        const chunk = BufferBuiltin.makeFromRaw(allocator.dupe(u8, inc.body) catch @panic("out of memory"), true);
+                        const chunk = BufferBuiltin.makeFromRaw(
+                            allocator.dupe(u8, inc.body) catch @panic("out of memory"),
+                            true,
+                        );
                         defer chunk.drop();
                         _ = NodeStreamOps.writeChunk(dest.asCol(), chunk, .undef, null);
                     }
@@ -164,7 +271,6 @@ pub const NodeHttpAgentDispatch = struct {
                 };
             return dest.read();
         }
-
         return dispatchEventList(name, false, base, &inc.listeners, args);
     }
 
@@ -172,8 +278,13 @@ pub const NodeHttpAgentDispatch = struct {
         return switch (res_keys.get(name) orelse return .undef) {
             .statusCode => num(@floatFromInt(res.status_code)),
             .statusMessage => blk: {
-                const sm = if (res.status_message.len > 0) res.status_message else if (res.finished_ex) |ex| ex.status_message else &.{};
-                break :blk if (sm.len > 0) RtHelpers.makeStr(sm) else str(NodeHttpServer.statusPhrase(res.status_code));
+                const sm = if (res.status_message.len > 0)
+                    res.status_message
+                else if (res.finished_ex) |ex| ex.status_message else &.{};
+                break :blk if (sm.len > 0)
+                    RtHelpers.makeStr(sm)
+                else
+                    str(NodeHttpServer.statusPhrase(res.status_code));
             },
             .headersSent => boolean(res.headers_sent),
             .writableEnded => boolean(res.writable_ended),
@@ -183,7 +294,14 @@ pub const NodeHttpAgentDispatch = struct {
             .socket => getSharedSocket(),
             inline else => |tag| typedMethodFn(.http_server_res, @tagName(tag), switch (tag) {
                 .getHeaders, .getHeaderNames, .flushHeaders, .destroy => 0,
-                .getHeader, .hasHeader, .removeHeader, .removeAllListeners, .emit, .listeners, .listenerCount => 1,
+                .getHeader,
+                .hasHeader,
+                .removeHeader,
+                .removeAllListeners,
+                .emit,
+                .listeners,
+                .listenerCount,
+                => 1,
                 .write, .end, .writeHead => 3,
                 else => 2,
             }),
@@ -191,7 +309,10 @@ pub const NodeHttpAgentDispatch = struct {
     }
 
     pub fn resHeaders(res: *const HttpServerRes) []const HttpHeaderPair {
-        return if (res.finished_ex) |ex| ex.res_headers.items else res.headers.items;
+        if (res.finished_ex) |ex| {
+            return ex.res_headers.items;
+        }
+        return res.headers.items;
     }
 
     pub fn resHeaderNames(res: *const HttpServerRes) V {
@@ -225,7 +346,10 @@ pub const NodeHttpAgentDispatch = struct {
         if (eq(u8, name, "method")) {
             const sa = inc.sliceAlloc();
             if (inc.method_owned) RtHelpers.freeConstBytes(sa, inc.method);
-            const sm = if (value.isStr()) NodeHttpServer.internStaticMethod(value.asStr().bytes) else null;
+            const sm = if (value.isStr())
+                NodeHttpServer.internStaticMethod(value.asStr().bytes)
+            else
+                null;
             inc.method = sm orelse RtHelpers.toWebStringAlloc(sa, value);
             inc.method_owned = sm == null;
             return true;
@@ -247,8 +371,11 @@ pub const NodeHttpAgentDispatch = struct {
         const has_fin = res.listeners[0].items.items.len > 0;
         const has_cls = res.listeners[1].items.items.len > 0;
         const base: V = V.makeCol(res_col);
+
         if (has_fin) _ = emitListWithReceiver(&res.listeners[0], base, &.{});
+
         if (cb) |f| RtHelpers.scheduleCallback(f, null);
+
         if (has_cls and pending == null) {
             _ = emitListWithReceiver(&res.listeners[1], base, &.{});
         }
@@ -257,18 +384,26 @@ pub const NodeHttpAgentDispatch = struct {
 
     pub fn resMethod(comptime name: []const u8, base: V, args: []const V) V {
         const res = base.asCol().data.http_server_res.?;
+
         const U = NodeHttpClient;
+
         if (comptime eq(u8, name, "getHeader")) {
             return U.getHeaderFromList(resHeaders(res), Builtins.arg(args, 0));
         }
         if (comptime eq(u8, name, "getHeaders")) return U.buildHeadersObj(resHeaders(res));
+
         if (comptime eq(u8, name, "getHeaderNames")) return resHeaderNames(res);
+
         if (comptime eq(u8, name, "hasHeader")) {
-            return boolean(Builtins.arg(args, 0).isStr() and U.hasHeaderName(resHeaders(res), args[0].asStr().bytes));
+            return boolean(Builtins.arg(args, 0).isStr() and U.hasHeaderName(
+                resHeaders(res),
+                args[0].asStr().bytes,
+            ));
         }
 
         if (comptime eq(u8, name, "flushHeaders")) {
             res.headers_sent = true;
+
             if (res.direct_conn) |conn| {
                 if (!res.wire_head_flushed) {
                     res.writeDirectChunk(conn, &.{}, false);
@@ -279,7 +414,11 @@ pub const NodeHttpAgentDispatch = struct {
 
         if (comptime eq(u8, name, "setHeader") or eq(u8, name, "removeHeader") or eq(u8, name, "writeHead")) {
             if (res.headers_sent) {
-                return RtHelpers.throwCodeError("Error", "ERR_HTTP_HEADERS_SENT", "Cannot modify headers after they are sent to the client");
+                return RtHelpers.throwCodeError(
+                    "Error",
+                    "ERR_HTTP_HEADERS_SENT",
+                    "Cannot modify headers after they are sent to the client",
+                );
             }
             if (comptime eq(u8, name, "removeHeader")) {
                 if (Builtins.arg(args, 0).isStr()) {
@@ -287,22 +426,46 @@ pub const NodeHttpAgentDispatch = struct {
                 }
                 return .undef;
             }
-            if (comptime eq(u8, name, "setHeader")) return if (!Builtins.arg(args, 0).isStr()) RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a string") else if (res.setResHeader(args[0].asStr().bytes, Builtins.arg(args, 1))) base.read() else .undef;
+            if (comptime eq(u8, name, "setHeader")) {
+                if (!Builtins.arg(args, 0).isStr()) {
+                    return RtHelpers.throwCodeError(
+                        "TypeError",
+                        "ERR_INVALID_HTTP_TOKEN",
+                        "Header name must be a string",
+                    );
+                } else {
+                    if (res.setResHeader(args[0].asStr().bytes, Builtins.arg(args, 1))) {
+                        return base.read();
+                    } else {
+                        return .undef;
+                    }
+                }
+            }
             const n = NumberBuiltin.toNumber(Builtins.arg(args, 0));
+
             if (!std.math.isFinite(n) or n < 100 or n > 999) {
-                return RtHelpers.throwCodeError("RangeError", "ERR_HTTP_INVALID_STATUS_CODE", "Invalid status code");
+                return RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_HTTP_INVALID_STATUS_CODE",
+                    "Invalid status code",
+                );
             }
             res.status_code = @intFromFloat(@trunc(n));
+
             var hdr_arg = Builtins.arg(args, 1);
+
             if (hdr_arg.isStr()) {
                 RtHelpers.freeBytes(HttpServerRes.work_alloc, res.status_message);
                 res.status_message = RtHelpers.dupeBytes(HttpServerRes.work_alloc, hdr_arg.asStr().bytes);
                 hdr_arg = Builtins.arg(args, 2);
             }
-            if (hdr_arg.isCol() and hdr_arg.asCol().kind == .object and !res.applyResHeaderObject(hdr_arg.asCol())) {
+            if (hdr_arg.isCol() and hdr_arg.asCol().kind == .object and
+                !res.applyResHeaderObject(hdr_arg.asCol()))
+            {
                 return .undef;
             }
             res.headers_sent = true;
+
             return base.read();
         }
 
@@ -311,24 +474,33 @@ pub const NodeHttpAgentDispatch = struct {
                 return RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
             }
             const w = RtHelpers.parseWriteArgs(args, false);
+
             if (res.destroyed or !res.writeChunk(w.chunk, w.enc)) return .undef;
+
             if (w.cb) |cb| RtHelpers.scheduleCallback(cb, null);
+
             return boolean(true);
         }
 
         if (comptime eq(u8, name, "end")) {
             const w = RtHelpers.parseWriteArgs(args, true);
             endResponse(base.asCol(), w.chunk, w.enc, w.cb);
-            return if (pending != null) .undef else base.read();
+
+            if (pending != null) {
+                return .undef;
+            }
+            return base.read();
         }
         if (comptime eq(u8, name, "destroy")) {
             if (res.destroyed) return base.read();
             res.destroyed = true;
             res.closeHandles();
+
             if (res.listeners[1].items.items.len > 0) {
                 _ = emitListWithReceiver(&res.listeners[1], base, &.{});
             }
             NetEventList.clearAll(&res.listeners);
+
             return base.read();
         }
 

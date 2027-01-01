@@ -26,7 +26,8 @@ pub const RegexVClass = struct {
 
     fn isDoublePunctChar(c: u16) bool {
         return switch (c) {
-            '&', '!', '#', '$', '%', '*', '+', ',', '.', ':', ';', '<', '=', '>', '?', '@', '^', '`', '~' => true,
+            '&', '!', '#', '$', '%', '*', '+', ',', '.', ':' => true,
+            ';', '<', '=', '>', '?', '@', '^', '`', '~' => true,
             else => false,
         };
     }
@@ -45,7 +46,8 @@ pub const RegexVClass = struct {
             }
 
             pos.* += 1;
-            if (c >= 0xD800 and c <= 0xDBFF and pos.* < pat.len and pat[pos.*] >= 0xDC00 and pat[pos.*] <= 0xDFFF) {
+            const has_lo = pos.* < pat.len and pat[pos.*] >= 0xDC00 and pat[pos.*] <= 0xDFFF;
+            if (c >= 0xD800 and c <= 0xDBFF and has_lo) {
                 const lo = pat[pos.*];
                 pos.* += 1;
                 return 0x10000 + ((@as(u32, c - 0xD800) << 10) | @as(u32, lo - 0xDC00));
@@ -89,7 +91,8 @@ pub const RegexVClass = struct {
                 }
 
                 const hi = RegexExt.parseHex(pat, pos, 4) orelse return error.InvalidPattern;
-                if (hi >= 0xD800 and hi <= 0xDBFF and pos.* + 6 <= pat.len and pat[pos.*] == '\\' and pat[pos.* + 1] == 'u') {
+                const has_u = pos.* + 6 <= pat.len and pat[pos.*] == '\\' and pat[pos.* + 1] == 'u';
+                if (hi >= 0xD800 and hi <= 0xDBFF and has_u) {
                     const saved = pos.*;
                     pos.* += 2;
                     if (RegexExt.parseHex(pat, pos, 4)) |lo| {
@@ -130,13 +133,18 @@ pub const RegexVClass = struct {
                 if (cp <= 0xFFFF) {
                     units.append(allocator, @intCast(cp)) catch @panic("out of memory");
                 } else {
-                    units.append(allocator, @intCast(((cp - 0x10000) >> 10) + 0xD800)) catch @panic("out of memory");
-                    units.append(allocator, @intCast(((cp - 0x10000) & 0x3FF) + 0xDC00)) catch @panic("out of memory");
+                    const hi_u: u16 = @intCast(((cp - 0x10000) >> 10) + 0xD800);
+                    units.append(allocator, hi_u) catch @panic("out of memory");
+                    const lo_u: u16 = @intCast(((cp - 0x10000) & 0x3FF) + 0xDC00);
+                    units.append(allocator, lo_u) catch @panic("out of memory");
                 }
             }
 
             if (cp_count == 1) {
-                set.chars.append(allocator, .{ .lo = first_cp, .hi = first_cp }) catch @panic("out of memory");
+                set.chars.append(allocator, .{
+                    .lo = first_cp,
+                    .hi = first_cp,
+                }) catch @panic("out of memory");
             } else {
                 set.may_contain_strings = true;
                 RegexSet.addStrUnique(&set.strings, units.items, ignore_case);
@@ -158,7 +166,12 @@ pub const RegexVClass = struct {
         return set;
     }
 
-    fn parseVProp(pat: []const u16, pos: *usize, negated: bool, ignore_case: bool) ParseErr!RegexSet.ClassSet {
+    fn parseVProp(
+        pat: []const u16,
+        pos: *usize,
+        negated: bool,
+        ignore_case: bool,
+    ) ParseErr!RegexSet.ClassSet {
         var buf: [64]u8 = undefined;
         const name = try RegexExt.readPropName(pat, pos, &buf);
         var set: RegexSet.ClassSet = .{};
@@ -292,7 +305,12 @@ pub const RegexVClass = struct {
         return acc.set;
     }
 
-    fn parseVClass(pat: []const u16, pos: *usize, flags: RegexFlags, depth: usize) ParseErr!RegexSet.ClassSet {
+    fn parseVClass(
+        pat: []const u16,
+        pos: *usize,
+        flags: RegexFlags,
+        depth: usize,
+    ) ParseErr!RegexSet.ClassSet {
         if (depth > 64) return error.InvalidPattern;
         var negated = false;
         if (pos.* < pat.len and pat[pos.*] == '^') {
@@ -343,7 +361,9 @@ pub const RegexVClass = struct {
         set.strings.deinit(allocator);
         std.mem.sort([]u16, non_empty.items, {}, longerStr);
         const has_chars = set.chars.items.len > 0;
-        const total = non_empty.items.len + @as(usize, if (has_chars) 1 else 0) + @as(usize, if (has_empty) 1 else 0);
+        const c_n: usize = if (has_chars) 1 else 0;
+        const e_n: usize = if (has_empty) 1 else 0;
+        const total = non_empty.items.len + c_n + e_n;
         var jmps: std.ArrayList(usize) = .empty;
         defer jmps.deinit(allocator);
 
@@ -352,7 +372,10 @@ pub const RegexVClass = struct {
             defer allocator.free(s);
 
             const is_last = bi + 1 == total;
-            const sp = if (!is_last) p.emit(.{ .split = .{ .a = p.code.items.len + 1, .b = 0 } }) else 0;
+            const sp = if (!is_last)
+                p.emit(.{ .split = .{ .a = p.code.items.len + 1, .b = 0 } })
+            else
+                0;
             if (p.backward) {
                 var k = s.len;
                 while (k > 0) {
@@ -373,7 +396,10 @@ pub const RegexVClass = struct {
 
         if (has_chars) {
             const is_last = bi + 1 == total;
-            const sp = if (!is_last) p.emit(.{ .split = .{ .a = p.code.items.len + 1, .b = 0 } }) else 0;
+            const sp = if (!is_last)
+                p.emit(.{ .split = .{ .a = p.code.items.len + 1, .b = 0 } })
+            else
+                0;
             const cls_idx = p.classes.items.len;
             p.classes.append(allocator, .{
                 .exact = true,

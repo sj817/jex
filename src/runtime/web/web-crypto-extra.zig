@@ -5,23 +5,18 @@ const std = _zls.std;
 const use_arc = _zls.use_arc;
 const feat = _zls.feat;
 const BinaryViews = _zls.BinaryViews;
-const BufferBuiltin = _zls.BufferBuiltin;
 const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
-const CryptoHasher = _zls.CryptoHasher;
 const CryptoKeyObj = _zls.CryptoKeyObj;
 const Flow = _zls.Flow;
 const JsonBuiltin = _zls.JsonBuiltin;
-const NodeCryptoAsym = _zls.NodeCryptoAsym;
 const NodeCryptoEc = _zls.NodeCryptoEc;
-const NodeCryptoRsa = _zls.NodeCryptoRsa;
 const String = _zls.String;
 const V = _zls.V;
 const WebCryptoJwk = _zls.WebCryptoJwk;
+const WebCryptoRsa = _zls.WebCryptoRsa;
 const WebCryptoSubtle = _zls.WebCryptoSubtle;
-const boolean = _zls.boolean;
 const fail = _zls.fail;
-const num = _zls.num;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;
@@ -41,7 +36,8 @@ pub const WebCryptoExtra = struct {
     const P384 = std.crypto.ecc.P384;
 
     const RsaKind = enum { pkcs1, pss, oaep };
-    const rsa_alg_id = [_]u8{ 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00 };
+    const rsa_alg_id =
+        [_]u8{ 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00 };
     const oaep_usages: u16 = K.USE_ENCRYPT | K.USE_DECRYPT | K.USE_WRAP_KEY | K.USE_UNWRAP_KEY;
 
     fn ecdhGenerateKey(curve_name: []const u8, extractable: bool, usages: u16) V {
@@ -55,7 +51,10 @@ pub const WebCryptoExtra = struct {
             return Sub.rejectDom("SyntaxError", "Invalid key usages for ECDH");
         }
 
-        const pair = NodeCryptoEc.generateEcPair(if (algo == .ecdh_p256) .ecdsa_p256 else .ecdsa_p384);
+        const pair = NodeCryptoEc.generateEcPair(if (algo == .ecdh_p256)
+            .ecdsa_p256
+        else
+            .ecdsa_p384);
         defer allocator.free(pair.pub_raw);
         defer {
             std.crypto.secureZero(u8, pair.priv_raw);
@@ -63,24 +62,45 @@ pub const WebCryptoExtra = struct {
         }
 
         const pub_k = Collection.makeCryptoKey(K.create(true, .public, algo, null, 0, true, 0, pair.pub_raw));
-        const priv_k = Collection.makeCryptoKey(K.create(true, .private, algo, null, 0, extractable, usages, pair.priv_raw));
-        return Sub.resolveProm(Collection.make(false, &.{ str("publicKey"), pub_k, str("privateKey"), priv_k }));
+        const priv_k = Collection.makeCryptoKey(K.create(
+            true,
+            .private,
+            algo,
+            null,
+            0,
+            extractable,
+            usages,
+            pair.priv_raw,
+        ));
+        return Sub.resolveProm(Collection.make(
+            false,
+            &.{ str("publicKey"), pub_k, str("privateKey"), priv_k },
+        ));
     }
 
     fn ecdhDeriveRaw(base_key: *const K, pub_key: *const K, len_bits: ?usize, err_out: *?V) ?[]u8 {
         if (base_key.key_type != .private or (base_key.algo != .ecdh_p256 and base_key.algo != .ecdh_p384)) {
-            return Sub.failDerive(err_out, Sub.rejectDom("InvalidAccessError", "ECDH derivation requires an ECDH private key"));
+            return Sub.failDerive(
+                err_out,
+                Sub.rejectDom("InvalidAccessError", "ECDH derivation requires an ECDH private key"),
+            );
         }
 
         if (pub_key.key_type != .public or pub_key.algo != base_key.algo) {
-            return Sub.failDerive(err_out, Sub.rejectDom("InvalidAccessError", "ECDH public key curve mismatch"));
+            return Sub.failDerive(
+                err_out,
+                Sub.rejectDom("InvalidAccessError", "ECDH public key curve mismatch"),
+            );
         }
 
         const is_p256 = base_key.algo == .ecdh_p256;
         const max_bits: usize = if (is_p256) 256 else 384;
         const bits = len_bits orelse max_bits;
         if (bits > max_bits) {
-            return Sub.failDerive(err_out, Sub.rejectDom("OperationError", "ECDH derived length exceeds curve size"));
+            return Sub.failDerive(
+                err_out,
+                Sub.rejectDom("OperationError", "ECDH derived length exceeds curve size"),
+            );
         }
 
         var shared_x: [48]u8 = @splat(0);
@@ -132,7 +152,10 @@ pub const WebCryptoExtra = struct {
 
     fn cryptWrapBytes(alg_v: V, k: *const K, data: []const u8, comptime is_dec: bool) V {
         if (parseRsaAlgo(alg_v)) |rk| return rsaCryptKey(alg_v, rk, k, data, is_dec, true);
-        const kind = K.parseAlgoKind(alg_v) orelse return Sub.rejectDom("NotSupportedError", "Unrecognized wrap algorithm");
+        const kind = K.parseAlgoKind(alg_v) orelse return Sub.rejectDom(
+            "NotSupportedError",
+            "Unrecognized wrap algorithm",
+        );
         if (k.algo != kind) {
             return Sub.rejectDom("InvalidAccessError", "Key algorithm does not match wrap algorithm");
         }
@@ -151,8 +174,10 @@ pub const WebCryptoExtra = struct {
         const fmt_v = Builtins.arg(args, 0);
         if (!fmt_v.isStr()) return Sub.rejectType("The \"format\" argument must be a string");
         const key_v = Builtins.arg(args, 1);
-        const key = Sub.getWebKey(key_v) orelse return Sub.rejectType("The \"key\" argument must be a CryptoKey");
-        const wrap_key = Sub.getWebKey(Builtins.arg(args, 2)) orelse return Sub.rejectType("The \"wrappingKey\" argument must be a CryptoKey");
+        const key = Sub.getWebKey(key_v) orelse
+            return Sub.rejectType("The \"key\" argument must be a CryptoKey");
+        const wrap_key = Sub.getWebKey(Builtins.arg(args, 2)) orelse
+            return Sub.rejectType("The \"wrappingKey\" argument must be a CryptoKey");
         const wrap_algo_v = Builtins.arg(args, 3);
         if ((wrap_key.usages & K.USE_WRAP_KEY) == 0) {
             return Sub.rejectDom("InvalidAccessError", "wrappingKey does not support wrapKey");
@@ -179,7 +204,10 @@ pub const WebCryptoExtra = struct {
         }
 
         defer exported.drop();
-        const plain = BinaryViews.extractBytes(exported) orelse return Sub.rejectDom("OperationError", "Exported key is not binary");
+        const plain = BinaryViews.extractBytes(exported) orelse return Sub.rejectDom(
+            "OperationError",
+            "Exported key is not binary",
+        );
         return cryptWrapBytes(wrap_algo_v, wrap_key, plain, false);
     }
 
@@ -188,8 +216,10 @@ pub const WebCryptoExtra = struct {
         defer Builtins.release(args);
         const fmt_v = Builtins.arg(args, 0);
         if (!fmt_v.isStr()) return Sub.rejectType("The \"format\" argument must be a string");
-        const wrapped = BinaryViews.extractBytes(Builtins.arg(args, 1)) orelse return Sub.rejectType("wrappedKey must be a BufferSource");
-        const unwrap_key = Sub.getWebKey(Builtins.arg(args, 2)) orelse return Sub.rejectType("The \"unwrappingKey\" argument must be a CryptoKey");
+        const wrapped = BinaryViews.extractBytes(Builtins.arg(args, 1)) orelse
+            return Sub.rejectType("wrappedKey must be a BufferSource");
+        const unwrap_key = Sub.getWebKey(Builtins.arg(args, 2)) orelse
+            return Sub.rejectType("The \"unwrappingKey\" argument must be a CryptoKey");
         const unwrap_algo_v = Builtins.arg(args, 3);
         const target_algo_v = Builtins.arg(args, 4);
         const ext_v = Builtins.arg(args, 5);
@@ -226,184 +256,19 @@ pub const WebCryptoExtra = struct {
             key_data = parsed;
         }
 
-        return Sub.importKey(&.{ fmt_v.read(), key_data, target_algo_v.read(), ext_v.read(), usages_v.read() });
+        return Sub.importKey(
+            &.{ fmt_v.read(), key_data, target_algo_v.read(), ext_v.read(), usages_v.read() },
+        );
     }
 
-    fn parseRsaAlgo(alg_v: V) ?RsaKind {
-        const name = K.algName(alg_v) orelse return null;
-        if (eqlCI(name, "RSASSA-PKCS1-v1_5")) return .pkcs1;
-        if (eqlCI(name, "RSA-PSS")) return .pss;
-        if (eqlCI(name, "RSA-OAEP")) return .oaep;
-        return null;
-    }
-
-    fn rsaKindOfKey(k: *const K) ?RsaKind {
-        if (k.algo == .rsa_pss) return .pss;
-        if (k.algo == .rsa) {
-            if (k.aes_bits == 1) {
-                return .oaep;
-            } else {
-                return .pkcs1;
-            }
-        }
-
-        return null;
-    }
-
-    fn isRsaKey(k: *const K) bool {
-        return k.algo == .rsa or k.algo == .rsa_pss;
-    }
-
-    fn makeWebRsaKey(kt: K.KeyType, rk: RsaKind, h: CryptoHasher.Algo, bits: u16, exp: u64, ext: bool, usages: u16, raw: []const u8) V {
-        const algo: K.AlgoKind = if (rk == .pss) .rsa_pss else .rsa;
-        const k = K.create(true, kt, algo, h, if (rk == .oaep) 1 else 0, ext, usages, raw);
-        k.rsa_bits = bits;
-        k.rsa_exp = exp;
-        return Collection.makeCryptoKey(k);
-    }
-
-    fn encodePublicExponent(exp: u64) V {
-        var tmp: [8]u8 = undefined;
-        std.mem.writeInt(u64, &tmp, exp, .big);
-        var start: usize = 0;
-        while (start < 7 and tmp[start] == 0) start += 1;
-        return BufferBuiltin.makeFromRaw(allocator.dupe(u8, tmp[start..]) catch @panic("out of memory"), false);
-    }
-
-    pub fn rsaWebAlgorithm(k: *const K) V {
-        const name: []const u8 = switch (rsaKindOfKey(k) orelse .pkcs1) {
-            .pkcs1 => "RSASSA-PKCS1-v1_5",
-            .pss => "RSA-PSS",
-            .oaep => "RSA-OAEP",
-        };
-        const h = NodeCryptoAsym.webHashName(k.hash_algo orelse .sha256);
-        return Collection.make(false, &.{
-            str("name"),           str(name),
-            str("modulusLength"),  num(@floatFromInt(k.rsa_bits)),
-            str("publicExponent"), encodePublicExponent(k.rsa_exp),
-            str("hash"),           Collection.make(false, &.{ str("name"), str(h) }),
-        });
-    }
-
-    fn parseRsaPubExpBytes(bytes: []const u8) ?u64 {
-        var s = bytes;
-        while (s.len > 0 and s[0] == 0) s = s[1..];
-        if (s.len == 0 or s.len > 4) return null;
-        var val: u64 = 0;
-        for (s) |b| val = (val << 8) | b;
-        return if (val >= 3 and (val & 1) == 1 and val <= 2147483647) val else null;
-    }
-
-    fn rsaGenerateKey(alg_v: V, rk: RsaKind, ext: bool, usages: u16) V {
-        if (comptime !feat.mbedtls) return Sub.rejectDom("NotSupportedError", "RSA requires mbedtls support") else {
-            const h = K.parseWebHash(K.objField(alg_v, "hash")) orelse return Sub.rejectDom("NotSupportedError", "Invalid RSA hash");
-            const ml_v = K.objField(alg_v, "modulusLength");
-            if (!ml_v.isNum()) return Sub.rejectType("RSA modulusLength must be a number");
-            if (!std.math.isFinite(ml_v.asNum()) or @trunc(ml_v.asNum()) != ml_v.asNum() or ml_v.asNum() < 512.0 or ml_v.asNum() > 8192.0)
-                return Sub.rejectDom("OperationError", "Invalid RSA modulusLength");
-            const bits: c_int = @intFromFloat(ml_v.asNum());
-            if (@rem(bits, 8) != 0) {
-                return Sub.rejectDom("OperationError", "RSA modulusLength must be a multiple of 8");
-            }
-
-            const exp_bytes = BinaryViews.extractBytes(K.objField(alg_v, "publicExponent")) orelse
-                return Sub.rejectType("RSA publicExponent must be a Uint8Array");
-            const exp = parseRsaPubExpBytes(exp_bytes) orelse return Sub.rejectDom("OperationError", "Unsupported RSA publicExponent");
-            const allowed: u16 = if (rk == .oaep) oaep_usages else (K.USE_SIGN | K.USE_VERIFY);
-            const priv_mask: u16 = if (rk == .oaep) (K.USE_DECRYPT | K.USE_UNWRAP_KEY) else K.USE_SIGN;
-            const pub_mask: u16 = if (rk == .oaep) (K.USE_ENCRYPT | K.USE_WRAP_KEY) else K.USE_VERIFY;
-            if ((usages & ~allowed) != 0 or (usages & priv_mask) == 0)
-                return Sub.rejectDom("SyntaxError", "Invalid key usages for RSA");
-            const pair = NodeCryptoRsa.keygenRaw(bits, exp) orelse return Sub.rejectDom("OperationError", "RSA key generation failed");
-            defer allocator.free(pair.spki);
-            defer {
-                std.crypto.secureZero(u8, pair.pkcs8);
-                allocator.free(pair.pkcs8);
-            }
-
-            const pub_k = makeWebRsaKey(.public, rk, h, pair.bits, pair.exp, true, usages & pub_mask, pair.spki);
-            const priv_k = makeWebRsaKey(.private, rk, h, pair.bits, pair.exp, ext, usages & priv_mask, pair.pkcs8);
-            return Sub.resolveProm(Collection.make(false, &.{ str("publicKey"), pub_k, str("privateKey"), priv_k }));
-        }
-    }
-
-    fn parsePssSaltLen(alg_v: V, err_out: *?V) ?c_int {
-        const sl_v = K.objField(alg_v, "saltLength");
-        if (!sl_v.isNum()) {
-            err_out.* = Sub.rejectType("RSA-PSS saltLength must be a number");
-            return null;
-        }
-
-        if (!std.math.isFinite(sl_v.asNum()) or @trunc(sl_v.asNum()) != sl_v.asNum() or sl_v.asNum() < 0.0 or sl_v.asNum() > 2147483647.0) {
-            err_out.* = Sub.rejectDom("OperationError", "Invalid RSA-PSS saltLength");
-            return null;
-        }
-
-        return @intFromFloat(sl_v.asNum());
-    }
-
-    fn rsaSign(alg_v: V, rk: RsaKind, key_v: V, data_v: V) V {
-        if (rk == .oaep) {
-            return Sub.rejectDom("NotSupportedError", "RSA-OAEP does not support sign");
-        }
-
-        if (comptime !feat.mbedtls) return Sub.rejectDom("NotSupportedError", "RSA requires mbedtls support") else {
-            const k = Sub.getWebKey(key_v) orelse return Sub.rejectType("The \"key\" argument must be a CryptoKey");
-            if (rsaKindOfKey(k) != rk or k.key_type != .private or (k.usages & K.USE_SIGN) == 0)
-                return Sub.rejectDom("InvalidAccessError", "Key does not support sign");
-            const data = BinaryViews.extractBytes(data_v) orelse return Sub.rejectType("data must be a BufferSource");
-            var err_p: ?V = null;
-            const salt_len: c_int = if (rk == .pss) (parsePssSaltLen(alg_v, &err_p) orelse return err_p.?) else 0;
-            const sig = NodeCryptoRsa.signRaw(k.hash_algo orelse .sha256, data, k.raw, rk == .pss, salt_len) orelse
-                return Sub.rejectDom("OperationError", "RSA signing failed");
-            return Sub.resolveProm(Sub.makeArrayBuffer(sig));
-        }
-    }
-
-    fn rsaVerify(alg_v: V, rk: RsaKind, key_v: V, sig_v: V, data_v: V) V {
-        if (rk == .oaep) {
-            return Sub.rejectDom("NotSupportedError", "RSA-OAEP does not support verify");
-        }
-
-        if (comptime !feat.mbedtls) return Sub.rejectDom("NotSupportedError", "RSA requires mbedtls support") else {
-            const k = Sub.getWebKey(key_v) orelse return Sub.rejectType("The \"key\" argument must be a CryptoKey");
-            if (rsaKindOfKey(k) != rk or k.key_type != .public or (k.usages & K.USE_VERIFY) == 0)
-                return Sub.rejectDom("InvalidAccessError", "Key does not support verify");
-            const sig = BinaryViews.extractBytes(sig_v) orelse return Sub.rejectType("signature must be a BufferSource");
-            const data = BinaryViews.extractBytes(data_v) orelse return Sub.rejectType("data must be a BufferSource");
-            var err_p: ?V = null;
-            const salt_len: c_int = if (rk == .pss) (parsePssSaltLen(alg_v, &err_p) orelse return err_p.?) else 0;
-            const ok = NodeCryptoRsa.verifyRaw(k.hash_algo orelse .sha256, data, k.raw, false, rk == .pss, salt_len, sig);
-            return Sub.resolveProm(boolean(ok));
-        }
-    }
-
-    fn rsaCryptKey(alg_v: V, rk: RsaKind, k: *const K, data: []const u8, comptime is_dec: bool, comptime is_wrap: bool) V {
-        if (rk != .oaep) {
-            return Sub.rejectDom("NotSupportedError", "Algorithm does not support encrypt/decrypt");
-        }
-
-        if (comptime !feat.mbedtls) return Sub.rejectDom("NotSupportedError", "RSA requires mbedtls support") else {
-            if (rsaKindOfKey(k) != .oaep) {
-                return Sub.rejectDom("InvalidAccessError", "Key algorithm does not match RSA-OAEP");
-            }
-
-            if (!is_wrap and (k.usages & (if (is_dec) K.USE_DECRYPT else K.USE_ENCRYPT)) == 0)
-                return Sub.rejectDom("InvalidAccessError", "Key does not support this cipher operation");
-            if (k.key_type != (if (is_dec) K.KeyType.private else K.KeyType.public))
-                return Sub.rejectDom("InvalidAccessError", if (is_dec) "RSA-OAEP decrypt requires a private key" else "RSA-OAEP encrypt requires a public key");
-            const label_v = K.objField(alg_v, "label");
-            const label: []const u8 = if (label_v.isUndef()) &.{} else BinaryViews.extractBytes(label_v) orelse
-                return Sub.rejectType("RSA-OAEP label must be a BufferSource");
-            const out = NodeCryptoRsa.oaepCryptRaw(k.raw, k.hash_algo orelse .sha256, label, data, is_dec) orelse
-                return Sub.rejectDom("OperationError", if (is_dec) "RSA-OAEP decryption failed" else "RSA-OAEP encryption failed");
-            return Sub.resolveProm(Sub.makeArrayBuffer(out));
-        }
-    }
-
-    fn rsaCrypt(alg_v: V, rk: RsaKind, key_v: V, data_v: V, comptime is_dec: bool) V {
-        const k = Sub.getWebKey(key_v) orelse return Sub.rejectType("The \"key\" argument must be a CryptoKey");
-        const data = BinaryViews.extractBytes(data_v) orelse return Sub.rejectType("data must be a BufferSource");
-        return rsaCryptKey(alg_v, rk, k, data, is_dec, false);
-    }
+    pub const parseRsaAlgo = WebCryptoRsa.parseRsaAlgo;
+    pub const rsaKindOfKey = WebCryptoRsa.rsaKindOfKey;
+    pub const isRsaKey = WebCryptoRsa.isRsaKey;
+    pub const makeWebRsaKey = WebCryptoRsa.makeWebRsaKey;
+    pub const rsaWebAlgorithm = WebCryptoRsa.rsaWebAlgorithm;
+    pub const rsaGenerateKey = WebCryptoRsa.rsaGenerateKey;
+    pub const rsaSign = WebCryptoRsa.rsaSign;
+    pub const rsaVerify = WebCryptoRsa.rsaVerify;
+    pub const rsaCryptKey = WebCryptoRsa.rsaCryptKey;
+    pub const rsaCrypt = WebCryptoRsa.rsaCrypt;
 };

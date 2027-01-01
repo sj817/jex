@@ -20,28 +20,72 @@ pub const NodeHttp2Constants = struct {
     fn constants(args: []const V) V {
         defer Builtins.release(args);
         return Collection.make(false, &.{
-            str("NGHTTP2_SESSION_SERVER"),               num(0),                 str("NGHTTP2_SESSION_CLIENT"),          num(1),               str("NGHTTP2_NO_ERROR"),                        num(0),
-            str("NGHTTP2_PROTOCOL_ERROR"),               num(1),                 str("NGHTTP2_INTERNAL_ERROR"),          num(2),               str("NGHTTP2_FLOW_CONTROL_ERROR"),              num(3),
-            str("NGHTTP2_SETTINGS_TIMEOUT"),             num(4),                 str("NGHTTP2_STREAM_CLOSED"),           num(5),               str("NGHTTP2_FRAME_SIZE_ERROR"),                num(6),
-            str("NGHTTP2_REFUSED_STREAM"),               num(7),                 str("NGHTTP2_CANCEL"),                  num(8),               str("NGHTTP2_COMPRESSION_ERROR"),               num(9),
-            str("NGHTTP2_CONNECT_ERROR"),                num(10),                str("NGHTTP2_ENHANCE_YOUR_CALM"),       num(11),              str("NGHTTP2_INADEQUATE_SECURITY"),             num(12),
-            str("NGHTTP2_HTTP_1_1_REQUIRED"),            num(13),                str("NGHTTP2_FLAG_NONE"),               num(0),               str("NGHTTP2_FLAG_END_STREAM"),                 num(1),
-            str("NGHTTP2_FLAG_ACK"),                     num(1),                 str("NGHTTP2_FLAG_END_HEADERS"),        num(4),               str("HTTP2_HEADER_STATUS"),                     str(":status"),
-            str("HTTP2_HEADER_METHOD"),                  str(":method"),         str("HTTP2_HEADER_AUTHORITY"),          str(":authority"),    str("HTTP2_HEADER_SCHEME"),                     str(":scheme"),
-            str("HTTP2_HEADER_PATH"),                    str(":path"),           str("HTTP2_HEADER_PROTOCOL"),           str(":protocol"),     str("HTTP2_HEADER_ACCEPT"),                     str("accept"),
-            str("HTTP2_HEADER_ACCEPT_ENCODING"),         str("accept-encoding"), str("HTTP2_HEADER_AUTHORIZATION"),      str("authorization"), str("HTTP2_HEADER_CACHE_CONTROL"),              str("cache-control"),
-            str("HTTP2_HEADER_CONTENT_LENGTH"),          str("content-length"),  str("HTTP2_HEADER_CONTENT_TYPE"),       str("content-type"),  str("HTTP2_HEADER_COOKIE"),                     str("cookie"),
-            str("HTTP2_HEADER_DATE"),                    str("date"),            str("HTTP2_HEADER_HOST"),               str("host"),          str("HTTP2_HEADER_LOCATION"),                   str("location"),
-            str("HTTP2_HEADER_SET_COOKIE"),              str("set-cookie"),      str("HTTP2_HEADER_USER_AGENT"),         str("user-agent"),    str("HTTP2_HEADER_VARY"),                       str("vary"),
-            str("HTTP2_METHOD_GET"),                     str("GET"),             str("HTTP2_METHOD_POST"),               str("POST"),          str("HTTP2_METHOD_PUT"),                        str("PUT"),
-            str("HTTP2_METHOD_DELETE"),                  str("DELETE"),          str("HTTP2_METHOD_PATCH"),              str("PATCH"),         str("HTTP2_METHOD_HEAD"),                       str("HEAD"),
-            str("HTTP2_METHOD_OPTIONS"),                 str("OPTIONS"),         str("HTTP_STATUS_OK"),                  num(200),             str("HTTP_STATUS_CREATED"),                     num(201),
-            str("HTTP_STATUS_NO_CONTENT"),               num(204),               str("HTTP_STATUS_MOVED_PERMANENTLY"),   num(301),             str("HTTP_STATUS_FOUND"),                       num(302),
-            str("HTTP_STATUS_NOT_MODIFIED"),             num(304),               str("HTTP_STATUS_BAD_REQUEST"),         num(400),             str("HTTP_STATUS_UNAUTHORIZED"),                num(401),
-            str("HTTP_STATUS_FORBIDDEN"),                num(403),               str("HTTP_STATUS_NOT_FOUND"),           num(404),             str("HTTP_STATUS_METHOD_NOT_ALLOWED"),          num(405),
-            str("HTTP_STATUS_INTERNAL_SERVER_ERROR"),    num(500),               str("HTTP_STATUS_BAD_GATEWAY"),         num(502),             str("HTTP_STATUS_SERVICE_UNAVAILABLE"),         num(503),
-            str("DEFAULT_SETTINGS_HEADER_TABLE_SIZE"),   num(4096),              str("DEFAULT_SETTINGS_ENABLE_PUSH"),    num(1),               str("DEFAULT_SETTINGS_MAX_CONCURRENT_STREAMS"), num(4294967295),
-            str("DEFAULT_SETTINGS_INITIAL_WINDOW_SIZE"), num(65535),             str("DEFAULT_SETTINGS_MAX_FRAME_SIZE"), num(16384),           str("DEFAULT_SETTINGS_MAX_HEADER_LIST_SIZE"),   num(65535),
+            str("NGHTTP2_SESSION_SERVER"),                  num(0),
+            str("NGHTTP2_SESSION_CLIENT"),                  num(1),
+            str("NGHTTP2_NO_ERROR"),                        num(0),
+            str("NGHTTP2_PROTOCOL_ERROR"),                  num(1),
+            str("NGHTTP2_INTERNAL_ERROR"),                  num(2),
+            str("NGHTTP2_FLOW_CONTROL_ERROR"),              num(3),
+            str("NGHTTP2_SETTINGS_TIMEOUT"),                num(4),
+            str("NGHTTP2_STREAM_CLOSED"),                   num(5),
+            str("NGHTTP2_FRAME_SIZE_ERROR"),                num(6),
+            str("NGHTTP2_REFUSED_STREAM"),                  num(7),
+            str("NGHTTP2_CANCEL"),                          num(8),
+            str("NGHTTP2_COMPRESSION_ERROR"),               num(9),
+            str("NGHTTP2_CONNECT_ERROR"),                   num(10),
+            str("NGHTTP2_ENHANCE_YOUR_CALM"),               num(11),
+            str("NGHTTP2_INADEQUATE_SECURITY"),             num(12),
+            str("NGHTTP2_HTTP_1_1_REQUIRED"),               num(13),
+            str("NGHTTP2_FLAG_NONE"),                       num(0),
+            str("NGHTTP2_FLAG_END_STREAM"),                 num(1),
+            str("NGHTTP2_FLAG_ACK"),                        num(1),
+            str("NGHTTP2_FLAG_END_HEADERS"),                num(4),
+            str("HTTP2_HEADER_STATUS"),                     str(":status"),
+            str("HTTP2_HEADER_METHOD"),                     str(":method"),
+            str("HTTP2_HEADER_AUTHORITY"),                  str(":authority"),
+            str("HTTP2_HEADER_SCHEME"),                     str(":scheme"),
+            str("HTTP2_HEADER_PATH"),                       str(":path"),
+            str("HTTP2_HEADER_PROTOCOL"),                   str(":protocol"),
+            str("HTTP2_HEADER_ACCEPT"),                     str("accept"),
+            str("HTTP2_HEADER_ACCEPT_ENCODING"),            str("accept-encoding"),
+            str("HTTP2_HEADER_AUTHORIZATION"),              str("authorization"),
+            str("HTTP2_HEADER_CACHE_CONTROL"),              str("cache-control"),
+            str("HTTP2_HEADER_CONTENT_LENGTH"),             str("content-length"),
+            str("HTTP2_HEADER_CONTENT_TYPE"),               str("content-type"),
+            str("HTTP2_HEADER_COOKIE"),                     str("cookie"),
+            str("HTTP2_HEADER_DATE"),                       str("date"),
+            str("HTTP2_HEADER_HOST"),                       str("host"),
+            str("HTTP2_HEADER_LOCATION"),                   str("location"),
+            str("HTTP2_HEADER_SET_COOKIE"),                 str("set-cookie"),
+            str("HTTP2_HEADER_USER_AGENT"),                 str("user-agent"),
+            str("HTTP2_HEADER_VARY"),                       str("vary"),
+            str("HTTP2_METHOD_GET"),                        str("GET"),
+            str("HTTP2_METHOD_POST"),                       str("POST"),
+            str("HTTP2_METHOD_PUT"),                        str("PUT"),
+            str("HTTP2_METHOD_DELETE"),                     str("DELETE"),
+            str("HTTP2_METHOD_PATCH"),                      str("PATCH"),
+            str("HTTP2_METHOD_HEAD"),                       str("HEAD"),
+            str("HTTP2_METHOD_OPTIONS"),                    str("OPTIONS"),
+            str("HTTP_STATUS_OK"),                          num(200),
+            str("HTTP_STATUS_CREATED"),                     num(201),
+            str("HTTP_STATUS_NO_CONTENT"),                  num(204),
+            str("HTTP_STATUS_MOVED_PERMANENTLY"),           num(301),
+            str("HTTP_STATUS_FOUND"),                       num(302),
+            str("HTTP_STATUS_NOT_MODIFIED"),                num(304),
+            str("HTTP_STATUS_BAD_REQUEST"),                 num(400),
+            str("HTTP_STATUS_UNAUTHORIZED"),                num(401),
+            str("HTTP_STATUS_FORBIDDEN"),                   num(403),
+            str("HTTP_STATUS_NOT_FOUND"),                   num(404),
+            str("HTTP_STATUS_METHOD_NOT_ALLOWED"),          num(405),
+            str("HTTP_STATUS_INTERNAL_SERVER_ERROR"),       num(500),
+            str("HTTP_STATUS_BAD_GATEWAY"),                 num(502),
+            str("HTTP_STATUS_SERVICE_UNAVAILABLE"),         num(503),
+            str("DEFAULT_SETTINGS_HEADER_TABLE_SIZE"),      num(4096),
+            str("DEFAULT_SETTINGS_ENABLE_PUSH"),            num(1),
+            str("DEFAULT_SETTINGS_MAX_CONCURRENT_STREAMS"), num(4294967295),
+            str("DEFAULT_SETTINGS_INITIAL_WINDOW_SIZE"),    num(65535),
+            str("DEFAULT_SETTINGS_MAX_FRAME_SIZE"),         num(16384),
+            str("DEFAULT_SETTINGS_MAX_HEADER_LIST_SIZE"),   num(65535),
         });
     }
 
@@ -98,7 +142,11 @@ pub const NodeHttp2Codec = struct {
     }
 
     fn isIpLiteral(host: []const u8) bool {
-        return if (std.Io.net.IpAddress.parse(host, 0)) |_| true else |_| false;
+        if (std.Io.net.IpAddress.parse(host, 0)) |_| {
+            return true;
+        } else |_| {
+            return false;
+        }
     }
 
     fn defaultEndStream(method: []const u8) bool {
@@ -108,7 +156,10 @@ pub const NodeHttp2Codec = struct {
 
     fn extractBytesVal(v: V) ?[]const u8 {
         if (v.isStr()) return v.asStr().bytes;
-        return if (comptime feat.binary) BinaryViews.extractBytes(v) else null;
+        if (comptime feat.binary) {
+            return BinaryViews.extractBytes(v);
+        }
+        return null;
     }
 
     fn throwUrlErr(code: []const u8, msg: []const u8) ?AuthoritySpec {
@@ -125,7 +176,10 @@ pub const NodeHttp2Codec = struct {
                     owned_href = arg.asCol().data.url.?.formatHref();
                     break :blk owned_href.?;
                 };
-            return throwUrlErr("ERR_INVALID_ARG_TYPE", "The \"authority\" argument must be a string or URL");
+            return throwUrlErr(
+                "ERR_INVALID_ARG_TYPE",
+                "The \"authority\" argument must be a string or URL",
+            );
         };
         const is_tls = std.mem.startsWith(u8, raw, "https://");
 
@@ -143,25 +197,41 @@ pub const NodeHttp2Codec = struct {
         var port: u16 = if (is_tls) 443 else 80;
 
         if (rest[0] == '[') {
-            const ci = std.mem.indexOfScalar(u8, rest, ']') orelse return throwUrlErr("ERR_INVALID_URL", "Invalid IPv6 host");
+            const ci = std.mem.indexOfScalar(u8, rest, ']') orelse return throwUrlErr(
+                "ERR_INVALID_URL",
+                "Invalid IPv6 host",
+            );
             host_slice = rest[1..ci];
             if (ci + 1 < rest.len) {
                 if (rest[ci + 1] != ':') {
                     return throwUrlErr("ERR_INVALID_URL", "Invalid port in authority URL");
                 }
-                port = std.fmt.parseInt(u16, rest[ci + 2 ..], 10) catch return throwUrlErr("ERR_INVALID_URL", "Invalid port in authority URL");
+                port = std.fmt.parseInt(u16, rest[ci + 2 ..], 10) catch return throwUrlErr(
+                    "ERR_INVALID_URL",
+                    "Invalid port in authority URL",
+                );
             }
         } else if (std.mem.lastIndexOfScalar(u8, rest, ':')) |colon| {
             host_slice = rest[0..colon];
-            port = std.fmt.parseInt(u16, rest[colon + 1 ..], 10) catch return throwUrlErr("ERR_INVALID_URL", "Invalid port in authority URL");
+            port = std.fmt.parseInt(u16, rest[colon + 1 ..], 10) catch return throwUrlErr(
+                "ERR_INVALID_URL",
+                "Invalid port in authority URL",
+            );
         }
 
-        return .{ .is_tls = is_tls, .host = RtHelpers.dupeBytes(allocator, host_slice), .port = port, .authority = RtHelpers.dupeBytes(allocator, rest) };
+        return .{ .is_tls = is_tls, .host = RtHelpers.dupeBytes(
+            allocator,
+            host_slice,
+        ), .port = port, .authority = RtHelpers.dupeBytes(allocator, rest) };
     }
 
     fn appendCa(out: *std.ArrayList(u8), v: V) bool {
         const raw = extractBytesVal(v) orelse {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Invalid CA certificate option");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "Invalid CA certificate option",
+            );
             return false;
         };
         if (out.items.len > 0) out.append(allocator, '\n') catch @panic("out of memory");
@@ -173,30 +243,41 @@ pub const NodeHttp2Codec = struct {
         var opts: ConnectOpts = .{};
         if (!arg.isCol() or arg.asCol().kind != .object) return opts;
         const o = arg.asCol();
-        if (o.lookup("rejectUnauthorized")) |sl| if (!sl.*.isUndef()) {
-            opts.reject_unauth = sl.truthy();
-        };
-        if (o.lookup("servername")) |sl| if (sl.*.isStr()) {
-            opts.servername = sl.asStr().bytes;
-        };
-        if (o.lookup("settings")) |sl| if (sl.*.isCol() and sl.asCol().kind == .object) {
-            if (sl.asCol().lookup("enablePush")) |ep| if (!ep.*.isUndef()) {
-                opts.enable_push = ep.truthy();
+        if (o.lookup("rejectUnauthorized")) |sl|
+            if (!sl.*.isUndef()) {
+                opts.reject_unauth = sl.truthy();
             };
-        };
-        if (o.lookup("ca")) |slot| if (!slot.*.isUndef() and !slot.*.isNil()) {
-            var out: std.ArrayList(u8) = .empty;
-            errdefer out.deinit(allocator);
-            if (slot.*.isCol() and slot.asCol().kind == .array) {
-                for (slot.asCol().items) |it| if (!appendCa(&out, it)) return null;
-            } else if (!appendCa(&out, slot.*)) return null;
-            opts.ca_pem = if (out.items.len == 0) &.{} else out.toOwnedSlice(allocator) catch @panic("out of memory");
-        };
+        if (o.lookup("servername")) |sl|
+            if (sl.*.isStr()) {
+                opts.servername = sl.asStr().bytes;
+            };
+        if (o.lookup("settings")) |sl|
+            if (sl.*.isCol() and sl.asCol().kind == .object) {
+                if (sl.asCol().lookup("enablePush")) |ep|
+                    if (!ep.*.isUndef()) {
+                        opts.enable_push = ep.truthy();
+                    };
+            };
+        if (o.lookup("ca")) |slot|
+            if (!slot.*.isUndef() and !slot.*.isNil()) {
+                var out: std.ArrayList(u8) = .empty;
+                errdefer out.deinit(allocator);
+                if (slot.*.isCol() and slot.asCol().kind == .array) {
+                    for (slot.asCol().items) |it| if (!appendCa(&out, it)) return null;
+                } else if (!appendCa(&out, slot.*)) return null;
+                opts.ca_pem = if (out.items.len == 0)
+                    &.{}
+                else
+                    out.toOwnedSlice(allocator) catch @panic("out of memory");
+            };
         return opts;
     }
 
     fn pushLitPair(list: *std.ArrayList(HdrPair), name: []const u8, val: []const u8) void {
-        list.append(work_alloc, .{ .name = RtHelpers.dupeBytes(work_alloc, name), .value = RtHelpers.dupeBytes(work_alloc, val) }) catch @panic("out of memory");
+        list.append(
+            work_alloc,
+            .{ .name = RtHelpers.dupeBytes(work_alloc, name), .value = RtHelpers.dupeBytes(work_alloc, val) },
+        ) catch @panic("out of memory");
     }
 
     fn appendHdrPair(list: *std.ArrayList(HdrPair), name: []const u8, val_v: V) void {
@@ -208,16 +289,41 @@ pub const NodeHttp2Codec = struct {
             return;
         }
         var tbuf: [64]u8 = undefined;
-        list.append(work_alloc, .{ .name = dupeLower(work_alloc, name), .value = RtHelpers.dupeBytes(work_alloc, Builtins.asText(val_v, &tbuf)) }) catch @panic("out of memory");
+        list.append(
+            work_alloc,
+            .{
+                .name = dupeLower(work_alloc, name),
+                .value = RtHelpers.dupeBytes(
+                    work_alloc,
+                    Builtins.asText(val_v, &tbuf),
+                ),
+            },
+        ) catch @panic("out of memory");
     }
 
-    fn pushH2Pair(pseudos: *std.ArrayList(HdrPair), regs: *std.ArrayList(HdrPair), flags: *[5]bool, k: []const u8, val_v: V, method_out: ?*[16]u8, method_len: ?*usize) void {
+    fn pushH2Pair(
+        pseudos: *std.ArrayList(HdrPair),
+        regs: *std.ArrayList(HdrPair),
+        flags: *[5]bool,
+        k: []const u8,
+        val_v: V,
+        method_out: ?*[16]u8,
+        method_len: ?*usize,
+    ) void {
         if (k[0] == ':') {
             appendHdrPair(pseudos, k, val_v);
-            inline for (.{ ":method", ":path", ":scheme", ":authority", ":status" }, 0..) |pn, idx| if (std.ascii.eqlIgnoreCase(k, pn)) {
+            inline for (.{
+                ":method",
+                ":path",
+                ":scheme",
+                ":authority",
+                ":status",
+            }, 0..) |pn, idx| if (std.ascii.eqlIgnoreCase(k, pn)) {
                 flags[idx] = true;
             };
-            if (std.ascii.eqlIgnoreCase(k, ":method") and method_out != null and method_len != null and pseudos.items.len > 0) {
+            if (std.ascii.eqlIgnoreCase(k, ":method") and method_out != null and method_len != null and
+                pseudos.items.len > 0)
+            {
                 const mv = pseudos.items[pseudos.items.len - 1].value;
                 const take = @min(mv.len, 16);
                 @memcpy(method_out.?[0..take], mv[0..take]);
@@ -226,7 +332,14 @@ pub const NodeHttp2Codec = struct {
         } else appendHdrPair(regs, k, val_v);
     }
 
-    fn buildH2Headers(hdr_v: V, is_req: bool, def_scheme: []const u8, def_auth: []const u8, method_out: ?*[16]u8, method_len: ?*usize) []HdrPair {
+    fn buildH2Headers(
+        hdr_v: V,
+        is_req: bool,
+        def_scheme: []const u8,
+        def_auth: []const u8,
+        method_out: ?*[16]u8,
+        method_len: ?*usize,
+    ) []HdrPair {
         var pseudos: std.ArrayList(HdrPair) = .empty;
         var regs: std.ArrayList(HdrPair) = .empty;
         var flags: [5]bool = .{ false, false, false, false, false };
@@ -238,7 +351,9 @@ pub const NodeHttp2Codec = struct {
                 for (0..n) |i| {
                     const k_v = kbuf[i];
                     const val_v = hc.items[i];
-                    if (!k_v.isStr() or val_v.isUndef() or k_v.asStr().bytes.len == 0 or k_v.asStr().bytes[0] == 0) {
+                    if (!k_v.isStr() or val_v.isUndef() or k_v.asStr().bytes.len == 0 or
+                        k_v.asStr().bytes[0] == 0)
+                    {
                         continue;
                     }
                     pushH2Pair(&pseudos, &regs, &flags, k_v.asStr().bytes, val_v, method_out, method_len);
@@ -248,7 +363,9 @@ pub const NodeHttp2Codec = struct {
                 while (i + 1 < hc.items.len) : (i += 2) {
                     const k_v = hc.items[i];
                     const val_v = hc.items[i + 1];
-                    if (!k_v.isStr() or val_v.isUndef() or k_v.asStr().bytes.len == 0 or k_v.asStr().bytes[0] == 0) {
+                    if (!k_v.isStr() or val_v.isUndef() or k_v.asStr().bytes.len == 0 or
+                        k_v.asStr().bytes[0] == 0)
+                    {
                         continue;
                     }
                     pushH2Pair(&pseudos, &regs, &flags, k_v.asStr().bytes, val_v, method_out, method_len);
@@ -272,11 +389,17 @@ pub const NodeHttp2Codec = struct {
     }
 
     fn overrideStatus(pairs: []HdrPair, status_v: V) void {
-        if (!status_v.isNum() or !std.math.isFinite(status_v.asNum()) or status_v.asNum() < 100 or status_v.asNum() > 999) {
+        if (!status_v.isNum() or !std.math.isFinite(status_v.asNum()) or status_v.asNum() < 100 or
+            status_v.asNum() > 999)
+        {
             return;
         }
         var sbuf: [16]u8 = undefined;
-        const status_s = std.fmt.bufPrint(&sbuf, "{d}", .{@as(u16, @intFromFloat(@trunc(status_v.asNum())))}) catch "200";
+        const status_s = std.fmt.bufPrint(
+            &sbuf,
+            "{d}",
+            .{@as(u16, @intFromFloat(@trunc(status_v.asNum())))},
+        ) catch "200";
         for (pairs) |*p| if (eq(u8, p.name, ":status")) {
             RtHelpers.freeBytes(work_alloc, p.value);
             p.value = RtHelpers.dupeBytes(work_alloc, status_s);
@@ -287,15 +410,28 @@ pub const NodeHttp2Codec = struct {
         const obj = Collection.make(false, &.{});
         for (pairs) |p| {
             if (eq(u8, p.name, ":status")) {
-                const val = if (std.fmt.parseInt(u16, p.value, 10)) |code| num(@floatFromInt(code)) else |_| RtHelpers.makeStr(p.value);
+                const val = if_blk_1: {
+                    if (std.fmt.parseInt(u16, p.value, 10)) |code| {
+                        break :if_blk_1 num(@floatFromInt(code));
+                    } else |_| {
+                        break :if_blk_1 RtHelpers.makeStr(p.value);
+                    }
+                };
                 obj.asCol().assignProp(str(":status"), val);
             } else if (eq(u8, p.name, "set-cookie")) {
                 if (obj.asCol().lookup("set-cookie")) |slot| {
                     slot.asCol().pushItem(RtHelpers.makeStr(p.value));
-                } else obj.asCol().assignProp(str("set-cookie"), Collection.make(true, &.{RtHelpers.makeStr(p.value)}));
+                } else obj.asCol().assignProp(
+                    str("set-cookie"),
+                    Collection.make(true, &.{RtHelpers.makeStr(p.value)}),
+                );
             } else if (obj.asCol().lookup(p.name)) |slot| {
                 const sep: []const u8 = if (eq(u8, p.name, "cookie")) "; " else ", ";
-                slot.replace(String.adopt(std.mem.concat(allocator, u8, &.{ slot.asStr().bytes, sep, p.value }) catch @panic("out of memory")));
+                slot.replace(String.adopt(std.mem.concat(
+                    allocator,
+                    u8,
+                    &.{ slot.asStr().bytes, sep, p.value },
+                ) catch @panic("out of memory")));
             } else obj.asCol().assignProp(RtHelpers.makeStr(p.name), RtHelpers.makeStr(p.value));
         }
         return obj;

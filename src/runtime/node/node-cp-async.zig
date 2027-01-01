@@ -32,11 +32,15 @@ pub const NodeCpAsync = struct {
     }
 
     fn encodeEncTag(enc: ?BufferEncoding) V {
-        return if (enc) |e| num(@floatFromInt(@intFromEnum(e))) else V.nil;
+        if (enc) |e| {
+            return num(@floatFromInt(@intFromEnum(e)));
+        }
+        return V.nil;
     }
 
     fn decodeEncTag(v: V) ?BufferEncoding {
-        return if (!v.isNum()) null else @enumFromInt(@as(usize, @intFromFloat(v.asNum())));
+        if (!v.isNum()) return null;
+        return @enumFromInt(@as(usize, @intFromFloat(v.asNum())));
     }
 
     fn parseExecEncoding(opts_v: V, ok: *bool) ?BufferEncoding {
@@ -82,7 +86,9 @@ pub const NodeCpAsync = struct {
     }
 
     fn formatEmpty(enc: ?BufferEncoding) V {
-        return if (enc != null) str("") else BufferBuiltin.makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), true);
+        if (enc != null) return str("");
+        const empty = allocator.alloc(u8, 0) catch @panic("out of memory");
+        return BufferBuiltin.makeFromRaw(empty, true);
     }
 
     fn concatChunks(arr_col: *Collection, enc: ?BufferEncoding) V {
@@ -103,8 +109,20 @@ pub const NodeCpAsync = struct {
     }
 
     fn makeExecError(cmd: []const u8, code_v: V, sig_v: V) V {
-        const msg = std.fmt.allocPrint(allocator, "Command failed: {s}", .{cmd}) catch @panic("out of memory");
-        const err_v = Collection.make(false, &.{ str("name"), str("Error"), str("message"), String.adopt(msg), str("code"), code_v.read(), str("killed"), boolean(!sig_v.isNil() and !sig_v.isUndef()), str("signal"), sig_v.read(), str("cmd"), RtHelpers.makeStr(cmd) });
+        const msg = std.fmt.allocPrint(
+            allocator,
+            "Command failed: {s}",
+            .{cmd},
+        ) catch @panic("out of memory");
+        const killed = !sig_v.isNil() and !sig_v.isUndef();
+        const err_v = Collection.make(false, &.{
+            str("name"),    str("Error"),
+            str("message"), String.adopt(msg),
+            str("code"),    code_v.read(),
+            str("killed"),  boolean(killed),
+            str("signal"),  sig_v.read(),
+            str("cmd"),     RtHelpers.makeStr(cmd),
+        });
         err_v.asCol().is_error = true;
         return err_v;
     }
@@ -143,8 +161,13 @@ pub const NodeCpAsync = struct {
         done_col.items[0] = boolean(true);
         const enc = decodeEncTag(frame.env[2]);
         const failed = (!code_v.isNum() or code_v.asNum() != 0.0) or (!sig_v.isNil() and !sig_v.isUndef());
-        const err_v: V = if (failed) makeExecError(frame.env[5].asStr().bytes, code_v, sig_v) else V.nil;
-        frame.env[1].asCall().call(&.{ err_v, concatChunks(frame.env[3].asCol(), enc), concatChunks(frame.env[4].asCol(), enc) }).drop();
+        const err_v: V = if (failed)
+            makeExecError(frame.env[5].asStr().bytes, code_v, sig_v)
+        else
+            V.nil;
+        const out_v = concatChunks(frame.env[3].asCol(), enc);
+        const err_out_v = concatChunks(frame.env[4].asCol(), enc);
+        frame.env[1].asCall().call(&.{ err_v, out_v, err_out_v }).drop();
         return .undef;
     }
 
@@ -159,7 +182,15 @@ pub const NodeCpAsync = struct {
         const on_stdout = Callable.make(onData, 1, 0, &.{out_chunks.read()});
         const on_stderr = Callable.make(onData, 1, 0, &.{err_chunks.read()});
         const on_error = Callable.make(onError, 1, 0, &.{ done_flag.read(), cb_v.read(), enc_v });
-        const on_close = Callable.make(onClose, 2, 0, &.{ done_flag.read(), cb_v.read(), enc_v, out_chunks.read(), err_chunks.read(), cmd_v.read() });
+        const close_env = &.{
+            done_flag.read(),
+            cb_v.read(),
+            enc_v,
+            out_chunks.read(),
+            err_chunks.read(),
+            cmd_v.read(),
+        };
+        const on_close = Callable.make(onClose, 2, 0, close_env);
         inline for (.{ .{ 1, on_stdout }, .{ 2, on_stderr } }) |p| {
             if (cp_obj.stdioCol(p[0])) |col| {
                 col.data.child_stream.?.data_listeners.append(allocator, p[1]) catch @panic("out of memory");
@@ -221,7 +252,9 @@ pub const NodeCpAsync = struct {
             idx += 1;
         } else if ((p1.isUndef() or p1.isNil()) and args.len > idx + 1) idx += 1;
         const p2 = Builtins.arg(args, idx);
-        if (p2.isCall()) cb_v = p2 else if ((p2.isCol() and p2.asCol().kind == .object) or p2.isUndef() or p2.isNil()) {
+        if (p2.isCall()) {
+            cb_v = p2;
+        } else if ((p2.isCol() and p2.asCol().kind == .object) or p2.isUndef() or p2.isNil()) {
             if (p2.isCol()) opts_v = p2;
             if (!checkCbArg(Builtins.arg(args, idx + 1), &cb_v)) return .undef;
         } else return badType("The \"options\" argument must be of type object");

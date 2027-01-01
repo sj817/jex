@@ -73,10 +73,16 @@ pub const NodeHttpsMod = struct {
     }
 
     fn isBuiltinName(raw: []const u8) bool {
-        if (std.mem.eql(u8, raw, "node:test") or std.mem.eql(u8, raw, "node:test/reporters") or std.mem.eql(u8, raw, "node:sqlite")) {
+        if (std.mem.eql(u8, raw, "node:test") or
+            std.mem.eql(u8, raw, "node:test/reporters") or
+            std.mem.eql(u8, raw, "node:sqlite"))
+        {
             return true;
         }
-        if (std.mem.eql(u8, raw, "test") or std.mem.eql(u8, raw, "test/reporters") or std.mem.eql(u8, raw, "sqlite")) {
+        if (std.mem.eql(u8, raw, "test") or
+            std.mem.eql(u8, raw, "test/reporters") or
+            std.mem.eql(u8, raw, "sqlite"))
+        {
             return false;
         }
         const name = if (std.mem.startsWith(u8, raw, "node:")) raw[5..] else raw;

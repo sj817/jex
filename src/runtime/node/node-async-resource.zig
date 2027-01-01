@@ -42,19 +42,36 @@ pub const AsyncResourceOpsMod = struct {
 
     fn validateType(v: V) ?[]const u8 {
         if (!v.isStr()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"type\" argument must be of type string");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"type\" argument must be of type string",
+            );
             return null;
         }
         if (v.asStr().bytes.len == 0) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_ASYNC_TYPE", "Invalid name for async \"type\": empty string");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_ASYNC_TYPE",
+                "Invalid name for async \"type\": empty string",
+            );
             return null;
         }
         return v.asStr().bytes;
     }
 
     fn parseTriggerId(v: V) ?i64 {
-        if (!v.isNum() or !std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < -1.0 or v.asNum() > max_safe_int_f64) {
-            _ = RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ASYNC_ID", "Invalid triggerAsyncId value");
+        if (!v.isNum() or
+            !std.math.isFinite(v.asNum()) or
+            @trunc(v.asNum()) != v.asNum() or
+            v.asNum() < -1.0 or
+            v.asNum() > max_safe_int_f64)
+        {
+            _ = RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_INVALID_ASYNC_ID",
+                "Invalid triggerAsyncId value",
+            );
             return null;
         }
         return @intFromFloat(v.asNum());
@@ -64,7 +81,11 @@ pub const AsyncResourceOpsMod = struct {
         if (arg.isUndef()) return AsyncHooksRuntime.currentExecutionAsyncId();
         if (arg.isNum()) return parseTriggerId(arg);
         if (arg.isNil()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"triggerAsyncId\" argument must be a number or options object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"triggerAsyncId\" argument must be a number or options object",
+            );
             return null;
         }
         if (arg.isCol() and arg.asCol().kind == .object) {
@@ -97,8 +118,10 @@ pub const AsyncResourceOpsMod = struct {
     }
 
     fn runInScopeBorrowed(res_col: *Collection, fn_cb: Callable, this_arg: V, borrowed_args: []const V) V {
-        const id_sl = res_col.lookup("\x00ah_id") orelse return Flow.throwError("TypeError", "Illegal invocation");
-        const trig_sl = res_col.lookup("\x00ah_trig") orelse return Flow.throwError("TypeError", "Illegal invocation");
+        const id_sl = res_col.lookup("\x00ah_id") orelse
+            return Flow.throwError("TypeError", "Illegal invocation");
+        const trig_sl = res_col.lookup("\x00ah_trig") orelse
+            return Flow.throwError("TypeError", "Illegal invocation");
         const async_id: i64 = @intFromFloat(id_sl.asNum());
         const trigger_id: i64 = @intFromFloat(trig_sl.asNum());
         const snap = AsyncHooksRuntime.retainResourceSnap(async_id);
@@ -131,8 +154,16 @@ pub const AsyncResourceOpsMod = struct {
     fn boundRunner(frame: Frame) V {
         defer Builtins.release(frame.args);
         const saved_this = frame.env[2];
-        const effective_this = if (!saved_this.isUndef()) saved_this else frame.receiver;
-        return runInScopeBorrowed(frame.env[0].asCol(), frame.env[1].asCall(), effective_this, frame.args);
+        const effective_this = if (!saved_this.isUndef())
+            saved_this
+        else
+            frame.receiver;
+        return runInScopeBorrowed(
+            frame.env[0].asCol(),
+            frame.env[1].asCall(),
+            effective_this,
+            frame.args,
+        );
     }
 
     fn bindResource(res_v: V, fn_v: V, this_arg: V) V {
@@ -141,7 +172,11 @@ pub const AsyncResourceOpsMod = struct {
             fn_v.read(),
             this_arg.read(),
         });
-        CallableProps.appendRaw(CallableProps.ensureProps(bound.asCall()), str("asyncResource"), res_v.read());
+        CallableProps.appendRaw(
+            CallableProps.ensureProps(bound.asCall()),
+            str("asyncResource"),
+            res_v.read(),
+        );
         return bound;
     }
 
@@ -150,7 +185,11 @@ pub const AsyncResourceOpsMod = struct {
         const res_col = AsyncHooksRuntime.requireTaggedObj(frame, "AsyncResource") orelse return .undef;
         const fn_v = Builtins.arg(frame.args, 0);
         if (!fn_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"fn\" argument must be of type function",
+            );
         }
         const rest = if (frame.args.len > 2) frame.args[2..] else &.{};
         return runInScopeBorrowed(res_col, fn_v.asCall(), Builtins.arg(frame.args, 1), rest);
@@ -161,7 +200,11 @@ pub const AsyncResourceOpsMod = struct {
         _ = AsyncHooksRuntime.requireTaggedObj(frame, "AsyncResource") orelse return .undef;
         const fn_v = Builtins.arg(frame.args, 0);
         if (!fn_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"fn\" argument must be of type function",
+            );
         }
         return bindResource(frame.receiver, fn_v, Builtins.arg(frame.args, 1));
     }
@@ -205,10 +248,17 @@ pub const AsyncResourceOpsMod = struct {
         defer Builtins.release(args);
         const fn_v = Builtins.arg(args, 0);
         if (!fn_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"fn\" argument must be of type function",
+            );
         }
         const type_v = Builtins.arg(args, 1);
-        const type_str: []const u8 = if (type_v.isUndef()) "bound-anonymous-fn" else (validateType(type_v) orelse return .undef);
+        const type_str: []const u8 = if (type_v.isUndef())
+            "bound-anonymous-fn"
+        else
+            (validateType(type_v) orelse return .undef);
         const res_v = createResource(type_str, AsyncHooksRuntime.currentExecutionAsyncId());
         if (pending != null) {
             res_v.drop();

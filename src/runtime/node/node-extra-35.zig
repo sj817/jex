@@ -1,4 +1,5 @@
-// Stage 7 extra runtime modules: HTTP header validation, util.aborted/transferableAbort*, TracingChannel, and PerformanceObserver.
+// Stage 7 extra runtime modules: HTTP header validation,
+// util.aborted/transferableAbort*, TracingChannel, and PerformanceObserver.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -26,16 +27,28 @@ var pending: ?V = null;
 
 pub const HttpValidation = struct {
     fn isTokenChar(b: u8) bool {
-        return std.ascii.isAlphabetic(b) or (b >= '0' and b <= '9') or std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", b) != null;
+        return std.ascii.isAlphabetic(b) or (b >= '0' and b <= '9') or std.mem.indexOfScalar(
+            u8,
+            "!#$%&'*+-.^_`|~",
+            b,
+        ) != null;
     }
 
     fn validateHeaderName(args: []const V) V {
         defer Builtins.release(args);
         const name_v = Builtins.arg(args, 0);
         if (!name_v.isStr() or name_v.asStr().bytes.len == 0) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a valid HTTP token");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_HTTP_TOKEN",
+                "Header name must be a valid HTTP token",
+            );
         }
-        for (name_v.asStr().bytes) |b| if (!isTokenChar(b)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a valid HTTP token");
+        for (name_v.asStr().bytes) |b| if (!isTokenChar(b)) return RtHelpers.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_HTTP_TOKEN",
+            "Header name must be a valid HTTP token",
+        );
         return .undef;
     }
 
@@ -77,10 +90,18 @@ pub const HttpValidation = struct {
         defer Builtins.release(args);
         const val_v = Builtins.arg(args, 1);
         if (val_v.isUndef()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_HTTP_INVALID_HEADER_VALUE", "Invalid value \"undefined\" for header");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_HTTP_INVALID_HEADER_VALUE",
+                "Invalid value \"undefined\" for header",
+            );
         }
         if (!checkHeaderVal(val_v)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_CHAR", "Invalid character in header content");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_CHAR",
+                "Invalid character in header content",
+            );
         }
         return .undef;
     }
@@ -110,7 +131,17 @@ pub const UtilAborted = struct {
             const p = Collection.makePromise();
             const sig_v = Builtins.arg(args, 0);
             if (!sig_v.isCol() or sig_v.asCol().kind != .abort_signal) {
-                const err = Collection.make(false, &.{ str("name"), str("TypeError"), str("message"), str("The \"signal\" argument must be an instance of AbortSignal"), str("code"), str("ERR_INVALID_ARG_TYPE") });
+                const err = Collection.make(
+                    false,
+                    &.{
+                        str("name"),
+                        str("TypeError"),
+                        str("message"),
+                        str("The \"signal\" argument must be an instance of AbortSignal"),
+                        str("code"),
+                        str("ERR_INVALID_ARG_TYPE"),
+                    },
+                );
                 err.asCol().is_error = true;
                 PromiseBuiltin.rejectPromise(p.asCol(), err);
                 return p;
@@ -135,7 +166,11 @@ pub const UtilAborted = struct {
             defer Builtins.release(args);
             const sig_v = Builtins.arg(args, 0);
             if (!sig_v.isCol() or sig_v.asCol().kind != .abort_signal) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"signal\" argument must be an instance of AbortSignal");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"signal\" argument must be an instance of AbortSignal",
+                );
             }
             return sig_v.read();
         }
@@ -180,12 +215,20 @@ pub const TracingChannelOps = struct {
     }
 
     fn setCtxProp(ctx_v: V, key: []const u8, val: V) void {
-        if (ctx_v.isCol() and ctx_v.asCol().kind == .object) Collection.define(ctx_v, str(key), val) else val.drop();
+        if (ctx_v.isCol() and ctx_v.asCol().kind == .object) {
+            Collection.define(ctx_v, str(key), val);
+        } else {
+            val.drop();
+        }
     }
 
     fn hasAnySub(tc_col: *Collection) bool {
         if (comptime !feat.als_diag) return false;
-        for (ch_keys) |k| if (getChannel(tc_col, k)) |ch| if (ch.data.diag_channel.?.subscribers.items.len > 0) return true;
+        for (ch_keys) |k| {
+            if (getChannel(tc_col, k)) |ch| {
+                if (ch.data.diag_channel.?.subscribers.items.len > 0) return true;
+            }
+        }
         return false;
     }
 
@@ -205,7 +248,11 @@ pub const TracingChannelOps = struct {
             }
             const subs = Builtins.arg(frame.args, 0);
             if (!subs.isCol() or subs.asCol().kind != .object) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"subscribers\" argument must be of type object");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"subscribers\" argument must be of type object",
+                );
             }
             const tc_col = frame.receiver.asCol();
             var all_ok = true;
@@ -221,7 +268,10 @@ pub const TracingChannelOps = struct {
                     if (!NodeDiagChannel.removeSubscriber(ch, sl.*).truth()) all_ok = false;
                 }
             }
-            return if (is_sub) .undef else boolean(all_ok);
+            if (is_sub) {
+                return .undef;
+            }
+            return boolean(all_ok);
         }
     }
 
@@ -280,7 +330,11 @@ pub const TracingChannelOps = struct {
             }
             const fn_v = Builtins.arg(frame.args, 0);
             if (!fn_v.isCall()) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"fn\" argument must be of type function",
+                );
             }
             const tc_col = frame.receiver.asCol();
             const rest = if (frame.args.len > 3) frame.args[3..] else &.{};
@@ -288,7 +342,12 @@ pub const TracingChannelOps = struct {
                 return callWithThis(fn_v.asCall(), Builtins.arg(frame.args, 2), rest);
             }
             const ctx_arg = Builtins.arg(frame.args, 1);
-            const ctx_v = if (ctx_arg.isUndef()) Collection.make(false, &.{}) else ctx_arg.read();
+            const ctx_v = if_blk_1: {
+                if (ctx_arg.isUndef()) {
+                    break :if_blk_1 Collection.make(false, &.{});
+                }
+                break :if_blk_1 ctx_arg.read();
+            };
             defer ctx_v.drop();
             publishCh(tc_col, "start", ctx_v);
             if (pending != null) return .undef;
@@ -334,7 +393,11 @@ pub const TracingChannelOps = struct {
             var chs: [5]V = @splat(.undef);
             if (arg0.isStr()) {
                 for (ch_keys, 0..) |k, i| {
-                    const nm = std.mem.concat(allocator, u8, &.{ "tracing:", arg0.asStr().bytes, ":", k }) catch @panic("out of memory");
+                    const nm = std.mem.concat(
+                        allocator,
+                        u8,
+                        &.{ "tracing:", arg0.asStr().bytes, ":", k },
+                    ) catch @panic("out of memory");
                     chs[i] = NodeDiagChannel.channel(&.{String.adopt(nm)});
                 }
             } else if (arg0.isCol() and arg0.asCol().kind == .object) {
@@ -342,7 +405,11 @@ pub const TracingChannelOps = struct {
                     const sl = arg0.asCol().lookup(k) orelse continue;
                     if (sl.isCol() and sl.asCol().kind == .diag_channel) chs[i] = sl.read();
                 }
-            } else return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"nameOrChannels\" argument must be of type string or an object");
+            } else return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"nameOrChannels\" argument must be of type string or an object",
+            );
             return Collection.make(false, &.{
                 str("\x00tag"),              str("TracingChannel"),
                 str("start"),                chs[0],

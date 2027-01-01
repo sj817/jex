@@ -42,18 +42,30 @@ pub const NodeTestProReporter = struct {
     fn setDefaultSnapshotSerializers(args: []const V) V {
         defer Builtins.release(args);
         const arr_v = Builtins.arg(args, 0);
+
         if (!arr_v.isCol() or arr_v.asCol().kind != .array) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"serializers\" argument must be an instance of Array");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"serializers\" argument must be an instance of Array",
+            );
         }
+
         for (arr_v.asCol().items) |it| {
             if (!it.isCall()) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"serializers\" elements must be of type function");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"serializers\" elements must be of type function",
+                );
             }
         }
         RtHelpers.dropList(&NodeTestPro.default_serializers);
+
         for (arr_v.asCol().items) |it| {
             NodeTestPro.default_serializers.append(allocator, it.read()) catch @panic("out of memory");
         }
+
         return .undef;
     }
 
@@ -61,7 +73,11 @@ pub const NodeTestProReporter = struct {
         defer Builtins.release(args);
         const fn_v = Builtins.arg(args, 0);
         if (!fn_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"fn\" argument must be of type function",
+            );
         }
         NodeTestPro.resolve_snap_path.replace(fn_v.read());
         RtHelpers.adoptStr(&NodeTestPro.loaded_snap_path, &.{});
@@ -83,27 +99,54 @@ pub const NodeTestProReporter = struct {
         return first;
     }
 
+    fn hasNextFn(v: V) bool {
+        if (!v.isCol() or v.asCol().kind != .object) return false;
+        if (v.asCol().lookup("next")) |ns| return ns.isCall();
+        return false;
+    }
+
     fn getStr(obj: *Collection, key: []const u8) []const u8 {
-        return if (obj.lookup(key)) |sl| (if (sl.isStr()) sl.asStr().bytes else "") else "";
+        if (obj.lookup(key)) |sl| {
+            return (if (sl.isStr()) sl.asStr().bytes else "");
+        } else {
+            return "";
+        }
     }
 
     fn getUsize(obj: *Collection, key: []const u8, fallback: usize) usize {
-        return if (obj.lookup(key)) |sl| (if (sl.isNum() and std.math.isFinite(sl.asNum()) and sl.asNum() >= 0) @intFromFloat(@trunc(sl.asNum())) else fallback) else fallback;
+        if (obj.lookup(key)) |sl| {
+            if (sl.isNum() and std.math.isFinite(sl.asNum()) and sl.asNum() >= 0) {
+                return @intFromFloat(@trunc(sl.asNum()));
+            }
+            return fallback;
+        } else {
+            return fallback;
+        }
     }
 
     fn getDirective(data: *Collection, key: []const u8) ?[]const u8 {
         const sl = data.lookup(key) orelse return null;
-        return if (sl.isStr()) sl.asStr().bytes else if (sl.truthy()) "" else null;
+        if (sl.isStr()) return sl.asStr().bytes;
+        if (sl.truthy()) return "";
+        return null;
     }
 
     fn getDetailsField(data: *Collection, key: []const u8) ?*V {
         const det = data.lookup("details") orelse return null;
-        return if (det.isCol() and det.asCol().kind == .object) det.asCol().lookup(key) else null;
+        if (det.isCol() and det.asCol().kind == .object) {
+            return det.asCol().lookup(key);
+        } else {
+            return null;
+        }
     }
 
     fn getDurationMs(data: *Collection) ?f64 {
         const dm = getDetailsField(data, "duration_ms") orelse return null;
-        return if (dm.isNum() and std.math.isFinite(dm.asNum())) dm.asNum() else null;
+        if (dm.isNum() and std.math.isFinite(dm.asNum())) {
+            return dm.asNum();
+        } else {
+            return null;
+        }
     }
 
     fn formatErrSummary(data: *Collection) ?[]u8 {
@@ -112,14 +155,26 @@ pub const NodeTestProReporter = struct {
         if (ev.isStr()) return RtHelpers.dupeBytes(allocator, ev.asStr().bytes);
         if (ev.isCol() and ev.asCol().kind == .object) {
             const msg = getStr(ev.asCol(), "message");
-            if (msg.len > 0) return if (getStr(ev.asCol(), "name").len > 0) std.fmt.allocPrint(allocator, "{s}: {s}", .{ getStr(ev.asCol(), "name"), msg }) catch @panic("out of memory") else RtHelpers.dupeBytes(allocator, msg);
+            if (msg.len > 0) {
+                const nm = getStr(ev.asCol(), "name");
+                if (nm.len > 0) return std.fmt.allocPrint(allocator, "{s}: {s}", .{ nm, msg }) catch
+                    @panic("out of memory");
+            } else {
+                RtHelpers.dupeBytes(allocator, msg);
+            }
         }
         const ins = NodeUtil.inspectToString(ev.*, false);
         defer ins.drop();
         return RtHelpers.dupeBytes(allocator, ins.asStr().bytes);
     }
 
-    fn pushTapLine(out: *std.ArrayList(u8), nesting: usize, a: []const u8, b: []const u8, c: []const u8) void {
+    fn pushTapLine(
+        out: *std.ArrayList(u8),
+        nesting: usize,
+        a: []const u8,
+        b: []const u8,
+        c: []const u8,
+    ) void {
         for (0..@min(nesting, 32) * 4) |_| pushC(out, ' ');
         for ([_][]const u8{ a, b, c }) |p| pushS(out, p);
     }
@@ -127,7 +182,9 @@ pub const NodeTestProReporter = struct {
     fn appendSkipTodo(out: *std.ArrayList(u8), data: *Collection, is_spec: bool) void {
         if (getDirective(data, "skip")) |s| {
             pushS(out, if (is_spec) " # " else " # SKIP");
-            if (is_spec) pushS(out, if (s.len > 0) s else "SKIP") else if (s.len > 0) for ([_][]const u8{ " ", s }) |p| pushS(out, p);
+            if (is_spec) {
+                pushS(out, if (s.len > 0) s else "SKIP");
+            } else if (s.len > 0) for ([_][]const u8{ " ", s }) |p| pushS(out, p);
         } else if (getDirective(data, "todo")) |t| {
             pushS(out, " # TODO");
             if (t.len > 0) {
@@ -147,7 +204,13 @@ pub const NodeTestProReporter = struct {
         }
         if (eq(u8, ev_type, "test:start") or eq(u8, ev_type, "test:diagnostic")) {
             const st = eq(u8, ev_type, "test:start");
-            pushTapLine(&buf, nesting, if (st) "# Subtest: " else "# ", getStr(data, if (st) "name" else "message"), "\n");
+            pushTapLine(
+                &buf,
+                nesting,
+                if (st) "# Subtest: " else "# ",
+                getStr(data, if (st) "name" else "message"),
+                "\n",
+            );
             return pushSlotStr(out_slot, ownBuf(&buf));
         }
         const passed = eq(u8, ev_type, "test:pass");
@@ -158,19 +221,21 @@ pub const NodeTestProReporter = struct {
         if (passed) appendSkipTodo(&buf, data, false);
         pushC(&buf, '\n');
         pushSlotStr(out_slot, ownBuf(&buf));
-        if (data.lookup("details")) |det| if (det.isCol() and det.asCol().kind == .object) {
-            pushTapLine(&buf, nesting, "  ---\n", "", "");
-            if (getDurationMs(data)) |dm| {
-                var nb: [64]u8 = undefined;
-                pushTapLine(&buf, nesting, "  duration_ms: ", num(dm).text(&nb), "\n");
+        if (data.lookup("details")) |det| {
+            if (det.isCol() and det.asCol().kind == .object) {
+                pushTapLine(&buf, nesting, "  ---\n", "", "");
+                if (getDurationMs(data)) |dm| {
+                    var nb: [64]u8 = undefined;
+                    pushTapLine(&buf, nesting, "  duration_ms: ", num(dm).text(&nb), "\n");
+                }
+                if (formatErrSummary(data)) |emsg| {
+                    defer RtHelpers.freeBytes(allocator, emsg);
+                    pushTapLine(&buf, nesting, "  error: '", emsg, "'\n");
+                }
+                pushTapLine(&buf, nesting, "  ...\n", "", "");
+                pushSlotStr(out_slot, ownBuf(&buf));
             }
-            if (formatErrSummary(data)) |emsg| {
-                defer RtHelpers.freeBytes(allocator, emsg);
-                pushTapLine(&buf, nesting, "  error: '", emsg, "'\n");
-            }
-            pushTapLine(&buf, nesting, "  ...\n", "", "");
-            pushSlotStr(out_slot, ownBuf(&buf));
-        };
+        }
     }
 
     fn appendFailItem(buf: *std.ArrayList(u8), data: *Collection) void {
@@ -197,7 +262,12 @@ pub const NodeTestProReporter = struct {
         }
         const passed = eq(u8, ev_type, "test:pass");
         if (!passed and !eq(u8, ev_type, "test:fail")) return null;
-        for ([_][]const u8{ if (!passed) "\xe2\x9c\x96 " else if (getDirective(data, "skip") != null) "\xef\xb9\xa3 " else "\xe2\x9c\x94 ", getStr(data, "name") }) |p| {
+        const pfx = blk: {
+            if (!passed) break :blk "\xe2\x9c\x96 ";
+            if (getDirective(data, "skip") != null) break :blk "\xef\xb9\xa3 ";
+            break :blk "\xe2\x9c\x94 ";
+        };
+        for ([_][]const u8{ pfx, getStr(data, "name") }) |p| {
             pushS(&buf, p);
         }
         if (getDurationMs(data)) |dm| pushFmt(&buf, " ({s}ms)", .{num(dm).text(&nb)});
@@ -216,7 +286,9 @@ pub const NodeTestProReporter = struct {
             if (formatSpecLine(ev_type, dsl.asCol())) |line| {
                 pushSlotStr(out_slot, String.adopt(line));
             }
-        } else if (eq(u8, ev_type, "test:pass")) pushSlotStr(out_slot, str(".")) else if (eq(u8, ev_type, "test:fail")) pushSlotStr(out_slot, str("X"));
+        } else if (eq(u8, ev_type, "test:pass")) {
+            pushSlotStr(out_slot, str("."));
+        } else if (eq(u8, ev_type, "test:fail")) pushSlotStr(out_slot, str("X"));
         if (eq(u8, ev_type, "test:fail")) {
             var fbuf: std.ArrayList(u8) = .empty;
             defer fbuf.deinit(allocator);
@@ -228,7 +300,13 @@ pub const NodeTestProReporter = struct {
     fn enqueueReporterEof(kind: RepKind, out_slot: *V, fail_slot: *V) void {
         if (kind == .dot) pushSlotStr(out_slot, str("\n"));
         if (!fail_slot.isCol() or fail_slot.asCol().items.len == 0) return;
-        pushSlotStr(out_slot, str(if (kind == .dot) "\nFailed tests:\n\n" else "\n\xe2\x9c\x96 failing tests:\n\n"));
+        pushSlotStr(
+            out_slot,
+            str(if (kind == .dot)
+                "\nFailed tests:\n\n"
+            else
+                "\n\xe2\x9c\x96 failing tests:\n\n"),
+        );
         while (shiftSlotStr(fail_slot)) |item| pushSlotStr(out_slot, item);
     }
 
@@ -252,8 +330,22 @@ pub const NodeTestProReporter = struct {
                     enqueueReporterEof(kind, &af.slots[2], &af.slots[3]);
                 } else {
                     const is_obj = src.isCol() and src.asCol().kind == .object;
-                    const has_sym = if (comptime feat.symbol) (is_obj and (src.asCol().lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID) != null or src.asCol().lookupSymbol(SymbolRuntime.ITERATOR_ID) != null)) else false;
-                    const it = if (!has_sym and is_obj and (if (src.asCol().lookup("next")) |ns| ns.isCall() else false)) src else AsyncIterOps.init(src);
+                    const has_sym =
+                        if (comptime feat.symbol)
+                            (is_obj and (src.asCol().lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID) != null or
+                                src.asCol().lookupSymbol(SymbolRuntime.ITERATOR_ID) != null))
+                        else
+                            false;
+                    const it =
+                        if (!has_sym and
+                        is_obj and
+                        (blk: {
+                            if (src.asCol().lookup("next")) |ns| break :blk ns.isCall();
+                            break :blk false;
+                        }))
+                            src
+                        else
+                            AsyncIterOps.init(src);
                     if (pending != null) {
                         it.drop();
                         return af.finishReject(Flow.caught());
@@ -277,11 +369,23 @@ pub const NodeTestProReporter = struct {
                 if (af.takeResumeThrow()) |err_v| return af.finishReject(err_v);
                 const step_res = af.takeResumeVal();
                 defer step_res.drop();
-                if (if (step_res.isCol() and step_res.asCol().kind == .object) (if (step_res.asCol().lookup("done")) |d| d.truthy() else false) else true) {
+                const is_done = blk: {
+                    if (step_res.isCol() and step_res.asCol().kind == .object) {
+                        if (step_res.asCol().lookup("done")) |d| break :blk d.truthy();
+                        break :blk false;
+                    }
+                    break :blk true;
+                };
+                if (is_done) {
                     af.slots[1].replace(.undef);
                     af.slots[4] = boolean(true);
                     enqueueReporterEof(kind, &af.slots[2], &af.slots[3]);
-                } else formatReporterEvent(kind, if (step_res.asCol().lookup("value")) |v| v.* else .undef, &af.slots[2], &af.slots[3]);
+                } else formatReporterEvent(
+                    kind,
+                    if (step_res.asCol().lookup("value")) |v| v.* else .undef,
+                    &af.slots[2],
+                    &af.slots[3],
+                );
                 af.pc = 1;
             },
             else => return af.finishResolve(.undef),
@@ -290,7 +394,12 @@ pub const NodeTestProReporter = struct {
 
     fn startReporter(kind: RepKind, args: []const V) V {
         if (!use_arc) fail("node:test/reporters requires ARC");
-        return GeneratorOps.startAsync(5, reporterInit, reporterStep, .{ .args = args, .env = &.{num(@floatFromInt(@intFromEnum(kind)))} });
+        return GeneratorOps.startAsync(
+            5,
+            reporterInit,
+            reporterStep,
+            .{ .args = args, .env = &.{num(@floatFromInt(@intFromEnum(kind)))} },
+        );
     }
 
     fn specStreamHook(comptime is_flush: bool) *const fn (Frame) V {
@@ -300,31 +409,51 @@ pub const NodeTestProReporter = struct {
                 var out_v: ?V = null;
                 if (comptime !is_flush) {
                     const chunk = Builtins.arg(frame.args, 0);
-                    if (chunk.isCol() and chunk.asCol().kind == .object) if (chunk.asCol().lookup("data")) |dsl| if (dsl.isCol() and dsl.asCol().kind == .object) {
-                        const ev_type = getStr(chunk.asCol(), "type");
-                        if (formatSpecLine(ev_type, dsl.asCol())) |line| {
-                            out_v = String.adopt(line);
+                    if (chunk.isCol() and
+                        chunk.asCol().kind == .object)
+                    {
+                        if (chunk.asCol().lookup("data")) |dsl| {
+                            if (dsl.isCol() and
+                                dsl.asCol().kind == .object)
+                            {
+                                const ev_type = getStr(chunk.asCol(), "type");
+                                if (formatSpecLine(ev_type, dsl.asCol())) |line| {
+                                    out_v = String.adopt(line);
+                                }
+                                if (eq(u8, ev_type, "test:fail") and frame.receiver.isCol()) {
+                                    const cid = frame.receiver.asCol().id;
+                                    const sb: *SpecStreamBuf = for (NodeTestPro.spec_streams.items) |*s| {
+                                        if (s.col_id == cid) break s;
+                                    } else blk: {
+                                        NodeTestPro.spec_streams.append(allocator, .{ .col_id = cid }) catch
+                                            @panic("out of memory");
+                                        const ss = &NodeTestPro.spec_streams;
+                                        const n = &ss.items[ss.items.len - 1];
+                                        pushS(&n.fails, "\n\xe2\x9c\x96 failing tests:\n\n");
+                                        break :blk n;
+                                    };
+                                    appendFailItem(&sb.fails, dsl.asCol());
+                                }
+                            }
                         }
-                        if (eq(u8, ev_type, "test:fail") and frame.receiver.isCol()) {
-                            const cid = frame.receiver.asCol().id;
-                            const sb: *SpecStreamBuf = for (NodeTestPro.spec_streams.items) |*s| {
-                                if (s.col_id == cid) break s;
-                            } else blk: {
-                                NodeTestPro.spec_streams.append(allocator, .{ .col_id = cid }) catch @panic("out of memory");
-                                const n = &NodeTestPro.spec_streams.items[NodeTestPro.spec_streams.items.len - 1];
-                                pushS(&n.fails, "\n\xe2\x9c\x96 failing tests:\n\n");
-                                break :blk n;
-                            };
-                            appendFailItem(&sb.fails, dsl.asCol());
+                    }
+                } else if (frame.receiver.isCol()) {
+                    for (NodeTestPro.spec_streams.items, 0..) |*sb, idx| {
+                        if (sb.col_id == frame.receiver.asCol().id) {
+                            var rem = NodeTestPro.spec_streams.swapRemove(idx);
+                            out_v = ownBuf(&rem.fails);
+                            break;
                         }
-                    };
-                } else if (frame.receiver.isCol()) for (NodeTestPro.spec_streams.items, 0..) |*sb, idx| if (sb.col_id == frame.receiver.asCol().id) {
-                    var rem = NodeTestPro.spec_streams.swapRemove(idx);
-                    out_v = ownBuf(&rem.fails);
-                    break;
-                };
+                    }
+                }
                 const cb = Builtins.arg(frame.args, if (comptime is_flush) 0 else 2);
-                if (cb.isCall()) (if (out_v) |ov| cb.asCall().call(&.{ V.nil, ov }) else cb.asCall().call(&.{})).drop() else if (out_v) |ov| ov.drop();
+                if (cb.isCall()) {
+                    const ret = if (out_v) |ov|
+                        cb.asCall().call(&.{ V.nil, ov })
+                    else
+                        cb.asCall().call(&.{});
+                    ret.drop();
+                } else if (out_v) |ov| ov.drop();
                 return .undef;
             }
         }.call;
@@ -341,7 +470,11 @@ pub const NodeTestProReporter = struct {
     fn specReporter(args: []const V) V {
         if (!use_arc) fail("node:test/reporters requires ARC");
         const a0 = Builtins.arg(args, 0);
-        if (!a0.isUndef() and !a0.isNil() and !a0.isStr() and (AsyncIterFrom.isDirectAsyncIterable(a0) or Iterator.canIterate(a0) or (a0.isCol() and a0.asCol().kind == .object and (if (a0.asCol().lookup("next")) |ns| ns.isCall() else false)))) {
+        if (!a0.isUndef() and
+            !a0.isNil() and
+            !a0.isStr() and
+            (AsyncIterFrom.isDirectAsyncIterable(a0) or Iterator.canIterate(a0) or hasNextFn(a0)))
+        {
             return startReporter(.spec, args);
         }
         if (comptime feat.streams) {
@@ -351,8 +484,18 @@ pub const NodeTestProReporter = struct {
                 .role = .transform,
                 .writable_object_mode = true,
                 .readable_object_mode = false,
-                .transform_hook = V.makeCall(.{ .code = specStreamHook(false), .arity = 3, .named = 0, .env = null }),
-                .flush_hook = V.makeCall(.{ .code = specStreamHook(true), .arity = 1, .named = 0, .env = null }),
+                .transform_hook = V.makeCall(.{
+                    .code = specStreamHook(false),
+                    .arity = 3,
+                    .named = 0,
+                    .env = null,
+                }),
+                .flush_hook = V.makeCall(.{
+                    .code = specStreamHook(true),
+                    .arity = 1,
+                    .named = 0,
+                    .env = null,
+                }),
             };
             StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
             return Collection.makeNodeStream(s);

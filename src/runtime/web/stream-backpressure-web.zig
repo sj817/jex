@@ -27,7 +27,13 @@ pub const StreamBpWeb = struct {
         ws.w_in_flight_size = 0.0;
     }
 
-    fn applyWebStrategy(ws: *WebStreamObj, strategy: V, is_writable: bool, default_hwm: f64, allow_size: bool) bool {
+    fn applyWebStrategy(
+        ws: *WebStreamObj,
+        strategy: V,
+        is_writable: bool,
+        default_hwm: f64,
+        allow_size: bool,
+    ) bool {
         var hwm: f64 = default_hwm;
         var sz_fn: V = .undef;
         if (!strategy.isUndef() and !strategy.isNil()) {
@@ -40,7 +46,13 @@ pub const StreamBpWeb = struct {
             if (obj.lookup("size")) |sl| {
                 if (!sl.isUndef()) {
                     if (!allow_size or !sl.isCall()) {
-                        _ = Flow.throwError(if (!allow_size) "RangeError" else "TypeError", if (!allow_size) "A queuing strategy with a size property cannot be used with a byte stream" else "Queuing strategy size must be a function");
+                        _ = Flow.throwError(if (!allow_size)
+                            "RangeError"
+                        else
+                            "TypeError", if (!allow_size)
+                            "A queuing strategy with a size property cannot be used with a byte stream"
+                        else
+                            "Queuing strategy size must be a function");
                         return false;
                     }
 
@@ -91,12 +103,18 @@ pub const StreamBpWeb = struct {
     }
 
     fn readableDesiredSizeNum(rs: *const WebStreamObj) f64 {
-        return rs.r_hwm - (if (rs.r_is_bytes) @as(f64, @floatFromInt(WebStreams.queueByteLen(rs))) else rs.r_queue_size);
+        return rs.r_hwm - (if (rs.r_is_bytes)
+            @as(f64, @floatFromInt(WebStreams.queueByteLen(rs)))
+        else
+            rs.r_queue_size);
     }
 
     fn readableDesiredSizeVal(rs: *const WebStreamObj) V {
         if (rs.r_state == .errored) return V.nil;
-        return if (rs.r_state == .closed) num(0) else num(readableDesiredSizeNum(rs));
+        return if (rs.r_state == .closed)
+            num(0)
+        else
+            num(readableDesiredSizeNum(rs));
     }
 
     fn writableDesiredSizeNum(ws: *const WebStreamObj) f64 {
@@ -105,7 +123,10 @@ pub const StreamBpWeb = struct {
 
     fn writableDesiredSizeVal(ws: *const WebStreamObj) V {
         if (ws.w_state == .errored) return V.nil;
-        return if (ws.w_state == .closed) num(0) else num(writableDesiredSizeNum(ws));
+        return if (ws.w_state == .closed)
+            num(0)
+        else
+            num(writableDesiredSizeNum(ws));
     }
 
     fn shouldPullReadable(rs: *const WebStreamObj) bool {
@@ -187,7 +208,10 @@ pub const StreamBpWeb = struct {
         }
 
         if (rs.r_is_bytes) {
-            const raw = WebStreams.viewMutSlice(chunk) orelse return Flow.throwError("TypeError", "Byte stream chunks must be an ArrayBufferView");
+            const raw = WebStreams.viewMutSlice(chunk) orelse return Flow.throwError(
+                "TypeError",
+                "Byte stream chunks must be an ArrayBufferView",
+            );
             if (raw.len == 0) {
                 return Flow.throwError("TypeError", "Cannot enqueue an empty ArrayBufferView");
             }
@@ -212,8 +236,14 @@ pub const StreamBpWeb = struct {
         const rs = rs_col.data.web_stream.?;
         const chunk = rs.r_queue.orderedRemove(0);
         if (!rs.r_is_bytes) {
-            const sz: f64 = if (rs.r_queue_sizes.items.len > 0) rs.r_queue_sizes.orderedRemove(0) else 1.0;
-            rs.r_queue_size = if (rs.r_queue.items.len == 0) 0.0 else @max(0.0, rs.r_queue_size - sz);
+            const sz: f64 = if (rs.r_queue_sizes.items.len > 0)
+                rs.r_queue_sizes.orderedRemove(0)
+            else
+                1.0;
+            rs.r_queue_size = if (rs.r_queue.items.len == 0)
+                0.0
+            else
+                @max(0.0, rs.r_queue_size - sz);
         }
 
         if (rs.r_queue.items.len == 0 and rs.r_close_requested) {
@@ -251,7 +281,10 @@ pub const StreamBpWeb = struct {
         }
 
         ws.w_backpressure = writableDesiredSizeNum(ws) <= 0.0;
-        ws.w_ready_p = if (ws.w_backpressure) Collection.makePromise().asCol() else WebStreams.resolvedUndef().asCol();
+        ws.w_ready_p = if (ws.w_backpressure)
+            Collection.makePromise().asCol()
+        else
+            WebStreams.resolvedUndef().asCol();
     }
 
     fn updateWritableBackpressure(ws: *WebStreamObj) void {
@@ -267,7 +300,10 @@ pub const StreamBpWeb = struct {
     }
 
     fn subtractWritableSize(ws: *WebStreamObj, sz: f64) void {
-        ws.w_queue_size = if (ws.w_queue.items.len == 0 and !ws.w_in_flight) 0.0 else @max(0.0, ws.w_queue_size - sz);
+        ws.w_queue_size = if (ws.w_queue.items.len == 0 and !ws.w_in_flight)
+            0.0
+        else
+            @max(0.0, ws.w_queue_size - sz);
         updateWritableBackpressure(ws);
     }
 
@@ -275,7 +311,10 @@ pub const StreamBpWeb = struct {
         const ws = ws_col.data.web_stream.?;
         if (ws.w_state == .errored) return WebStreams.rejectedPromise(ws.w_error.read());
         if (ws.w_state == .closed or ws.w_closing) {
-            return WebStreams.rejectType(if (is_close) "WritableStream is already closed or closing" else "Cannot write to a closed or closing WritableStream");
+            return WebStreams.rejectType(if (is_close)
+                "WritableStream is already closed or closing"
+            else
+                "Cannot write to a closed or closing WritableStream");
         }
 
         var sz: f64 = 0.0;
@@ -289,7 +328,11 @@ pub const StreamBpWeb = struct {
         }
 
         const p = Collection.makePromise();
-        ws.w_queue.append(allocator, .{ .chunk = if (is_close) .undef else chunk.read(), .promise = p.read().asCol(), .is_close = is_close, .size = sz }) catch @panic("out of memory");
+        ws.w_queue.append(allocator, .{ .chunk = if (is_close)
+            .undef
+        else
+            chunk.read(), .promise = p.read().asCol(), .is_close = is_close, .size = sz }) catch
+            @panic("out of memory");
         updateWritableBackpressure(ws);
         WebStreamOps.pumpWritable(ws_col);
         return p;
@@ -343,7 +386,10 @@ pub const StreamBpWeb = struct {
             return ws.w_ready_p.?.read();
         }
 
-        return if (writer.w_ready_p) |rp| rp.read() else WebStreams.rejectType("Writer lock was released");
+        return if (writer.w_ready_p) |rp|
+            rp.read()
+        else
+            WebStreams.rejectType("Writer lock was released");
     }
 
     fn runTransformChunk(rs_col: *Collection, xform_fn: V, chunk: V) V {
@@ -355,7 +401,10 @@ pub const StreamBpWeb = struct {
 
         if (rs.r_state == .closed or rs.r_close_requested) {
             chunk.drop();
-            return if (!rs.r_error.isUndef()) WebStreams.rejectedPromise(rs.r_error.read()) else WebStreams.rejectType("TransformStream readable side is closed");
+            return if (!rs.r_error.isUndef())
+                WebStreams.rejectedPromise(rs.r_error.read())
+            else
+                WebStreams.rejectType("TransformStream readable side is closed");
         }
 
         if (!xform_fn.isCall()) {
@@ -368,7 +417,11 @@ pub const StreamBpWeb = struct {
             return .undef;
         }
 
-        return WebStreamOps.wrapTransformResult(rs_col, xform_fn.asCall().call(&.{ chunk, WebStreams.makeController(.t_ctrl, rs_col) }), false);
+        return WebStreamOps.wrapTransformResult(
+            rs_col,
+            xform_fn.asCall().call(&.{ chunk, WebStreams.makeController(.t_ctrl, rs_col) }),
+            false,
+        );
     }
 
     fn transformAfterBpFn(frame: Frame) V {
@@ -387,7 +440,12 @@ pub const StreamBpWeb = struct {
             if (rs.t_bp_change_p == null) rs.t_bp_change_p = Collection.makePromise().asCol();
             const wait_p = rs.t_bp_change_p.?.read();
             defer wait_p.drop();
-            const on_go = Callable.make(transformAfterBpFn, 1, 0, &.{ rs_col.read(), xform_fn.read(), chunk });
+            const on_go = Callable.make(
+                transformAfterBpFn,
+                1,
+                0,
+                &.{ rs_col.read(), xform_fn.read(), chunk },
+            );
             defer on_go.drop();
             return PromiseBuiltin.thenMethod(wait_p, &.{on_go});
         }

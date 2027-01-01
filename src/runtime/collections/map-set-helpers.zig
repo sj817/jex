@@ -27,7 +27,12 @@ const KeyContext = struct {
             .nil => 0xbf58476d1ce4e5b9,
             .boolean => |b| if (b) 0x94d049bb133111eb else 0x517cc1b727220a95,
             .num => |n| blk: {
-                const bits: u64 = if (std.math.isNan(n)) 0x7ff8000000000000 else if (n == 0) 0 else @bitCast(n);
+                const bits: u64 = if (std.math.isNan(n))
+                    0x7ff8000000000000
+                else if (n == 0)
+                    0
+                else
+                    @bitCast(n);
                 break :blk mix64(bits);
             },
             .str => |s| mix64(String.hash(s)),
@@ -94,7 +99,8 @@ pub const MapTable = struct {
     }
 
     fn normalizeKey(v: V) V {
-        return if (v.isNum() and v.asNum() == 0) num(0.0) else v;
+        if (v.isNum() and v.asNum() == 0) return num(0.0);
+        return v;
     }
 
     fn freeIndex(self: *MapTable) void {
@@ -181,7 +187,10 @@ pub const MapTable = struct {
     fn appendNew(self: *MapTable, k: V, value: V, is_set: bool, h: u64) void {
         const stored_key = k.read();
         const stored_val: V = if (is_set) .undef else value.read();
-        self.entries.append(allocator, .{ .active = true, .key = stored_key, .value = stored_val }) catch @panic("out of memory");
+        self.entries.append(
+            allocator,
+            .{ .active = true, .key = stored_key, .value = stored_val },
+        ) catch @panic("out of memory");
         self.insertNew(h, self.entries.items.len - 1);
         self.count += 1;
     }
@@ -280,7 +289,10 @@ pub const MapTable = struct {
                 const target = first_tomb orelse idx;
                 const stored_key = k.read();
                 const stored_val: V = if (is_set) .undef else value.read();
-                self.entries.append(allocator, .{ .active = true, .key = stored_key, .value = stored_val }) catch @panic("out of memory");
+                self.entries.append(
+                    allocator,
+                    .{ .active = true, .key = stored_key, .value = stored_val },
+                ) catch @panic("out of memory");
                 if (first_tomb == null) self.index.used += 1;
                 self.index.meta[target] = tag;
                 self.index.slots[target] = @intCast(self.entries.items.len - 1);

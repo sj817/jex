@@ -3,7 +3,6 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
-const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
 const CallableProps = _zls.CallableProps;
@@ -11,6 +10,7 @@ const Collection = _zls.Collection;
 const EventKey = _zls.EventKey;
 const Flow = _zls.Flow;
 const Frame = _zls.Frame;
+const NodeEventsEmit = _zls.NodeEventsEmit;
 const NodeEventsExtra = _zls.NodeEventsExtra;
 const NodeEventsSelf = _zls.NodeEventsSelf;
 const PromiseBuiltin = _zls.PromiseBuiltin;
@@ -24,7 +24,14 @@ var pending: ?V = null;
 // @jex-zls:end
 
 pub const EventEmitterObj = struct {
-    const Listener = struct { key: EventKey, fn_val: V, once: bool, pair_id: u64 = 0, orig_env_id: u64 = 0, detached: bool = false };
+    const Listener = struct {
+        key: EventKey,
+        fn_val: V,
+        once: bool,
+        pair_id: u64 = 0,
+        orig_env_id: u64 = 0,
+        detached: bool = false,
+    };
 
     const ActiveMap = struct { active_id: u64 = 0, det_id: u64 = 0 };
     var active_maps: [8]ActiveMap = [_]ActiveMap{.{}} ** 8;
@@ -49,7 +56,11 @@ pub const EventEmitterObj = struct {
     }
 
     fn reaches(self: *const EventEmitterObj, target: *Collection) bool {
-        for (self.listeners.items) |item| if (item.fn_val.storage()) |node| if (node.reaches(target)) return true;
+        for (self.listeners.items) |item| {
+            if (item.fn_val.storage()) |node| {
+                if (node.reaches(target)) return true;
+            }
+        }
         return false;
     }
 
@@ -73,7 +84,10 @@ pub const EventEmitterObj = struct {
         }
         const env = fv.asCall().env orelse return false;
         if (env.id == it.orig_env_id) return true;
-        const did = if (it.fn_val.isCall() and it.fn_val.asCall().env != null) it.fn_val.asCall().env.?.id else 0;
+        const did = if (it.fn_val.isCall() and it.fn_val.asCall().env != null)
+            it.fn_val.asCall().env.?.id
+        else
+            0;
         for (active_maps[0..active_len]) |m| if (m.active_id == env.id and m.det_id == did) return true;
         return false;
     }
@@ -82,7 +96,16 @@ pub const EventEmitterObj = struct {
     const rehydrateSelf = NodeEventsSelf.rehydrateSelf;
     const emitRemoved = NodeEventsSelf.emitRemoved;
 
-    fn addListener(self: *EventEmitterObj, receiver: V, owner: *Collection, key: EventKey, fn_val: V, once_flag: bool, prepend: bool, pair_id: u64) void {
+    fn addListener(
+        self: *EventEmitterObj,
+        receiver: V,
+        owner: *Collection,
+        key: EventKey,
+        fn_val: V,
+        once_flag: bool,
+        prepend: bool,
+        pair_id: u64,
+    ) void {
         NodeEventsSelf.addListener(self, receiver, owner, key, fn_val, once_flag, prepend, pair_id);
     }
 
@@ -105,7 +128,11 @@ pub const EventEmitterObj = struct {
         if (key_opt) |key| {
             var i: usize = 0;
             while (i < self.listeners.items.len) {
-                if (self.listeners.items[i].key.matches(key)) self.dropAt(i) else i += 1;
+                if (self.listeners.items[i].key.matches(key)) {
+                    self.dropAt(i);
+                } else {
+                    i += 1;
+                }
             }
             return;
         }
@@ -199,7 +226,10 @@ pub const NodeEvents = struct {
                 reason_v = tgt.asCol().data.abort_signal.?.reason.read();
             }
         }
-        PromiseBuiltin.rejectPromise(frame.env[0].asCol(), reason_v orelse RtHelpers.makeDomError("AbortError", "The operation was aborted", 20));
+        PromiseBuiltin.rejectPromise(
+            frame.env[0].asCol(),
+            reason_v orelse RtHelpers.makeDomError("AbortError", "The operation was aborted", 20),
+        );
         return .undef;
     }
 
@@ -208,7 +238,11 @@ pub const NodeEvents = struct {
         return p;
     }
 
-    fn attachOnceSignal(p_col: *Collection, settled_col: *Collection, opt: V) enum { ok, aborted, invalid } {
+    fn attachOnceSignal(
+        p_col: *Collection,
+        settled_col: *Collection,
+        opt: V,
+    ) enum { ok, aborted, invalid } {
         if (opt.isUndef() or opt.isNil()) return .ok;
         if (!opt.isCol() or opt.asCol().kind != .object) return .invalid;
         const sig_slot = opt.asCol().lookup("signal") orelse return .ok;
@@ -231,7 +265,8 @@ pub const NodeEvents = struct {
         const p = Collection.makePromise();
         const tv = Builtins.arg(args, 0);
         const ee_col = unwrapEmitterCol(tv);
-        const is_target = tv.isCol() and (tv.asCol().kind == .event_target or tv.asCol().kind == .abort_signal);
+        const is_target = tv.isCol() and (tv.asCol().kind == .event_target or
+            tv.asCol().kind == .abort_signal);
         if (args.len < 2 or (ee_col == null and !is_target))
             return rejectTypePromise(p, "The \"emitter\" argument must be an EventEmitter or EventTarget");
         const settled = Collection.make(true, &.{boolean(false)});
@@ -239,7 +274,10 @@ pub const NodeEvents = struct {
         defer settled.drop();
         switch (attachOnceSignal(p.asCol(), settled.asCol(), Builtins.arg(args, 2))) {
             .aborted => return p,
-            .invalid => return rejectTypePromise(p, "The \"options.signal\" property must be an instance of AbortSignal"),
+            .invalid => return rejectTypePromise(
+                p,
+                "The \"options.signal\" property must be an instance of AbortSignal",
+            ),
             .ok => {},
         }
         const on_ev = Callable.make(onceResolveFn, 0, 0, &.{ p.read(), settled.read() });
@@ -270,7 +308,11 @@ pub const NodeEvents = struct {
         } else {
             const ev_name = RtHelpers.toWebString(args[1]);
             defer allocator.free(ev_name);
-            if (tv.asCol().kind == .event_target) tv.asCol().data.event_target.?.addEntry(tv.asCol(), ev_name, on_ev, true) else tv.asCol().data.abort_signal.?.addListener(tv.asCol(), ev_name, on_ev, true);
+            if (tv.asCol().kind == .event_target) {
+                tv.asCol().data.event_target.?.addEntry(tv.asCol(), ev_name, on_ev, true);
+            } else {
+                tv.asCol().data.abort_signal.?.addListener(tv.asCol(), ev_name, on_ev, true);
+            }
         }
 
         return p;
@@ -281,71 +323,7 @@ pub const NodeEvents = struct {
         return NodeEventsExtra.lookupProtoMethod(name);
     }
 
-    const SnapItem = struct { fn_val: V, ev_val: V = .undef, was_once: bool = false, detached: bool = false };
-
-    fn emitKey(e: *EventEmitterObj, receiver: V, key: EventKey, emit_args: []const V) V {
-        const guard = receiver.read();
-        defer guard.drop();
-        if (comptime feat.symbol)
-            if (key.isStr("error") and e.hasKey(EventKey.symRef(91))) {
-                _ = emitKey(e, receiver, EventKey.symRef(91), emit_args);
-                if (pending != null) return boolean(false);
-            };
-        var snap: std.ArrayList(SnapItem) = .empty;
-        defer snap.deinit(allocator);
-        var purge_ids: std.ArrayList(u64) = .empty;
-
-        defer purge_ids.deinit(allocator);
-        var i: usize = 0;
-        while (i < e.listeners.items.len) {
-            const item = e.listeners.items[i];
-            if (item.key.matches(key)) {
-                if (item.once) {
-                    if (item.pair_id != 0) {
-                        purge_ids.append(allocator, item.pair_id) catch @panic("out of memory");
-                    }
-                    const removed = e.listeners.orderedRemove(i);
-                    const ev_v = removed.key.toV();
-                    removed.key.deinit();
-                    snap.append(allocator, .{ .fn_val = removed.fn_val, .ev_val = ev_v, .was_once = true, .detached = removed.detached }) catch @panic("out of memory");
-                } else {
-                    snap.append(allocator, .{ .fn_val = item.fn_val.read(), .detached = item.detached }) catch @panic("out of memory");
-                    i += 1;
-                }
-            } else i += 1;
-        }
-
-        if (purge_ids.items.len > 0) NodeEventsExtra.purgePairs(e, receiver, purge_ids.items);
-        if (snap.items.len == 0) {
-            if (key.isStr("error") and pending == null) {
-                pending = if (emit_args.len > 0 and !emit_args[0].isUndef()) emit_args[0].read() else Flow.makeNamedError("Error", str("Unhandled error"));
-            }
-            return boolean(false);
-        }
-        for (snap.items) |it| {
-            defer it.fn_val.drop();
-            defer it.ev_val.drop();
-            if (pending == null and it.was_once and e.hasStr("removeListener")) {
-                _ = emitKey(e, receiver, EventKey.strRef("removeListener"), &.{ it.ev_val, it.fn_val });
-            }
-            if (pending == null) {
-                const rf = if (it.detached) EventEmitterObj.rehydrateSelf(it.fn_val, receiver, 0) else it.fn_val.read();
-                defer rf.drop();
-                var pushed = false;
-                if (it.detached and EventEmitterObj.active_len < EventEmitterObj.active_maps.len and rf.isCall() and rf.asCall().env != null and it.fn_val.isCall() and it.fn_val.asCall().env != null) {
-                    EventEmitterObj.active_maps[EventEmitterObj.active_len] = .{ .active_id = rf.asCall().env.?.id, .det_id = it.fn_val.asCall().env.?.id };
-                    EventEmitterObj.active_len += 1;
-                    pushed = true;
-                }
-                defer if (pushed) {
-                    EventEmitterObj.active_len -= 1;
-                };
-                callBorrowedWithReceiver(rf.asCall(), receiver, emit_args).drop();
-            }
-        }
-
-        return boolean(true);
-    }
+    const emitKey = NodeEventsEmit.emitKey;
 
     fn emitEvent(e: *EventEmitterObj, receiver: V, args: []const V) V {
         const key = EventKey.fromV(Builtins.arg(args, 0));
@@ -372,43 +350,85 @@ pub const NodeEvents = struct {
         defer key.deinit();
         var out: std.ArrayList(V) = .empty;
         defer out.deinit(allocator);
-        for (e.listeners.items) |item| if (item.key.matches(key)) out.append(allocator, item.fn_val.read()) catch @panic("out of memory");
+        for (e.listeners.items) |item| if (item.key.matches(key)) out.append(
+            allocator,
+            item.fn_val.read(),
+        ) catch @panic("out of memory");
         return Collection.make(true, out.items);
     }
 
-    fn emitterMethodWithReceiver(comptime name: []const u8, outer_base: V, ee_col: *Collection, args: []const V) V {
+    fn emitterMethodWithReceiver(
+        comptime name: []const u8,
+        outer_base: V,
+        ee_col: *Collection,
+        args: []const V,
+    ) V {
         const e = ee_col.data.event_emitter.?;
-        const is_add = comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
+        const is_add = comptime eq(u8, name, "on") or
+            eq(u8, name, "addListener") or eq(u8, name, "once") or eq(
+            u8,
+            name,
+            "prependListener",
+        ) or eq(
+            u8,
+            name,
+            "prependOnceListener",
+        );
         const is_rm = comptime eq(u8, name, "off") or eq(u8, name, "removeListener");
         if (comptime is_add or is_rm) {
             const cb = Builtins.arg(args, 1);
             if (!cb.isCall()) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"listener\" argument must be of type function",
+                );
             }
             const key = EventKey.fromV(Builtins.arg(args, 0));
             defer key.deinit();
             if (comptime is_add) {
-                e.addListener(outer_base, ee_col, key, cb, comptime eq(u8, name, "once") or eq(u8, name, "prependOnceListener"), comptime eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener"), 0);
+                e.addListener(
+                    outer_base,
+                    ee_col,
+                    key,
+                    cb,
+                    comptime eq(u8, name, "once") or eq(u8, name, "prependOnceListener"),
+                    comptime eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener"),
+                    0,
+                );
             } else e.removeListener(outer_base, key, cb);
-            return if (pending != null) .undef else outer_base.read();
+            if (pending != null) {
+                return .undef;
+            }
+            return outer_base.read();
         }
 
         if (comptime eq(u8, name, "removeAllListeners")) {
-            if (args.len == 0 or args[0].isUndef()) e.removeAll(outer_base, null) else {
+            if (args.len == 0 or args[0].isUndef()) {
+                e.removeAll(outer_base, null);
+            } else {
                 const key = EventKey.fromV(args[0]);
                 defer key.deinit();
                 e.removeAll(outer_base, key);
             }
-            return if (pending != null) .undef else outer_base.read();
+            if (pending != null) {
+                return .undef;
+            }
+            return outer_base.read();
         }
 
         if (comptime eq(u8, name, "emit")) return emitEvent(e, outer_base, args);
         if (comptime eq(u8, name, "listenerCount")) {
             const key = EventKey.fromV(Builtins.arg(args, 0));
             defer key.deinit();
-            const filter_cb = if (args.len > 1 and args[1].isCall()) args[1] else null;
+            const filter_cb = if (args.len > 1 and args[1].isCall())
+                args[1]
+            else
+                null;
             var count: usize = 0;
-            for (e.listeners.items) |item| if (item.key.matches(key) and (filter_cb == null or EventEmitterObj.matchesFn(item, filter_cb.?))) {
+            for (e.listeners.items) |item| if (item.key.matches(key) and
+                (filter_cb == null or EventEmitterObj.matchesFn(item, filter_cb.?)))
+            {
                 count += 1;
             };
             return Builtins.size(count);
@@ -421,8 +441,19 @@ pub const NodeEvents = struct {
         if (comptime eq(u8, name, "setMaxListeners")) {
             const val = Builtins.arg(args, 0);
             if (!val.isNum() or std.math.isNan(val.asNum()) or val.asNum() < 0)
-                return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"n\" is out of range. It must be a non-negative number.");
-            e.max_listeners = if (std.math.isInf(val.asNum())) std.math.maxInt(usize) else @intFromFloat(@trunc(@min(val.asNum(), 9007199254740991.0)));
+                return RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"n\" is out of range. It must be a non-negative number.",
+                );
+            if (std.math.isInf(val.asNum())) {
+                e.max_listeners = std.math.maxInt(usize);
+            } else {
+                e.max_listeners = @intFromFloat(@trunc(@min(
+                    val.asNum(),
+                    9007199254740991.0,
+                )));
+            }
             return outer_base.read();
         }
 

@@ -53,7 +53,10 @@ pub const NodeTtyStreams = struct {
         extern "kernel32" fn GetStdHandle(nStdHandle: u32) callconv(.winapi) ?*anyopaque;
         extern "kernel32" fn GetConsoleMode(hConsoleHandle: *anyopaque, lpMode: *u32) callconv(.winapi) i32;
         extern "kernel32" fn SetConsoleMode(hConsoleHandle: *anyopaque, dwMode: u32) callconv(.winapi) i32;
-        extern "kernel32" fn GetConsoleScreenBufferInfo(hConsoleOutput: *anyopaque, lpInfo: *CONSOLE_SCREEN_BUFFER_INFO) callconv(.winapi) i32;
+        extern "kernel32" fn GetConsoleScreenBufferInfo(
+            hConsoleOutput: *anyopaque,
+            lpInfo: *CONSOLE_SCREEN_BUFFER_INFO,
+        ) callconv(.winapi) i32;
 
         fn stdHandle(fd: i32) ?*anyopaque {
             const id: u32 = switch (fd) {
@@ -63,7 +66,11 @@ pub const NodeTtyStreams = struct {
                 else => return null,
             };
             const h = GetStdHandle(id) orelse return null;
-            return if (h == @as(*anyopaque, @ptrFromInt(@as(usize, @bitCast(@as(isize, -1)))))) null else h;
+            if (h == @as(*anyopaque, @ptrFromInt(@as(usize, @bitCast(@as(isize, -1)))))) {
+                return null;
+            } else {
+                return h;
+            }
         }
     } else struct {};
 
@@ -152,8 +159,20 @@ pub const NodeTtyStreams = struct {
             if (WinApi.GetConsoleScreenBufferInfo(h, &info) == 0) return null;
             const w: i32 = @as(i32, info.srWindow.Right) - @as(i32, info.srWindow.Left) + 1;
             const hh: i32 = @as(i32, info.srWindow.Bottom) - @as(i32, info.srWindow.Top) + 1;
-            const cols: u32 = if (w > 0) @intCast(w) else if (info.dwSize.X > 0) @intCast(info.dwSize.X) else return null;
-            const rows: u32 = if (hh > 0) @intCast(hh) else if (info.dwSize.Y > 0) @intCast(info.dwSize.Y) else return null;
+            const cols: u32 =
+                if (w > 0)
+                    @intCast(w)
+                else if (info.dwSize.X > 0)
+                    @intCast(info.dwSize.X)
+                else
+                    return null;
+            const rows: u32 =
+                if (hh > 0)
+                    @intCast(hh)
+                else if (info.dwSize.Y > 0)
+                    @intCast(info.dwSize.Y)
+                else
+                    return null;
             return .{ .cols = cols, .rows = rows };
         }
         var ws: std.posix.winsize = .{ .row = 0, .col = 0, .xpixel = 0, .ypixel = 0 };
@@ -163,7 +182,11 @@ pub const NodeTtyStreams = struct {
             std.c.ioctl(@intCast(fd), @as(c_int, @bitCast(@as(u32, @truncate(std.c.T.IOCGWINSZ)))), &ws) == 0
         else
             false;
-        return if (ok and ws.col > 0 and ws.row > 0) .{ .cols = ws.col, .rows = ws.row } else null;
+        if (ok and ws.col > 0 and ws.row > 0) {
+            return .{ .cols = ws.col, .rows = ws.row };
+        } else {
+            return null;
+        }
     }
 
     fn parseEnvDim(key: []const u8, fallback: u32) u32 {
@@ -173,14 +196,19 @@ pub const NodeTtyStreams = struct {
     }
 
     fn queryWindowSize(fd: i32) WinSize {
-        return queryOsWindowSize(fd) orelse .{ .cols = parseEnvDim("COLUMNS", 80), .rows = parseEnvDim("LINES", 24) };
+        return queryOsWindowSize(fd) orelse
+            .{ .cols = parseEnvDim("COLUMNS", 80), .rows = parseEnvDim("LINES", 24) };
     }
 
     fn readEnvVal(env_obj: ?*Collection, key: []const u8, buf: *[64]u8) ?[]const u8 {
         if (env_obj) |obj| {
             const sl = obj.lookup(key) orelse return null;
             if (sl.isUndef() or sl.isNil()) return null;
-            return if (sl.isStr()) sl.asStr().bytes else Builtins.asText(sl.*, buf);
+            if (sl.isStr()) {
+                return sl.asStr().bytes;
+            } else {
+                return Builtins.asText(sl.*, buf);
+            }
         }
         return ProcessBuiltin.envMap().get(key);
     }
@@ -198,7 +226,9 @@ pub const NodeTtyStreams = struct {
         var b: [64]u8 = undefined;
         if (readEnvVal(env_obj, "FORCE_COLOR", &b)) |fc| {
             if (eq(u8, fc, "0") or std.ascii.eqlIgnoreCase(fc, "false")) return 1;
-            return if (eq(u8, fc, "2")) 8 else if (eq(u8, fc, "3")) 24 else 4;
+            if (eq(u8, fc, "2")) return 8;
+            if (eq(u8, fc, "3")) return 24;
+            return 4;
         }
         if (readEnvVal(env_obj, "NODE_DISABLE_COLORS", &b)) |v| {
             if (v.len > 0) return 1;
@@ -228,7 +258,10 @@ pub const NodeTtyStreams = struct {
         if (term) |t| {
             if (hasCi(t, "direct") or hasCi(t, "truecolor")) return 24;
             if (hasCi(t, "256color") or hasCi(t, "256")) return 8;
-            for ([_][]const u8{ "xterm", "screen", "vt100", "vt220", "rxvt", "color", "ansi", "cygwin", "linux" }) |pat| {
+            const pats = [_][]const u8{
+                "xterm", "screen", "vt100", "vt220", "rxvt", "color", "ansi", "cygwin", "linux",
+            };
+            for (pats) |pat| {
                 if (hasCi(t, pat)) return 4;
             }
         }
@@ -238,11 +271,23 @@ pub const NodeTtyStreams = struct {
     fn parseFdArg(args: []const V) ?i32 {
         const v = Builtins.arg(args, 0);
         if (!v.isNum()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fd\" argument must be of type number");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"fd\" argument must be of type number",
+            );
             return null;
         }
-        if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < 0.0 or v.asNum() > 2147483647.0) {
-            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"fd\" is out of range. It must be >= 0");
+        if (!std.math.isFinite(v.asNum()) or
+            @trunc(v.asNum()) != v.asNum() or
+            v.asNum() < 0.0 or
+            v.asNum() > 2147483647.0)
+        {
+            _ = RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"fd\" is out of range. It must be >= 0",
+            );
             return null;
         }
         return @intFromFloat(v.asNum());
@@ -250,19 +295,27 @@ pub const NodeTtyStreams = struct {
 
     fn getFd(recv: V) i32 {
         if (recv.isCol() and recv.asCol().kind == .object) {
-            if (recv.asCol().lookup("fd")) |sl| if (sl.isNum() and std.math.isFinite(sl.asNum()) and sl.asNum() >= 0.0 and sl.asNum() <= 2147483647.0)
-                return @intFromFloat(@trunc(sl.asNum()));
+            if (recv.asCol().lookup("fd")) |sl| {
+                const ok = sl.isNum() and std.math.isFinite(sl.asNum()) and
+                    sl.asNum() >= 0.0 and sl.asNum() <= 2147483647.0;
+                if (ok) return @intFromFloat(@trunc(sl.asNum()));
+            }
         }
         return -1;
     }
 
     fn getBool(recv: V, key: []const u8) bool {
-        return recv.isCol() and recv.asCol().kind == .object and (if (recv.asCol().lookup(key)) |sl| sl.truthy() else false);
+        return recv.isCol() and recv.asCol().kind == .object and
+            (if (recv.asCol().lookup(key)) |sl| sl.truthy() else false);
     }
 
     fn setField(recv: V, key: []const u8, val: V) void {
         if (recv.isCol() and recv.asCol().kind == .object) {
-            if (recv.asCol().lookup(key)) |sl| sl.replace(val) else CallableProps.appendRaw(recv.asCol(), str(key), val);
+            if (recv.asCol().lookup(key)) |sl| {
+                sl.replace(val);
+            } else {
+                CallableProps.appendRaw(recv.asCol(), str(key), val);
+            }
         } else val.drop();
     }
 
@@ -302,18 +355,24 @@ pub const NodeTtyStreams = struct {
         if (seq.len > 0) {
             var overridden = false;
             if (recv.isCol() and recv.asCol().kind == .object) {
-                if (recv.asCol().lookup("write")) |sl| if (sl.isCall() and sl.asCall().code != &writeFn) {
-                    overridden = true;
-                    const sv = RtHelpers.makeStr(seq);
-                    defer sv.drop();
-                    sl.asCall().callWithReceiver(recv, &.{sv.read()}).drop();
-                };
+                if (recv.asCol().lookup("write")) |sl| {
+                    if (sl.isCall() and sl.asCall().code != &writeFn) {
+                        overridden = true;
+                        const sv = RtHelpers.makeStr(seq);
+                        defer sv.drop();
+                        sl.asCall().callWithReceiver(recv, &.{sv.read()}).drop();
+                    }
+                }
             }
             if (!overridden) writeRawFd(getFd(recv), seq);
             if (pending != null) return .undef;
         }
         if (cb.isCall()) cb.asCall().call(&.{}).drop();
-        return if (pending != null) .undef else boolean(true);
+        if (pending != null) {
+            return .undef;
+        } else {
+            return boolean(true);
+        }
     }
 
     fn evFn(comptime name: []const u8, arity: u16) V {
@@ -327,7 +386,9 @@ pub const NodeTtyStreams = struct {
                 }
                 if (comptime eq(u8, name, "emit")) return boolean(false);
                 if (comptime eq(u8, name, "listenerCount")) return num(0);
-                if (comptime eq(u8, name, "listeners") or eq(u8, name, "rawListeners") or eq(u8, name, "eventNames"))
+                if (comptime eq(u8, name, "listeners") or
+                    eq(u8, name, "rawListeners") or
+                    eq(u8, name, "eventNames"))
                     return Collection.make(true, &.{});
                 if (comptime eq(u8, name, "getMaxListeners")) return num(10);
                 return frame.receiver.read();
@@ -373,7 +434,11 @@ pub const NodeTtyStreams = struct {
             if (!err_v.isUndef() and !err_v.isNil()) emitInternal(recv, "error", err_v);
             if (pending == null) emitInternal(recv, "close", null);
         }
-        return if (pending != null) .undef else recv.read();
+        if (pending != null) {
+            return .undef;
+        } else {
+            return recv.read();
+        }
     }
 
     const setRawModeFn = NodeTtyStreamsOps.setRawModeFn;

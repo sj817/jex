@@ -29,7 +29,12 @@ pub const WorkerPortBridge = struct {
 
     const SavedPortQ = struct { pid: u32, queue: std.ArrayList(MessagePortObj.QueuedMsg) };
 
-    fn addBridge(list: *std.ArrayList(*PortBridge), pipe: *WorkerBuiltin.WorkerPipe, pid: u32, col: ?*Collection) *PortBridge {
+    fn addBridge(
+        list: *std.ArrayList(*PortBridge),
+        pipe: *WorkerBuiltin.WorkerPipe,
+        pid: u32,
+        col: ?*Collection,
+    ) *PortBridge {
         const br = allocator.create(PortBridge) catch @panic("out of memory");
         br.* = .{ .pipe = pipe, .owner_bridges = list, .port_id = pid, .local_col = col };
         list.append(allocator, br) catch @panic("out of memory");
@@ -101,7 +106,13 @@ pub const WorkerPortBridge = struct {
         }
     }
 
-    fn attachTransferredPorts(list: *std.ArrayList(*PortBridge), pipe: *WorkerBuiltin.WorkerPipe, tx_ports: []*MessagePortObj, out_pids: *std.ArrayList(u32), out_qs: *std.ArrayList(SavedPortQ)) void {
+    fn attachTransferredPorts(
+        list: *std.ArrayList(*PortBridge),
+        pipe: *WorkerBuiltin.WorkerPipe,
+        tx_ports: []*MessagePortObj,
+        out_pids: *std.ArrayList(u32),
+        out_qs: *std.ArrayList(SavedPortQ),
+    ) void {
         for (tx_ports) |src_mp| {
             const pid = WorkerBuiltin.allocPortId();
             out_pids.append(allocator, pid) catch @panic("out of memory");
@@ -127,7 +138,11 @@ pub const WorkerPortBridge = struct {
         }
     }
 
-    fn flushSavedQueues(list: *std.ArrayList(*PortBridge), pipe: *WorkerBuiltin.WorkerPipe, saved: *std.ArrayList(SavedPortQ)) void {
+    fn flushSavedQueues(
+        list: *std.ArrayList(*PortBridge),
+        pipe: *WorkerBuiltin.WorkerPipe,
+        saved: *std.ArrayList(SavedPortQ),
+    ) void {
         for (saved.items) |*sq| {
             for (sq.queue.items) |qmsg| {
                 defer qmsg.drop();
@@ -141,7 +156,14 @@ pub const WorkerPortBridge = struct {
         saved.deinit(allocator);
     }
 
-    fn sendEncodedMsg(list: *std.ArrayList(*PortBridge), pipe: ?*WorkerBuiltin.WorkerPipe, port_id: u32, val: V, transfer_list: V, source_port: ?*MessagePortObj) bool {
+    fn sendEncodedMsg(
+        list: *std.ArrayList(*PortBridge),
+        pipe: ?*WorkerBuiltin.WorkerPipe,
+        port_id: u32,
+        val: V,
+        transfer_list: V,
+        source_port: ?*MessagePortObj,
+    ) bool {
         var wire: std.ArrayList(u8) = .empty;
         defer wire.deinit(allocator);
         var tx_ports: std.ArrayList(*MessagePortObj) = .empty;
@@ -174,11 +196,18 @@ pub const WorkerPortBridge = struct {
 
     fn postBridgeMessage(mp: *MessagePortObj, args: []const V) V {
         const br: *PortBridge = @ptrCast(@alignCast(mp.ipc_bridge.?));
-        _ = sendEncodedMsg(br.owner_bridges, if (mp.closed or br.closed) null else br.pipe, br.port_id, Builtins.arg(args, 0), Builtins.arg(args, 1), mp);
+        _ = sendEncodedMsg(br.owner_bridges, if (mp.closed or br.closed)
+            null
+        else
+            br.pipe, br.port_id, Builtins.arg(args, 0), Builtins.arg(args, 1), mp);
         return .undef;
     }
 
-    fn createBridgePort(list: *std.ArrayList(*PortBridge), pipe: *WorkerBuiltin.WorkerPipe, pid: u32) *Collection {
+    fn createBridgePort(
+        list: *std.ArrayList(*PortBridge),
+        pipe: *WorkerBuiltin.WorkerPipe,
+        pid: u32,
+    ) *Collection {
         const mp = MessagePortObj.create();
         const col_v = Collection.makeMessagePort(mp);
         mp.self_col = col_v.asCol();
@@ -186,7 +215,13 @@ pub const WorkerPortBridge = struct {
         return col_v.asCol();
     }
 
-    fn deliverMsgFrame(list: *std.ArrayList(*PortBridge), pipe: *WorkerBuiltin.WorkerPipe, port_id: u32, payload: []const u8, st_opt: ?*WorkerBuiltin.WorkerState) void {
+    fn deliverMsgFrame(
+        list: *std.ArrayList(*PortBridge),
+        pipe: *WorkerBuiltin.WorkerPipe,
+        port_id: u32,
+        payload: []const u8,
+        st_opt: ?*WorkerBuiltin.WorkerState,
+    ) void {
         if (port_id > 0) {
             const br = findBridge(list, port_id) orelse return;
             if (br.closed) return;
@@ -204,7 +239,10 @@ pub const WorkerPortBridge = struct {
         if (hdr_len > payload.len) return;
         var attached: std.ArrayList(*Collection) = .empty;
         defer attached.deinit(allocator);
-        for (0..nports) |i| attached.append(allocator, createBridgePort(list, pipe, std.mem.readInt(u32, payload[4 + i * 4 ..][0..4], .little))) catch @panic("out of memory");
+        for (0..nports) |i| attached.append(
+            allocator,
+            createBridgePort(list, pipe, std.mem.readInt(u32, payload[4 + i * 4 ..][0..4], .little)),
+        ) catch @panic("out of memory");
         const msg_v = NodeWorkerWire.decodeMessage(payload[hdr_len..], attached.items);
         if (pending != null) {
             const err_v = Flow.caught();
@@ -227,8 +265,15 @@ pub const WorkerPortBridge = struct {
             }
         }
 
-        const target_col: ?*Collection = if (port_id == 0) WorkerBuiltin.wl.parent_port else if (findBridge(list, port_id)) |br| br.local_col else null;
-        if (target_col) |col| MessageChannelBuiltin.enqueueDecoded(col, msg_v, attached.items, true) else {
+        const target_col: ?*Collection = if (port_id == 0)
+            WorkerBuiltin.wl.parent_port
+        else if (findBridge(list, port_id)) |br|
+            br.local_col
+        else
+            null;
+        if (target_col) |col|
+            MessageChannelBuiltin.enqueueDecoded(col, msg_v, attached.items, true)
+        else {
             msg_v.drop();
             for (attached.items) |c| c.drop();
         }

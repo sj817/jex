@@ -66,7 +66,9 @@ pub const NodeStreamIoPipe = struct {
         defer Builtins.release(frame.args);
         const cb = Builtins.arg(frame.args, 0);
         const combined = concatAndClearChunks(frame.env[0].asCol());
-        const is_decompress = comptime (mode == .gunzip or mode == .inflate or mode == .inflate_raw or mode == .unzip or mode == .zstd_decompress);
+        const is_decompress =
+            comptime (mode == .gunzip or mode == .inflate or
+                mode == .inflate_raw or mode == .unzip or mode == .zstd_decompress);
 
         if (comptime is_decompress) {
             if (combined.asCol().data.bytes.?.len == 0) {
@@ -123,18 +125,33 @@ pub const NodeStreamIoPipe = struct {
         const is_compress = comptime (mode == .gzip or mode == .deflate or mode == .deflate_raw);
         if (comptime is_compress) {
             if (NodeZlib.parseCompressOptions(opts_arg) == null) return .undef;
-        } else if (!opts_arg.isUndef() and !opts_arg.isNil() and (!opts_arg.isCol() or opts_arg.asCol().kind != .object)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+        } else if (!opts_arg.isUndef() and
+            !opts_arg.isNil() and
+            (!opts_arg.isCol() or opts_arg.asCol().kind != .object))
+        {
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
         }
         var enc: ?BufferEncoding = null;
         if (opts_arg.isCol() and opts_arg.asCol().kind == .object) {
             if (opts_arg.asCol().lookup("encoding")) |sl| {
                 if (!sl.*.isUndef() and !sl.*.isNil()) {
-                    enc = BufferBuiltin.parseEncoding(sl.*) orelse return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
+                    enc = BufferBuiltin.parseEncoding(sl.*) orelse
+                        return RtHelpers.throwCodeError(
+                            "TypeError",
+                            "ERR_UNKNOWN_ENCODING",
+                            "Unknown encoding",
+                        );
                 }
             }
         }
-        const saved_opts: V = if (comptime is_compress) extractLevelOpt(opts_arg) else .undef;
+        const saved_opts: V = b147: {
+            if (comptime is_compress) break :b147 extractLevelOpt(opts_arg);
+            break :b147 .undef;
+        };
         defer saved_opts.drop();
         const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
         s.* = .{ .role = .transform, .encoding = enc };

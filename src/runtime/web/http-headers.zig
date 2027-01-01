@@ -45,7 +45,13 @@ pub const HeadersObject = struct {
     }
 
     fn appendRaw(self: *HeadersObject, name: []const u8, value: []const u8) void {
-        self.entries.append(allocator, .{ .name = allocator.dupe(u8, name) catch @panic("out of memory"), .value = allocator.dupe(u8, value) catch @panic("out of memory") }) catch @panic("out of memory");
+        self.entries.append(
+            allocator,
+            .{ .name = allocator.dupe(u8, name) catch @panic("out of memory"), .value = allocator.dupe(
+                u8,
+                value,
+            ) catch @panic("out of memory") },
+        ) catch @panic("out of memory");
     }
 
     fn clone(self: *const HeadersObject) *HeadersObject {
@@ -130,7 +136,10 @@ pub const HeadersObject = struct {
             found = true;
         }
 
-        return if (found) out.toOwnedSlice(allocator) catch @panic("out of memory") else null;
+        return if (found)
+            out.toOwnedSlice(allocator) catch @panic("out of memory")
+        else
+            null;
     }
 
     fn hasName(self: *const HeadersObject, name: []const u8) bool {
@@ -154,7 +163,11 @@ pub const HeadersObject = struct {
                 var merged = false;
                 for (pairs.items) |*p| {
                     if (!eq(u8, p.name, e.name)) continue;
-                    const joined = std.mem.concat(allocator, u8, &.{ p.value, ", ", e.value }) catch @panic("out of memory");
+                    const joined = std.mem.concat(
+                        allocator,
+                        u8,
+                        &.{ p.value, ", ", e.value },
+                    ) catch @panic("out of memory");
                     allocator.free(p.value);
                     p.value = joined;
                     merged = true;
@@ -165,7 +178,10 @@ pub const HeadersObject = struct {
             }
 
             const val = allocator.dupe(u8, e.value) catch @panic("out of memory");
-            pairs.append(allocator, .{ .name = e.name, .value = val, .order = idx }) catch @panic("out of memory");
+            pairs.append(
+                allocator,
+                .{ .name = e.name, .value = val, .order = idx },
+            ) catch @panic("out of memory");
         }
 
         std.mem.sort(SortPair, pairs.items, {}, lessPair);
@@ -212,7 +228,10 @@ pub const HeadersObject = struct {
         defer allocator.free(k);
         const v = RtHelpers.toWebString(vals[1]);
         defer allocator.free(v);
-        return if (self.appendChecked(k, v)) true else HttpBody.failType("Invalid header name or value");
+        return if (self.appendChecked(k, v))
+            true
+        else
+            HttpBody.failType("Invalid header name or value");
     }
 
     fn initFromValue(self: *HeadersObject, init_v: V) bool {
@@ -282,7 +301,19 @@ pub const HeadersBuiltin = struct {
 
     fn getProperty(h: *const HeadersObject, name: []const u8) V {
         _ = h;
-        const members = [_][]const u8{ "append", "delete", "get", "getSetCookie", "has", "set", "keys", "values", "entries", "forEach" };
+        const members =
+            [_][]const u8{
+                "append",
+                "delete",
+                "get",
+                "getSetCookie",
+                "has",
+                "set",
+                "keys",
+                "values",
+                "entries",
+                "forEach",
+            };
         for (members) |m| if (eq(u8, name, m)) fail("Headers methods require direct calls");
         return .undef;
     }
@@ -336,8 +367,14 @@ pub const HeadersBuiltin = struct {
             defer allocator.free(k);
             const v = RtHelpers.toWebString(args[1]);
             defer allocator.free(v);
-            const ok = if (comptime eq(u8, name, "append")) h.appendChecked(k, v) else h.setChecked(k, v);
-            return if (ok) .undef else Flow.throwError("TypeError", "Invalid header name or value");
+            const ok = if (comptime eq(u8, name, "append"))
+                h.appendChecked(k, v)
+            else
+                h.setChecked(k, v);
+            return if (ok)
+                .undef
+            else
+                Flow.throwError("TypeError", "Invalid header name or value");
         }
 
         if (comptime eq(u8, name, "delete")) {
@@ -352,7 +389,10 @@ pub const HeadersBuiltin = struct {
             const k = readValidName(args) orelse return .undef;
             defer allocator.free(k);
             if (comptime eq(u8, name, "has")) return boolean(h.hasName(k));
-            return if (h.getJoined(k)) |val| String.adopt(val) else V.nil;
+            return if (h.getJoined(k)) |val|
+                String.adopt(val)
+            else
+                V.nil;
         }
 
         if (comptime eq(u8, name, "getSetCookie")) {
@@ -368,7 +408,12 @@ pub const HeadersBuiltin = struct {
         }
 
         if (comptime eq(u8, name, "keys") or eq(u8, name, "values") or eq(u8, name, "entries")) {
-            const mode: IterMode = if (comptime eq(u8, name, "keys")) .keys else if (comptime eq(u8, name, "values")) .values else .entries;
+            const mode: IterMode = if (comptime eq(u8, name, "keys"))
+                .keys
+            else if (comptime eq(u8, name, "values"))
+                .values
+            else
+                .entries;
             const arr = h.makePairsArray(mode);
             defer arr.drop();
             return Collection.makeIterator(arr.asCol(), .values);

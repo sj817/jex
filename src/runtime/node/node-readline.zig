@@ -36,7 +36,13 @@ pub const NodeReadline = struct {
 
         return switch (v.asCol().kind) {
             .node_stream => v.asCol().data.node_stream.?.isReadable(),
-            .child_stream => if (comptime feat.child_proc) v.asCol().data.child_stream.?.kind != .stdin else false,
+            .child_stream => cs_blk: {
+                if (comptime feat.child_proc) {
+                    break :cs_blk v.asCol().data.child_stream.?.kind != .stdin;
+                }
+
+                break :cs_blk false;
+            },
             .net_socket => feat.net,
             else => false,
         };
@@ -47,7 +53,13 @@ pub const NodeReadline = struct {
 
         return switch (v.asCol().kind) {
             .node_stream => v.asCol().data.node_stream.?.isWritable(),
-            .child_stream => if (comptime feat.child_proc) v.asCol().data.child_stream.?.kind == .stdin else false,
+            .child_stream => cs_blk: {
+                if (comptime feat.child_proc) {
+                    break :cs_blk v.asCol().data.child_stream.?.kind == .stdin;
+                }
+
+                break :cs_blk false;
+            },
             .net_socket => feat.net,
             else => false,
         };
@@ -58,8 +70,11 @@ pub const NodeReadline = struct {
         output: ?*Collection,
     } {
         const a0 = Builtins.arg(args, 0);
+
         var input_v: V = .undef;
+
         var output_v: V = .undef;
+
         if (a0.isCol() and a0.asCol().kind == .object) {
             if (a0.asCol().lookup("input")) |sl| input_v = sl.*;
             if (a0.asCol().lookup("output")) |sl| output_v = sl.*;
@@ -67,15 +82,25 @@ pub const NodeReadline = struct {
             input_v = a0;
             output_v = Builtins.arg(args, 1);
         }
+
         if (!isReadableInput(input_v)) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"input\" argument must be a readable stream");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"input\" argument must be a readable stream",
+            );
 
             return null;
         }
+
         var out_col: ?*Collection = null;
         if (!output_v.isUndef() and !output_v.isNil()) {
             if (!isWritableOutput(output_v)) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"output\" argument must be a writable stream");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"output\" argument must be a writable stream",
+                );
 
                 return null;
             }
@@ -91,7 +116,11 @@ pub const NodeReadline = struct {
         if (rl.pending_questions.items.len > 0) {
             const q = rl.pending_questions.orderedRemove(0);
             defer q.target.drop();
-            if (q.is_promise) PromiseBuiltin.resolvePromise(q.target.asCol(), line_v) else q.target.asCall().call(&.{line_v}).drop();
+            if (q.is_promise) {
+                PromiseBuiltin.resolvePromise(q.target.asCol(), line_v);
+            } else {
+                q.target.asCall().call(&.{line_v}).drop();
+            }
             if (pending == null) Microtasks.drainTick();
             return;
         }
@@ -116,7 +145,10 @@ pub const NodeReadline = struct {
             }
             if (b == '\r' or b == '\n') {
                 if (b == '\r') rl.pending_cr = true;
-                const line_bytes: []const u8 = if (rl.buf.items.len == 0) "" else rl.buf.toOwnedSlice(allocator) catch @panic("out of memory");
+                const line_bytes: []const u8 = b131: {
+                    if (rl.buf.items.len == 0) break :b131 "";
+                    break :b131 rl.buf.toOwnedSlice(allocator) catch @panic("out of memory");
+                };
                 defer if (line_bytes.len > 0) allocator.free(line_bytes);
                 deliverLine(rl_col, line_bytes);
                 i += 1;
@@ -148,7 +180,10 @@ pub const NodeReadline = struct {
         defer pending_q.deinit(allocator);
         for (pending_q.items) |q| {
             if (q.is_promise) {
-                PromiseBuiltin.rejectPromise(q.target.asCol(), NodeStream.makeCodeError("Error", "ERR_USE_AFTER_CLOSE", "readline was closed"));
+                PromiseBuiltin.rejectPromise(
+                    q.target.asCol(),
+                    NodeStream.makeCodeError("Error", "ERR_USE_AFTER_CLOSE", "readline was closed"),
+                );
             }
             q.target.drop();
         }
@@ -275,8 +310,16 @@ pub const NodeReadline = struct {
         defer text_v.drop();
         switch (out_col.kind) {
             .node_stream => _ = NodeStreamOps.writeChunk(out_col, text_v, .undef, null),
-            .net_socket => if (comptime feat.net) NodeNet.socketMethod("write", V.makeCol(out_col), &.{text_v}).drop(),
-            .child_stream => if (comptime feat.child_proc) NodeChildProcess.streamMethod("write", V.makeCol(out_col), &.{text_v}).drop(),
+            .net_socket => if (comptime feat.net) NodeNet.socketMethod(
+                "write",
+                V.makeCol(out_col),
+                &.{text_v},
+            ).drop(),
+            .child_stream => if (comptime feat.child_proc) NodeChildProcess.streamMethod(
+                "write",
+                V.makeCol(out_col),
+                &.{text_v},
+            ).drop(),
             else => {},
         }
     }
@@ -309,16 +352,31 @@ pub const NodeReadline = struct {
         } else if (BinaryViews.extractBytes(data)) |raw| {
             feedBytes(base.asCol(), raw);
         } else {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"data\" argument must be of type string or an instance of Buffer or Uint8Array");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"data\" argument must be of type string or an instance of Buffer or Uint8Array",
+            );
         }
         return .undef;
     }
 
     fn writeQuery(out_col: ?*Collection, query_v: V) void {
         const out = out_col orelse return;
-        const owned_q: ?[]u8 = if (query_v.isUndef() or query_v.isStr()) null else RtHelpers.toWebString(query_v);
+        const owned_q: ?[]u8 = b346: {
+            if (query_v.isUndef() or query_v.isStr()) break :b346 null;
+            break :b346 RtHelpers.toWebString(query_v);
+        };
         defer if (owned_q) |q| allocator.free(q);
-        const q_bytes: []const u8 = if (owned_q) |q| q else if (query_v.isStr()) query_v.asStr().bytes else "";
+        const q_bytes: []const u8 = b354: {
+            if (owned_q) |q| {
+                break :b354 q;
+            } else if (query_v.isStr()) {
+                break :b354 query_v.asStr().bytes;
+            } else {
+                break :b354;
+            }
+        };
         writeToOutput(out, q_bytes);
     }
 
@@ -330,12 +388,18 @@ pub const NodeReadline = struct {
         if (rl.is_promises) {
             const p = Collection.makePromise();
             if (rl.closed) {
-                PromiseBuiltin.rejectPromise(p.asCol(), NodeStream.makeCodeError("Error", "ERR_USE_AFTER_CLOSE", "readline was closed"));
+                PromiseBuiltin.rejectPromise(
+                    p.asCol(),
+                    NodeStream.makeCodeError("Error", "ERR_USE_AFTER_CLOSE", "readline was closed"),
+                );
                 return p;
             }
             if (a1.isCol() and a1.asCol().kind == .object) {
                 if (a1.asCol().lookup("signal")) |sl| {
-                    if (sl.*.isCol() and sl.asCol().kind == .abort_signal and sl.asCol().data.abort_signal.?.aborted) {
+                    if (sl.*.isCol() and
+                        sl.asCol().kind == .abort_signal and
+                        sl.asCol().data.abort_signal.?.aborted)
+                    {
                         PromiseBuiltin.rejectPromise(p.asCol(), sl.asCol().data.abort_signal.?.reason.read());
                         return p;
                     }
@@ -347,17 +411,31 @@ pub const NodeReadline = struct {
                 return p;
             }
             if (rl.paused) setPaused(base.asCol(), false);
-            rl.pending_questions.append(allocator, .{ .target = p.read(), .is_promise = true }) catch @panic("out of memory");
+            rl.pending_questions.append(allocator, .{ .target = p.read(), .is_promise = true }) catch
+                @panic("out of memory");
             return p;
         }
-        const cb = if (a1.isCall()) a1 else if (a2.isCall()) a2 else return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+        const cb = b390: {
+            if (a1.isCall()) {
+                break :b390 a1;
+            } else if (a2.isCall()) {
+                break :b390 a2;
+            } else {
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"callback\" argument must be of type function",
+                );
+            }
+        };
         if (rl.closed) {
             return RtHelpers.throwCodeError("Error", "ERR_USE_AFTER_CLOSE", "readline was closed");
         }
         writeQuery(rl.output_col, query_v);
         if (pending != null) return .undef;
         if (rl.paused) setPaused(base.asCol(), false);
-        rl.pending_questions.append(allocator, .{ .target = cb.read(), .is_promise = false }) catch @panic("out of memory");
+        rl.pending_questions.append(allocator, .{ .target = cb.read(), .is_promise = false }) catch
+            @panic("out of memory");
         return .undef;
     }
 
@@ -365,7 +443,9 @@ pub const NodeReadline = struct {
         const rl = base.asCol().data.readline.?;
         if (comptime eq(u8, name, "removeAllListeners")) {
             const ev = Builtins.arg(args, 0);
-            if (ev.isUndef()) rl.clearListeners() else if (ev.isStr()) {
+            if (ev.isUndef()) {
+                rl.clearListeners();
+            } else if (ev.isStr()) {
                 for (ReadlineObj.ev_names, 0..) |nm, i| {
                     if (eq(u8, ev.asStr().bytes, nm)) rl.listeners[i].clear();
                 }
@@ -378,14 +458,33 @@ pub const NodeReadline = struct {
             return Flow.throwError("TypeError", "Event listener requires event name and callback");
         }
         for (ReadlineObj.ev_names, 0..) |nm, i| if (eq(u8, ev.asStr().bytes, nm)) {
-            if (comptime eq(u8, name, "on") or eq(u8, name, "addListener")) rl.listeners[i].add(cb, false) else if (comptime eq(u8, name, "once")) rl.listeners[i].add(cb, true) else rl.listeners[i].remove(cb);
+            if (comptime eq(u8, name, "on") or eq(u8, name, "addListener")) {
+                rl.listeners[i].add(cb, false);
+            } else if (comptime eq(u8, name, "once")) {
+                rl.listeners[i].add(cb, true);
+            } else {
+                rl.listeners[i].remove(cb);
+            }
         };
         return base.read();
     }
 
     fn getProperty(rl: *const ReadlineObj, name: []const u8) V {
         if (eq(u8, name, "line")) return RtHelpers.makeStr(rl.buf.items);
-        const members = [_][]const u8{ "on", "addListener", "once", "off", "removeListener", "removeAllListeners", "close", "pause", "resume", "write", "question" };
+        const members =
+            [_][]const u8{
+                "on",
+                "addListener",
+                "once",
+                "off",
+                "removeListener",
+                "removeAllListeners",
+                "close",
+                "pause",
+                "resume",
+                "write",
+                "question",
+            };
         for (members) |m| {
             if (eq(u8, name, m)) fail("readline.Interface methods require direct calls");
         }
@@ -393,7 +492,16 @@ pub const NodeReadline = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        if (comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "off") or eq(u8, name, "removeListener") or eq(u8, name, "removeAllListeners")) {
+        if (comptime eq(u8, name, "on") or eq(u8, name, "addListener") or
+            eq(u8, name, "once") or eq(u8, name, "off") or eq(
+            u8,
+            name,
+            "removeListener",
+        ) or eq(
+            u8,
+            name,
+            "removeAllListeners",
+        )) {
             return listenerOp(name, base, args);
         }
         if (comptime eq(u8, name, "close")) {

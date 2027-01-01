@@ -44,7 +44,10 @@ pub const DisposableStackOps = struct {
         defer Builtins.release(frame.args);
 
         const st = frame.env[0].asCol();
-        const msg = if (is_async) "Cannot add values to a disposed AsyncDisposableStack" else "Cannot add values to a disposed DisposableStack";
+        const msg = if (is_async)
+            "Cannot add values to a disposed AsyncDisposableStack"
+        else
+            "Cannot add values to a disposed DisposableStack";
         if (st.items[0].asBool()) return Flow.throwError("ReferenceError", msg);
         const checked = Es2025Disposable.checkDisposable(Builtins.arg(frame.args, 0).read(), is_async);
         if (pending != null) {
@@ -100,7 +103,10 @@ pub const DisposableStackOps = struct {
         defer Builtins.release(frame.args);
 
         const st = frame.env[0].asCol();
-        const msg = if (is_async) "Cannot move elements from a disposed AsyncDisposableStack" else "Cannot move elements from a disposed DisposableStack";
+        const msg = if (is_async)
+            "Cannot move elements from a disposed AsyncDisposableStack"
+        else
+            "Cannot move elements from a disposed DisposableStack";
         if (st.items[0].asBool()) return Flow.throwError("ReferenceError", msg);
         const old_entries = st.items[1];
         st.items[1] = Collection.make(true, &.{});
@@ -143,7 +149,10 @@ pub const DisposableStackOps = struct {
 
             if (pending != null) {
                 const de = Flow.caught();
-                cur_err = if (cur_err) |prior| Es2025Disposable.combineSuppressed(de, prior) else de;
+                cur_err = if (cur_err) |prior|
+                    Es2025Disposable.combineSuppressed(de, prior)
+                else
+                    de;
             }
         }
 
@@ -255,7 +264,13 @@ pub const DisposableStackOps = struct {
         }
 
         const out_p = Collection.makePromise();
-        const ctx_v = Collection.make(true, &.{ entries, Builtins.size(len), .undef, boolean(false), out_p.read() });
+        const ctx_v = Collection.make(true, &.{
+            entries,
+            Builtins.size(len),
+            .undef,
+            boolean(false),
+            out_p.read(),
+        });
         asyncAdvance(ctx_v);
         return out_p;
     }
@@ -264,14 +279,18 @@ pub const DisposableStackOps = struct {
         const st = Collection.make(true, &.{ boolean(false), entries });
         defer st.drop();
 
-        const disp_fn = Callable.make(if (is_async) disposeAsyncThunk else disposeSyncThunk, 0, 0, &.{st.read()});
-        const tag_v = str(if (is_async) "AsyncDisposableStack" else "DisposableStack");
+        const disp_cb = if (is_async) disposeAsyncThunk else disposeSyncThunk;
+        const disp_fn = Callable.make(disp_cb, 0, 0, &.{st.read()});
+        const tag_name = if (is_async) "AsyncDisposableStack" else "DisposableStack";
+        const tag_v = str(tag_name);
         const disp_key = str(if (is_async) "disposeAsync" else "dispose");
         const get_disposed = Callable.make(getDisposedThunk, 0, 0, &.{st.read()});
-        const use_fn = Callable.make(if (is_async) useAsyncThunk else useSyncThunk, 1, 0, &.{st.read()});
+        const use_cb = if (is_async) useAsyncThunk else useSyncThunk;
+        const use_fn = Callable.make(use_cb, 1, 0, &.{st.read()});
         const adopt_fn = Callable.make(adoptThunk, 2, 0, &.{st.read()});
         const defer_fn = Callable.make(deferThunk, 1, 0, &.{st.read()});
-        const move_fn = Callable.make(if (is_async) moveAsyncThunk else moveSyncThunk, 0, 0, &.{st.read()});
+        const move_cb = if (is_async) moveAsyncThunk else moveSyncThunk;
+        const move_fn = Callable.make(move_cb, 0, 0, &.{st.read()});
         if (comptime feat.symbol) {
             const sym = if (is_async)
                 SymbolRuntime.makeWellKnown(SymbolRuntime.ASYNC_DISPOSE_ID, "Symbol.asyncDispose")

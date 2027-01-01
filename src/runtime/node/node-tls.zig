@@ -1,4 +1,5 @@
-// Native node:tls runtime: reusable TlsStream (Zig std.crypto.tls.Client), TlsSocketObj, and rootCertificates.
+// Native node:tls runtime: reusable TlsStream (Zig std.crypto.tls.Client), TlsSocketObj,
+// and rootCertificates.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -44,13 +45,15 @@ pub const TlsStream = struct {
         var count: usize = 0;
         while (std.mem.indexOf(u8, pem[pos..], begin_tag)) |b_rel| {
             const body_start = pos + b_rel + begin_tag.len;
-            const e_rel = std.mem.indexOf(u8, pem[body_start..], end_tag) orelse return error.InvalidCertificate;
+            const e_rel = std.mem.indexOf(u8, pem[body_start..], end_tag) orelse
+                return error.InvalidCertificate;
             const encoded = std.mem.trim(u8, pem[body_start .. body_start + e_rel], " \t\r\n");
             pos = body_start + e_rel + end_tag.len;
             if (encoded.len == 0) return error.InvalidCertificate;
             try bundle.bytes.ensureUnusedCapacity(work_alloc, dec.calcSizeUpperBound(encoded.len) + 3);
             const start: u32 = @intCast(bundle.bytes.items.len);
-            const written = dec.decode(bundle.bytes.allocatedSlice()[start..], encoded) catch return error.InvalidCertificate;
+            const written = dec.decode(bundle.bytes.allocatedSlice()[start..], encoded) catch
+                return error.InvalidCertificate;
             if (written < 2) return error.InvalidCertificate;
             bundle.bytes.items.len += written;
             bundle.parseCert(work_alloc, start, now_sec) catch |err| {
@@ -62,7 +65,13 @@ pub const TlsStream = struct {
         if (count == 0) return error.InvalidCertificate;
     }
 
-    fn connect(host: []const u8, port: u16, servername: []const u8, reject_unauthorized: bool, ca_pem: ?[]const u8) !*TlsStream {
+    fn connect(
+        host: []const u8,
+        port: u16,
+        servername: []const u8,
+        reject_unauthorized: bool,
+        ca_pem: ?[]const u8,
+    ) !*TlsStream {
         const addr = try resolveHostIp(host, port, null);
         const tcp = try addr.connect(global_io, .{ .mode = .stream, .protocol = .tcp });
         errdefer tcp.close(global_io);
@@ -87,13 +96,32 @@ pub const TlsStream = struct {
         errdefer self.ca_bundle.deinit(work_alloc);
         const now = std.Io.Clock.real.now(global_io);
         if (reject_unauthorized) {
-            if (ca_pem) |pem| try addPemToBundle(&self.ca_bundle, pem, now.toSeconds()) else try self.ca_bundle.rescan(work_alloc, global_io, now);
+            if (ca_pem) |pem| {
+                try addPemToBundle(&self.ca_bundle, pem, now.toSeconds());
+            } else {
+                try self.ca_bundle.rescan(work_alloc, global_io, now);
+            }
         }
         var entropy: [std.crypto.tls.Client.Options.entropy_len]u8 = undefined;
         NodeCrypto.fillRandom(&entropy);
-        self.client = std.crypto.tls.Client.init(&self.stream_reader.interface, &self.stream_writer.interface, .{
-            .host = if (reject_unauthorized and servername.len > 0) .{ .explicit = servername } else .no_verification,
-            .ca = if (reject_unauthorized) .{ .bundle = .{ .gpa = work_alloc, .io = global_io, .lock = &self.ca_lock, .bundle = &self.ca_bundle } } else .no_verification,
+        const host_cfg: std.crypto.tls.Client.Host = if (reject_unauthorized and servername.len > 0)
+            .{ .explicit = servername }
+        else
+            .no_verification;
+        const ca_cfg: std.crypto.tls.Client.CaBundle = if (reject_unauthorized)
+            .{ .bundle = .{
+                .gpa = work_alloc,
+                .io = global_io,
+                .lock = &self.ca_lock,
+                .bundle = &self.ca_bundle,
+            } }
+        else
+            .no_verification;
+        const rdr = &self.stream_reader.interface;
+        const wr = &self.stream_writer.interface;
+        self.client = std.crypto.tls.Client.init(rdr, wr, .{
+            .host = host_cfg,
+            .ca = ca_cfg,
             .read_buffer = self.tls_read_buf,
             .write_buffer = self.tls_write_buf,
             .entropy = &entropy,
@@ -122,9 +150,11 @@ pub const TlsStream = struct {
 
     fn writeAll(self: *TlsStream, data: []const u8) !void {
         if (data.len == 0) return;
-        self.client.writer.writeAll(data) catch return self.stream_writer.err orelse error.ConnectionResetByPeer;
+        self.client.writer.writeAll(data) catch return self.stream_writer.err orelse
+            error.ConnectionResetByPeer;
         self.client.writer.flush() catch return self.stream_writer.err orelse error.ConnectionResetByPeer;
-        self.stream_writer.interface.flush() catch return self.stream_writer.err orelse error.ConnectionResetByPeer;
+        self.stream_writer.interface.flush() catch return self.stream_writer.err orelse
+            error.ConnectionResetByPeer;
     }
 
     fn endWrite(self: *TlsStream) void {
@@ -147,7 +177,17 @@ pub const TlsStream = struct {
 
     fn protocolName(self: *const TlsStream) []const u8 {
         const v = self.client.tls_version;
-        return if (v == .tls_1_3) "TLSv1.3" else if (v == .tls_1_2) "TLSv1.2" else if (v == .tls_1_1) "TLSv1.1" else if (v == .tls_1_0) "TLSv1" else "TLSv1.3";
+        if (v == .tls_1_3) {
+            return "TLSv1.3";
+        } else if (v == .tls_1_2) {
+            return "TLSv1.2";
+        } else if (v == .tls_1_1) {
+            return "TLSv1.1";
+        } else if (v == .tls_1_0) {
+            return "TLSv1";
+        } else {
+            return "TLSv1.3";
+        }
     }
 };
 
@@ -206,11 +246,18 @@ pub const TlsSocketObj = struct {
     }
 
     fn reaches(self: *const TlsSocketObj, target: *Collection) bool {
-        return (if (self.pending_err.storage()) |n| n.reaches(target) else false) or NetEventList.reachesAll(&self.listeners, target);
+        return (if (self.pending_err.storage()) |n| n.reaches(target) else false) or
+            NetEventList.reachesAll(&self.listeners, target);
     }
 
     fn readyStateStr(self: *const TlsSocketObj) []const u8 {
-        return if (self.f.connecting) "opening" else if (!self.f.destroyed and (self.f.readable or self.f.writable)) "open" else "closed";
+        if (self.f.connecting) {
+            return "opening";
+        } else if (!self.f.destroyed and (self.f.readable or self.f.writable)) {
+            return "open";
+        } else {
+            return "closed";
+        }
     }
 
     fn markClosed(self: *TlsSocketObj) void {
@@ -230,8 +277,22 @@ pub const TlsSocketObj = struct {
             error.CertificateHostMismatch => .{ .code = "ERR_TLS_CERT_ALTNAME_INVALID", .is_auth = true },
             error.CertificateExpired => .{ .code = "CERT_HAS_EXPIRED", .is_auth = true },
             error.CertificateNotYetValid => .{ .code = "CERT_NOT_YET_VALID", .is_auth = true },
-            error.CertificateIssuerMismatch, error.CertificateIssuerNotFound, error.TlsCertificateNotVerified, error.CertificateSignatureInvalid, error.InvalidCertificate => .{ .code = "UNABLE_TO_VERIFY_LEAF_SIGNATURE", .is_auth = true },
-            error.TlsAlert, error.TlsUnexpectedMessage, error.TlsIllegalParameter, error.TlsBadRecordMac, error.TlsDecodeError, error.TlsDecryptError, error.TlsDecryptFailure, error.TlsRecordOverflow, error.TlsConnectionTruncated => .{ .code = "ERR_SSL_TLS_ERROR", .is_auth = false },
+            error.CertificateIssuerMismatch,
+            error.CertificateIssuerNotFound,
+            error.TlsCertificateNotVerified,
+            error.CertificateSignatureInvalid,
+            error.InvalidCertificate,
+            => .{ .code = "UNABLE_TO_VERIFY_LEAF_SIGNATURE", .is_auth = true },
+            error.TlsAlert,
+            error.TlsUnexpectedMessage,
+            error.TlsIllegalParameter,
+            error.TlsBadRecordMac,
+            error.TlsDecodeError,
+            error.TlsDecryptError,
+            error.TlsDecryptFailure,
+            error.TlsRecordOverflow,
+            error.TlsConnectionTruncated,
+            => .{ .code = "ERR_SSL_TLS_ERROR", .is_auth = false },
             else => .{ .code = mapNetErr(err), .is_auth = false },
         };
     }
@@ -244,7 +305,12 @@ pub const TlsSocketObj = struct {
         self.err_code = m.code;
         self.err_syscall = syscall;
         self.err_is_auth = m.is_auth;
-        self.err_msg = std.fmt.allocPrint(work_alloc, "{s} {s} ({s})", .{ syscall, m.code, @errorName(err) }) catch @panic("out of memory");
+        self.err_msg = std.fmt.allocPrint(
+            work_alloc,
+            "{s} {s} ({s})",
+            .{ syscall, m.code, @errorName(err) },
+        ) catch
+            @panic("out of memory");
     }
 
     fn requestStop(self: *TlsSocketObj) void {
@@ -285,7 +351,11 @@ pub const TlsSocketObj = struct {
     fn flushBuffered(self: *TlsSocketObj) void {
         while (self.buffered_in.items.len > 0 and pending == null and self.listeners[1].items.items.len > 0) {
             const raw = self.buffered_in.orderedRemove(0);
-            const v = if (self.encoding) |e| BufferBuiltin.decodeBytes(raw, e) else BufferBuiltin.makeFromRaw(raw, true);
+            const v =
+                if (self.encoding) |e|
+                    BufferBuiltin.decodeBytes(raw, e)
+                else
+                    BufferBuiltin.makeFromRaw(raw, true);
             if (self.encoding != null) allocator.free(raw);
             defer v.drop();
             self.listeners[1].emit(&.{v});
@@ -294,10 +364,17 @@ pub const TlsSocketObj = struct {
 
     fn workerRun(sock: *TlsSocketObj) void {
         defer sock.reader_done.store(true, .release);
-        const ts = TlsStream.connect(sock.target_host, sock.target_port, sock.servername, sock.f.reject_unauth, if (sock.f.has_ca) sock.ca_pem else null) catch |err| {
-            if (!sock.stopping.load(.acquire)) sock.setError("connect", err);
-            return;
-        };
+        const ts = TlsStream.connect(
+            sock.target_host,
+            sock.target_port,
+            sock.servername,
+            sock.f.reject_unauth,
+            if (sock.f.has_ca) sock.ca_pem else null,
+        ) catch |err|
+            {
+                if (!sock.stopping.load(.acquire)) sock.setError("connect", err);
+                return;
+            };
         sock.io_mutex.lockUncancelable(global_io);
         if (sock.stopping.load(.acquire)) {
             sock.io_mutex.unlock(global_io);

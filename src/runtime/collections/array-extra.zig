@@ -57,8 +57,16 @@ pub const ArrayExtra = struct {
     }
 
     fn flat(a: *Collection, args: []const V) V {
-        const raw = if (args.len == 0 or args[0].isUndef()) 1.0 else Builtins.integer(args[0]);
-        const depth: usize = if (raw <= 0) 0 else if (!std.math.isFinite(raw)) 512 else @intFromFloat(@min(raw, 512.0));
+        const raw = if (args.len == 0 or args[0].isUndef())
+            1.0
+        else
+            Builtins.integer(args[0]);
+        const depth: usize = if (raw <= 0)
+            0
+        else if (!std.math.isFinite(raw))
+            512
+        else
+            @intFromFloat(@min(raw, 512.0));
         var pack: Pack = .{};
         defer pack.free();
 
@@ -145,7 +153,8 @@ pub const ArrayExtra = struct {
 
             const pass = res.truth();
             if (pass) {
-                return if (comptime eq(u8, name, "findLast")) item.read() else Builtins.size(k);
+                if (comptime eq(u8, name, "findLast")) return item.read();
+                return Builtins.size(k);
             }
         }
 
@@ -177,7 +186,9 @@ pub const ArrayExtra = struct {
 
             if (pending != null) return null;
             const n = res.number();
-            return if (n < 0) -1 else if (n > 0) 1 else 0;
+            if (n < 0) return -1;
+            if (n > 0) return 1;
+            return 0;
         }
 
         var bx: [64]u8 = undefined;
@@ -241,10 +252,15 @@ pub const ArrayExtra = struct {
     fn sortArray(base: V, a: *Collection, args: []const V, in_place: bool) V {
         if (in_place and !use_arc) fail("array mutation requires ARC");
         const cmp_arg = Builtins.arg(args, 0);
-        const cmp: ?Callable = if (cmp_arg.isUndef()) null else if (cmp_arg.isCall())
+        const cmp: ?Callable = if (cmp_arg.isUndef())
+            null
+        else if (cmp_arg.isCall())
             cmp_arg.asCall()
         else
-            return Flow.throwError("TypeError", "The comparison function must be either a function or undefined");
+            return Flow.throwError(
+                "TypeError",
+                "The comparison function must be either a function or undefined",
+            );
         var defined: std.ArrayList(V) = .empty;
         defer defined.deinit(allocator);
 
@@ -299,9 +315,16 @@ pub const ArrayExtra = struct {
 
     fn spliceParams(len: usize, args: []const V) struct { start: usize, del: usize, ins: []const V } {
         const start = Builtins.position(Builtins.arg(args, 0), len, 0, true);
-        const del: usize = if (args.len == 0) 0 else if (args.len == 1) len - start else blk: {
+        const del: usize = if (args.len == 0)
+            0
+        else if (args.len == 1)
+            len - start
+        else blk: {
             const raw = Builtins.integer(args[1]);
-            break :blk if (raw <= 0) 0 else if (!std.math.isFinite(raw) or raw >= @as(f64, @floatFromInt(len - start))) len - start else @intFromFloat(raw);
+            const rem = len - start;
+            if (raw <= 0) break :blk 0;
+            if (!std.math.isFinite(raw) or raw >= @as(f64, @floatFromInt(rem))) break :blk rem;
+            break :blk @intFromFloat(raw);
         };
         const ins: []const V = if (args.len > 2) args[2..] else &.{};
         return .{ .start = start, .del = del, .ins = ins };
@@ -432,7 +455,10 @@ pub const ArrayExtra = struct {
         var pack: Pack = .{};
         defer pack.free();
 
-        for (a.items, 0..) |v, i| pack.add(if (i == target) val.read() else v.read());
+        for (a.items, 0..) |v, i| {
+            const next = if (i == target) val.read() else v.read();
+            pack.add(next);
+        }
         return Collection.make(true, pack.values.items);
     }
 

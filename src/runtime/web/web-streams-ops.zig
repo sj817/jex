@@ -1,4 +1,5 @@
-// Native WHATWG Web Streams operations: reader/writer/controller ops, writable pump, transform hooks, pipeTo, pipeThrough, and tee.
+// Native WHATWG Web Streams operations: reader/writer/controller ops, writable pump, transform
+// hooks, pipeTo, pipeThrough, and tee.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const BufferBuiltin = _zls.BufferBuiltin;
@@ -97,7 +98,11 @@ pub const WebStreamOps = struct {
         defer Builtins.release(frame.args);
         const rs_col = frame.env[0].asCol();
         if (frame.env[1].isCall()) {
-            return wrapTransformResult(rs_col, frame.env[1].asCall().call(&.{WebStreams.makeController(.t_ctrl, rs_col)}), true);
+            return wrapTransformResult(
+                rs_col,
+                frame.env[1].asCall().call(&.{WebStreams.makeController(.t_ctrl, rs_col)}),
+                true,
+            );
         }
 
         WebStreams.requestCloseReadable(rs_col.data.web_stream.?);
@@ -139,7 +144,10 @@ pub const WebStreamOps = struct {
 
     fn pipeAfterErr(frame: Frame) V {
         defer Builtins.release(frame.args);
-        pipeFinish(frame.env[0].asCol(), if (frame.env.len > 1) frame.env[1].read() else null);
+        pipeFinish(frame.env[0].asCol(), if (frame.env.len > 1)
+            frame.env[1].read()
+        else
+            null);
         return .undef;
     }
 
@@ -155,11 +163,19 @@ pub const WebStreamOps = struct {
             return;
         }
 
-        if (st.items[if (abort_writer) @as(usize, 4) else 5].asBool()) {
+        if (st.items[
+            if (abort_writer)
+                @as(usize, 4)
+            else
+                5
+        ].asBool()) {
             return pipeFinish(st, reason);
         }
 
-        const p = if (abort_writer) abortDispatch(st.items[1].asCol(), reason) else cancelDispatch(st.items[0].asCol(), reason);
+        const p = if (abort_writer)
+            abortDispatch(st.items[1].asCol(), reason)
+        else
+            cancelDispatch(st.items[0].asCol(), reason);
         defer p.drop();
         WebStreams.attach2(p.asCol(), pipeAfterErr, pipeAfterErr, &.{ V.makeCol(st), reason });
         reason.drop();
@@ -206,7 +222,11 @@ pub const WebStreamOps = struct {
         const dst = st.items[1].asCol().data.web_stream.?.owner.?.data.web_stream.?;
         if (dst.w_state == .errored) return pipeFailWith(st, dst.w_error.read(), false);
         if (dst.w_state == .closed or dst.w_closing) {
-            return pipeFailWith(st, Flow.makeNamedError("TypeError", str("Cannot pipe to a closed WritableStream")), false);
+            return pipeFailWith(
+                st,
+                Flow.makeNamedError("TypeError", str("Cannot pipe to a closed WritableStream")),
+                false,
+            );
         }
 
         const rp = readerRead(st.items[0].asCol());
@@ -225,7 +245,18 @@ pub const WebStreamOps = struct {
         }
 
         const out_p = Collection.makePromise();
-        const st = Collection.make(true, &.{ reader_v, writer_v, out_p.read(), boolean(NodeStream.optBool(opts, "preventClose", false)), boolean(NodeStream.optBool(opts, "preventAbort", false)), boolean(NodeStream.optBool(opts, "preventCancel", false)), boolean(false) });
+        const st = Collection.make(
+            true,
+            &.{ reader_v, writer_v, out_p.read(), boolean(NodeStream.optBool(
+                opts,
+                "preventClose",
+                false,
+            )), boolean(NodeStream.optBool(opts, "preventAbort", false)), boolean(NodeStream.optBool(
+                opts,
+                "preventCancel",
+                false,
+            )), boolean(false) },
+        );
         defer st.drop();
         pipeStep(st.asCol());
         return out_p;
@@ -234,7 +265,9 @@ pub const WebStreamOps = struct {
     fn pipeTo(src_col: *Collection, args: []const V) V {
         if (src_col.data.web_stream.?.kind != .readable) fail("pipeTo requires ReadableStream");
         const dst = Builtins.arg(args, 0);
-        if (!dst.isCol() or dst.asCol().kind != .web_stream or dst.asCol().data.web_stream.?.kind != .writable) {
+        if (!dst.isCol() or dst.asCol().kind != .web_stream or
+            dst.asCol().data.web_stream.?.kind != .writable)
+        {
             return WebStreams.rejectType("pipeTo destination must be a WritableStream");
         }
 
@@ -245,15 +278,24 @@ pub const WebStreamOps = struct {
         const src = src_col.data.web_stream.?;
         if (src.kind != .readable) fail("pipeThrough requires ReadableStream");
         const pair = Builtins.arg(args, 0);
-        const is_xform = pair.isCol() and pair.asCol().kind == .web_stream and (pair.asCol().data.web_stream.?.kind == .transform or pair.asCol().data.web_stream.?.kind == .compression or pair.asCol().data.web_stream.?.kind == .decompression);
+        const is_xform = pair.isCol() and pair.asCol().kind == .web_stream and
+            (pair.asCol().data.web_stream.?.kind == .transform or
+                pair.asCol().data.web_stream.?.kind == .compression or
+                pair.asCol().data.web_stream.?.kind == .decompression);
         if (!pair.isCol() or (pair.asCol().kind != .object and !is_xform)) {
-            return Flow.throwError("TypeError", "pipeThrough requires a { readable, writable } transform object");
+            return Flow.throwError(
+                "TypeError",
+                "pipeThrough requires a { readable, writable } transform object",
+            );
         }
 
         const r_v = Collection.getBorrowed(pair, str("readable"));
         const w_v = Collection.getBorrowed(pair, str("writable"));
         defer w_v.drop();
-        if (!r_v.isCol() or r_v.asCol().kind != .web_stream or r_v.asCol().data.web_stream.?.kind != .readable or !w_v.isCol() or w_v.asCol().kind != .web_stream or w_v.asCol().data.web_stream.?.kind != .writable) {
+        if (!r_v.isCol() or r_v.asCol().kind != .web_stream or
+            r_v.asCol().data.web_stream.?.kind != .readable or !w_v.isCol() or
+            w_v.asCol().kind != .web_stream or w_v.asCol().data.web_stream.?.kind != .writable)
+        {
             r_v.drop();
             return Flow.throwError("TypeError", "pipeThrough requires valid readable and writable streams");
         }
@@ -265,14 +307,22 @@ pub const WebStreamOps = struct {
 
         const pipe_p = pipeToInternal(src_col, w_v.asCol(), Builtins.arg(args, 1));
         defer pipe_p.drop();
-        PromiseBuiltin.attachReaction(pipe_p.asCol(), .{ .on_rejected = V.makeCall(.{ .code = WebStreams.resolveUndefFn, .arity = 1, .named = 0, .env = null }) });
+        PromiseBuiltin.attachReaction(
+            pipe_p.asCol(),
+            .{ .on_rejected = V.makeCall(
+                .{ .code = WebStreams.resolveUndefFn, .arity = 1, .named = 0, .env = null },
+            ) },
+        );
         return r_v;
     }
 
     fn cloneChunk(v: V) V {
         if (v.isCol() and v.asCol().kind == .bytes) {
             const bv = v.asCol().data.bytes.?;
-            return BufferBuiltin.makeFromRaw(allocator.dupe(u8, bv.slice()) catch @panic("out of memory"), bv.is_buffer);
+            return BufferBuiltin.makeFromRaw(
+                allocator.dupe(u8, bv.slice()) catch @panic("out of memory"),
+                bv.is_buffer,
+            );
         }
 
         return v.read();
@@ -284,10 +334,19 @@ pub const WebStreamOps = struct {
         defer res.drop();
         const b0 = frame.env[0];
         const b1 = frame.env[1];
-        const t = (if (b0.isCol()) b0.asCol().data.web_stream.?.tee else if (b1.isCol()) b1.asCol().data.web_stream.?.tee else null) orelse return .undef;
+        const t = (if (b0.isCol())
+            b0.asCol().data.web_stream.?.tee
+        else if (b1.isCol())
+            b1.asCol().data.web_stream.?.tee
+        else
+            null) orelse return .undef;
         t.reading = false;
         if (res.asCol().lookup("done").?.*.truthy()) {
-            inline for (.{ b0, b1 }, 0..) |bv, idx| if (bv.isCol() and !t.canceled[idx]) WebStreams.requestCloseReadable(bv.asCol().data.web_stream.?);
+            inline for (.{
+                b0,
+                b1,
+            }, 0..) |bv, idx| if (bv.isCol() and
+                !t.canceled[idx]) WebStreams.requestCloseReadable(bv.asCol().data.web_stream.?);
             WebStreams.settleClosedSlot(&t.cancel_p, null);
             return .undef;
         }
@@ -296,10 +355,15 @@ pub const WebStreamOps = struct {
         inline for (.{ b0, b1 }, 0..) |bv, idx| if (bv.isCol() and !t.canceled[idx]) {
             const br = bv.asCol().data.web_stream.?;
             if (br.r_state == .readable and !br.r_close_requested) {
-                WebStreams.enqueueChunk(br, if (idx == 0) val.read() else cloneChunk(val));
+                WebStreams.enqueueChunk(br, if (idx == 0)
+                    val.read()
+                else
+                    cloneChunk(val));
             }
         };
-        if ((b0.isCol() and !t.canceled[0] and b0.asCol().data.web_stream.?.r_read_reqs.items.len > 0) or (b1.isCol() and !t.canceled[1] and b1.asCol().data.web_stream.?.r_read_reqs.items.len > 0)) {
+        if ((b0.isCol() and !t.canceled[0] and b0.asCol().data.web_stream.?.r_read_reqs.items.len > 0) or
+            (b1.isCol() and !t.canceled[1] and b1.asCol().data.web_stream.?.r_read_reqs.items.len > 0))
+        {
             teePull(t);
         }
 
@@ -312,9 +376,17 @@ pub const WebStreamOps = struct {
         defer reason.drop();
         const b0 = frame.env[0];
         const b1 = frame.env[1];
-        const t = (if (b0.isCol()) b0.asCol().data.web_stream.?.tee else if (b1.isCol()) b1.asCol().data.web_stream.?.tee else null) orelse return .undef;
+        const t = (if (b0.isCol())
+            b0.asCol().data.web_stream.?.tee
+        else if (b1.isCol())
+            b1.asCol().data.web_stream.?.tee
+        else
+            null) orelse return .undef;
         t.reading = false;
-        inline for (.{ b0, b1 }) |bv| if (bv.isCol()) WebStreams.errorReadable(bv.asCol().data.web_stream.?, reason);
+        inline for (.{ b0, b1 }) |bv| if (bv.isCol()) WebStreams.errorReadable(
+            bv.asCol().data.web_stream.?,
+            reason,
+        );
         return .undef;
     }
 

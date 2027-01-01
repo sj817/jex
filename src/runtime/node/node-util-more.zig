@@ -1,4 +1,5 @@
-// Extended native node:util APIs: system error messages/map, formatWithOptions, toUSVString, parseEnv, MIMEType, and MIMEParams.
+// Extended native node:util APIs: system error messages/map, formatWithOptions, toUSVString,
+// parseEnv, MIMEType, and MIMEParams.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -29,35 +30,64 @@ pub const NodeUtilMore = struct {
     const DescRow = struct { name: []const u8, desc: []const u8 };
 
     const err_descs = [_]DescRow{
-        .{ .name = "E2BIG", .desc = "argument list too long" },               .{ .name = "EACCES", .desc = "permission denied" },
-        .{ .name = "EADDRINUSE", .desc = "address already in use" },          .{ .name = "EADDRNOTAVAIL", .desc = "address not available" },
-        .{ .name = "EAFNOSUPPORT", .desc = "address family not supported" },  .{ .name = "EAGAIN", .desc = "resource temporarily unavailable" },
-        .{ .name = "EALREADY", .desc = "connection already in progress" },    .{ .name = "EBADF", .desc = "bad file descriptor" },
-        .{ .name = "EBUSY", .desc = "resource busy or locked" },              .{ .name = "ECANCELED", .desc = "operation canceled" },
-        .{ .name = "ECHILD", .desc = "no child processes" },                  .{ .name = "ECONNABORTED", .desc = "software caused connection abort" },
-        .{ .name = "ECONNREFUSED", .desc = "connection refused" },            .{ .name = "ECONNRESET", .desc = "connection reset by peer" },
-        .{ .name = "EDESTADDRREQ", .desc = "destination address required" },  .{ .name = "EEXIST", .desc = "file already exists" },
-        .{ .name = "EFAULT", .desc = "bad address in system call argument" }, .{ .name = "EFBIG", .desc = "file too large" },
-        .{ .name = "EHOSTUNREACH", .desc = "host is unreachable" },           .{ .name = "EILSEQ", .desc = "illegal byte sequence" },
-        .{ .name = "EINTR", .desc = "interrupted system call" },              .{ .name = "EINVAL", .desc = "invalid argument" },
-        .{ .name = "EIO", .desc = "i/o error" },                              .{ .name = "EISCONN", .desc = "socket is already connected" },
-        .{ .name = "EISDIR", .desc = "illegal operation on a directory" },    .{ .name = "ELOOP", .desc = "too many symbolic links encountered" },
-        .{ .name = "EMFILE", .desc = "too many open files" },                 .{ .name = "EMLINK", .desc = "too many links" },
-        .{ .name = "EMSGSIZE", .desc = "message too long" },                  .{ .name = "ENAMETOOLONG", .desc = "name too long" },
-        .{ .name = "ENETDOWN", .desc = "network is down" },                   .{ .name = "ENETUNREACH", .desc = "network is unreachable" },
-        .{ .name = "ENFILE", .desc = "file table overflow" },                 .{ .name = "ENOBUFS", .desc = "no buffer space available" },
-        .{ .name = "ENODEV", .desc = "no such device" },                      .{ .name = "ENOENT", .desc = "no such file or directory" },
-        .{ .name = "ENOEXEC", .desc = "exec format error" },                  .{ .name = "ENOMEM", .desc = "not enough memory" },
-        .{ .name = "ENOPROTOOPT", .desc = "protocol not available" },         .{ .name = "ENOSPC", .desc = "no space left on device" },
-        .{ .name = "ENOSYS", .desc = "function not implemented" },            .{ .name = "ENOTCONN", .desc = "socket is not connected" },
-        .{ .name = "ENOTDIR", .desc = "not a directory" },                    .{ .name = "ENOTEMPTY", .desc = "directory not empty" },
-        .{ .name = "ENOTSOCK", .desc = "socket operation on non-socket" },    .{ .name = "ENOTTY", .desc = "inappropriate ioctl for device" },
-        .{ .name = "ENXIO", .desc = "no such device or address" },            .{ .name = "EOVERFLOW", .desc = "value too large for defined data type" },
-        .{ .name = "EPERM", .desc = "operation not permitted" },              .{ .name = "EPIPE", .desc = "broken pipe" },
-        .{ .name = "EPROTO", .desc = "protocol error" },                      .{ .name = "EPROTONOSUPPORT", .desc = "protocol not supported" },
-        .{ .name = "EPROTOTYPE", .desc = "protocol wrong type for socket" },  .{ .name = "ERANGE", .desc = "result too large" },
-        .{ .name = "EROFS", .desc = "read-only file system" },                .{ .name = "ESPIPE", .desc = "invalid seek" },
-        .{ .name = "ESRCH", .desc = "no such process" },                      .{ .name = "ETIMEDOUT", .desc = "connection timed out" },
+        .{ .name = "E2BIG", .desc = "argument list too long" },
+        .{ .name = "EACCES", .desc = "permission denied" },
+        .{ .name = "EADDRINUSE", .desc = "address already in use" },
+        .{ .name = "EADDRNOTAVAIL", .desc = "address not available" },
+        .{ .name = "EAFNOSUPPORT", .desc = "address family not supported" },
+        .{ .name = "EAGAIN", .desc = "resource temporarily unavailable" },
+        .{ .name = "EALREADY", .desc = "connection already in progress" },
+        .{ .name = "EBADF", .desc = "bad file descriptor" },
+        .{ .name = "EBUSY", .desc = "resource busy or locked" },
+        .{ .name = "ECANCELED", .desc = "operation canceled" },
+        .{ .name = "ECHILD", .desc = "no child processes" },
+        .{ .name = "ECONNABORTED", .desc = "software caused connection abort" },
+        .{ .name = "ECONNREFUSED", .desc = "connection refused" },
+        .{ .name = "ECONNRESET", .desc = "connection reset by peer" },
+        .{ .name = "EDESTADDRREQ", .desc = "destination address required" },
+        .{ .name = "EEXIST", .desc = "file already exists" },
+        .{ .name = "EFAULT", .desc = "bad address in system call argument" },
+        .{ .name = "EFBIG", .desc = "file too large" },
+        .{ .name = "EHOSTUNREACH", .desc = "host is unreachable" },
+        .{ .name = "EILSEQ", .desc = "illegal byte sequence" },
+        .{ .name = "EINTR", .desc = "interrupted system call" },
+        .{ .name = "EINVAL", .desc = "invalid argument" },
+        .{ .name = "EIO", .desc = "i/o error" },
+        .{ .name = "EISCONN", .desc = "socket is already connected" },
+        .{ .name = "EISDIR", .desc = "illegal operation on a directory" },
+        .{ .name = "ELOOP", .desc = "too many symbolic links encountered" },
+        .{ .name = "EMFILE", .desc = "too many open files" },
+        .{ .name = "EMLINK", .desc = "too many links" },
+        .{ .name = "EMSGSIZE", .desc = "message too long" },
+        .{ .name = "ENAMETOOLONG", .desc = "name too long" },
+        .{ .name = "ENETDOWN", .desc = "network is down" },
+        .{ .name = "ENETUNREACH", .desc = "network is unreachable" },
+        .{ .name = "ENFILE", .desc = "file table overflow" },
+        .{ .name = "ENOBUFS", .desc = "no buffer space available" },
+        .{ .name = "ENODEV", .desc = "no such device" },
+        .{ .name = "ENOENT", .desc = "no such file or directory" },
+        .{ .name = "ENOEXEC", .desc = "exec format error" },
+        .{ .name = "ENOMEM", .desc = "not enough memory" },
+        .{ .name = "ENOPROTOOPT", .desc = "protocol not available" },
+        .{ .name = "ENOSPC", .desc = "no space left on device" },
+        .{ .name = "ENOSYS", .desc = "function not implemented" },
+        .{ .name = "ENOTCONN", .desc = "socket is not connected" },
+        .{ .name = "ENOTDIR", .desc = "not a directory" },
+        .{ .name = "ENOTEMPTY", .desc = "directory not empty" },
+        .{ .name = "ENOTSOCK", .desc = "socket operation on non-socket" },
+        .{ .name = "ENOTTY", .desc = "inappropriate ioctl for device" },
+        .{ .name = "ENXIO", .desc = "no such device or address" },
+        .{ .name = "EOVERFLOW", .desc = "value too large for defined data type" },
+        .{ .name = "EPERM", .desc = "operation not permitted" },
+        .{ .name = "EPIPE", .desc = "broken pipe" },
+        .{ .name = "EPROTO", .desc = "protocol error" },
+        .{ .name = "EPROTONOSUPPORT", .desc = "protocol not supported" },
+        .{ .name = "EPROTOTYPE", .desc = "protocol wrong type for socket" },
+        .{ .name = "ERANGE", .desc = "result too large" },
+        .{ .name = "EROFS", .desc = "read-only file system" },
+        .{ .name = "ESPIPE", .desc = "invalid seek" },
+        .{ .name = "ESRCH", .desc = "no such process" },
+        .{ .name = "ETIMEDOUT", .desc = "connection timed out" },
         .{ .name = "EXDEV", .desc = "cross-device link not permitted" },
     };
 
@@ -72,28 +102,48 @@ pub const NodeUtilMore = struct {
     fn getSystemErrorMessage(args: []const V) V {
         defer Builtins.release(args);
         const err_v = Builtins.arg(args, 0);
+
         if (!err_v.isNum()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"err\" argument must be of type number");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"err\" argument must be of type number",
+            );
         }
         const x = err_v.asNum();
 
         if (!std.math.isFinite(x) or @trunc(x) != x or x >= 0.0 or x < -9_007_199_254_740_991.0) {
-            return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"err\" is out of range. It must be a negative integer.");
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"err\" is out of range. It must be a negative integer.",
+            );
         }
         const err_i: i64 = @intFromFloat(x);
-        const rows: []const NodeUtilExtra.ErrRow = if (builtin.os.tag == .windows) &NodeUtilExtra.win_errors else &NodeUtilExtra.posix_errors;
+        const rows: []const NodeUtilExtra.ErrRow =
+            if (builtin.os.tag == .windows)
+                &NodeUtilExtra.win_errors
+            else
+                &NodeUtilExtra.posix_errors;
 
         for (rows) |row| {
             if (row.code == err_i) return str(descForName(row.name));
         }
-        return String.adopt(std.fmt.allocPrint(allocator, "Unknown system error {d}", .{err_i}) catch @panic("out of memory"));
+        const msg = std.fmt.allocPrint(allocator, "Unknown system error {d}", .{err_i}) catch
+            @panic("out of memory");
+
+        return String.adopt(msg);
     }
 
     fn getSystemErrorMap(args: []const V) V {
         defer Builtins.release(args);
         const map_v = Collection.makeTable(.map);
         const tbl = map_v.asCol().data.table.?;
-        const rows: []const NodeUtilExtra.ErrRow = if (builtin.os.tag == .windows) &NodeUtilExtra.win_errors else &NodeUtilExtra.posix_errors;
+        const rows: []const NodeUtilExtra.ErrRow =
+            if (builtin.os.tag == .windows)
+                &NodeUtilExtra.win_errors
+            else
+                &NodeUtilExtra.posix_errors;
 
         for (rows) |row| {
             const pair = Collection.make(true, &.{ str(row.name), str(descForName(row.name)) });
@@ -108,7 +158,11 @@ pub const NodeUtilMore = struct {
         const opts = Builtins.arg(args, 0);
         if (!opts.isCol() or opts.asCol().kind != .object) {
             Builtins.release(args);
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"inspectOptions\" argument must be of type object");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"inspectOptions\" argument must be of type object",
+            );
         }
         args[0].drop();
         return NodeUtil.format(args[1..]);
@@ -132,14 +186,16 @@ pub const NodeUtilMore = struct {
         while (i < owned.len) {
             if (decodeWtf8Surrogate(owned, i)) |s1| {
                 if (s1 >= 0xD800 and s1 <= 0xDBFF) {
-                    if (decodeWtf8Surrogate(owned, i + 3)) |s2| if (s2 >= 0xDC00 and s2 <= 0xDFFF) {
-                        const cp: u21 = 0x10000 + (@as(u21, s1 - 0xD800) << 10) + @as(u21, s2 - 0xDC00);
-                        var tmp: [4]u8 = undefined;
-                        const n = std.unicode.utf8Encode(cp, &tmp) catch unreachable;
-                        out.appendSlice(allocator, tmp[0..n]) catch @panic("out of memory");
-                        i += 6;
-                        continue;
-                    };
+                    if (decodeWtf8Surrogate(owned, i + 3)) |s2| {
+                        if (s2 >= 0xDC00 and s2 <= 0xDFFF) {
+                            const cp: u21 = 0x10000 + (@as(u21, s1 - 0xD800) << 10) + @as(u21, s2 - 0xDC00);
+                            var tmp: [4]u8 = undefined;
+                            const n = std.unicode.utf8Encode(cp, &tmp) catch unreachable;
+                            out.appendSlice(allocator, tmp[0..n]) catch @panic("out of memory");
+                            i += 6;
+                            continue;
+                        }
+                    }
                 }
                 out.appendSlice(allocator, "\xEF\xBF\xBD") catch @panic("out of memory");
                 i += 3;
@@ -168,8 +224,22 @@ pub const NodeUtilMore = struct {
         while (idx < s.len) {
             if (quote == '"' and s[idx] == '\\' and idx + 1 < s.len) {
                 const next = s[idx + 1];
-                const esc: ?u8 = if (next == 'n') '\n' else if (next == 'r') '\r' else if (next == 't') '\t' else if (next == '"' or next == '\\') next else null;
-                if (esc) |ch| out.append(allocator, ch) catch @panic("out of memory") else out.appendSlice(allocator, &.{ '\\', next }) catch @panic("out of memory");
+                const esc: ?u8 =
+                    if (next == 'n')
+                        '\n'
+                    else if (next == 'r')
+                        '\r'
+                    else if (next == 't')
+                        '\t'
+                    else if (next == '"' or next == '\\')
+                        next
+                    else
+                        null;
+                if (esc) |ch| {
+                    out.append(allocator, ch) catch @panic("out of memory");
+                } else {
+                    out.appendSlice(allocator, &.{ '\\', next }) catch @panic("out of memory");
+                }
                 idx += 2;
                 continue;
             }
@@ -201,7 +271,11 @@ pub const NodeUtilMore = struct {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
         if (!v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"content\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"content\" argument must be of type string",
+            );
         }
         const s = v.asStr().bytes;
         var pack: Pack = .{};
@@ -216,7 +290,10 @@ pub const NodeUtilMore = struct {
                 while (i < s.len and s[i] != '\n') i += 1;
                 continue;
             }
-            if (std.mem.startsWith(u8, s[i..], "export") and i + 6 < s.len and (s[i + 6] == ' ' or s[i + 6] == '\t')) {
+            if (std.mem.startsWith(u8, s[i..], "export") and
+                i + 6 < s.len and
+                (s[i + 6] == ' ' or s[i + 6] == '\t'))
+            {
                 i += 6;
                 while (i < s.len and (s[i] == ' ' or s[i] == '\t')) i += 1;
             }
@@ -300,7 +377,12 @@ pub const NodeUtilMore = struct {
         const msg = NodeUtil.format(frame.args);
         defer msg.drop();
         const pid: u64 = @intFromFloat(ProcessBuiltin.getPid().asNum());
-        const line = std.fmt.allocPrint(allocator, "{s} {d}: {s}", .{ frame.env[0].asStr().bytes, pid, msg.asStr().bytes }) catch @panic("out of memory");
+        const line = std.fmt.allocPrint(
+            allocator,
+            "{s} {d}: {s}",
+            .{ frame.env[0].asStr().bytes, pid, msg.asStr().bytes },
+        ) catch
+            @panic("out of memory");
         defer allocator.free(line);
         WebGlobals.writeLine(line, true);
         return .undef;
@@ -324,16 +406,29 @@ pub const NodeUtilMore = struct {
         defer Builtins.release(args);
         const sec_v = Builtins.arg(args, 0);
         if (!sec_v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"section\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"section\" argument must be of type string",
+            );
         }
         const cb_v = Builtins.arg(args, 1);
         if (!cb_v.isUndef() and !cb_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"cb\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"cb\" argument must be of type function",
+            );
         }
         if (isDebugEnabled(sec_v.asStr().bytes)) {
             const up = upperStr(sec_v.asStr().bytes);
             if (cb_v.isCall()) {
-                return Callable.make(debuglogEnabledFn, 64, 0, &.{ up, Collection.make(true, &.{cb_v.read()}) });
+                return Callable.make(
+                    debuglogEnabledFn,
+                    64,
+                    0,
+                    &.{ up, Collection.make(true, &.{cb_v.read()}) },
+                );
             }
             return Callable.make(debuglogEnabledFn, 64, 0, &.{up});
         }

@@ -1,4 +1,4 @@
-// Native node:crypto Sign/Verify streaming classes, createSecretKey, generateKeySync, randomFillSync, and getCurves.
+// Native node:crypto Sign/Verify streaming, createSecretKey, generateKeySync, randomFillSync, getCurves.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -51,7 +51,10 @@ pub const NodeCryptoSign = struct {
         } else if (raw.len >= 6 and std.ascii.eqlIgnoreCase(raw[0..6], "ecdsa-")) {
             trimmed = raw[6..];
         }
-        if (trimmed.len > 17 and std.ascii.eqlIgnoreCase(trimmed[trimmed.len - 17 ..], "withrsaencryption")) {
+        if (trimmed.len > 17 and std.ascii.eqlIgnoreCase(
+            trimmed[trimmed.len - 17 ..],
+            "withrsaencryption",
+        )) {
             trimmed = trimmed[0 .. trimmed.len - 17];
         }
         const algo = CryptoHasher.parseAlgo(trimmed) orelse return null;
@@ -79,7 +82,9 @@ pub const NodeCryptoSign = struct {
         return NodeCrypto.throwCodeError(
             "TypeError",
             "ERR_INVALID_ARG_TYPE",
-            "The \"key\" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView",
+            ("The \"key\" argument must be of type string or an instance of " ++
+                // keep wrap
+                "ArrayBuffer, Buffer, TypedArray, or DataView"),
         );
     }
 
@@ -87,33 +92,57 @@ pub const NodeCryptoSign = struct {
         defer Builtins.release(args);
         const type_v = Builtins.arg(args, 0);
         if (!type_v.isStr()) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"type\" argument must be of type string");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"type\" argument must be of type string",
+            );
         }
         const is_hmac = eq(u8, type_v.asStr().bytes, "hmac");
         const is_aes = eq(u8, type_v.asStr().bytes, "aes");
         if (!is_hmac and !is_aes) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'type' must be 'hmac' or 'aes'");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The argument 'type' must be 'hmac' or 'aes'",
+            );
         }
         const opts_v = Builtins.arg(args, 1);
 
         if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
         }
         const len_v = CryptoKeyObj.objField(opts_v, "length");
         if (!len_v.isNum()) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.length\" property must be of type number");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.length\" property must be of type number",
+            );
         }
         const x = len_v.asNum();
         var bits: usize = 0;
 
         if (is_hmac) {
             if (!std.math.isFinite(x) or @trunc(x) != x or x < 8.0 or x > 16384.0) {
-                return NodeCrypto.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.length\" is out of range");
+                return NodeCrypto.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"options.length\" is out of range",
+                );
             }
             bits = @intFromFloat(x);
         } else {
             if (!std.math.isFinite(x) or @trunc(x) != x or (x != 128.0 and x != 192.0 and x != 256.0)) {
-                return NodeCrypto.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", "The property 'options.length' must be 128, 192, or 256");
+                return NodeCrypto.throwCodeError(
+                    "RangeError",
+                    "ERR_INVALID_ARG_VALUE",
+                    "The property 'options.length' must be 128, 192, or 256",
+                );
             }
             bits = @intFromFloat(x);
         }
@@ -159,7 +188,11 @@ pub const NodeCryptoSign = struct {
             },
             .typed_array => blk: {
                 const ta = buf_v.asCol().data.typed_array.?;
-                break :blk .{ .slice = ta.byteSlice(), .elem_size = TypedArrayObj.elemSize(ta.elem_kind), .elem_count = ta.len };
+                break :blk .{
+                    .slice = ta.byteSlice(),
+                    .elem_size = TypedArrayObj.elemSize(ta.elem_kind),
+                    .elem_count = ta.len,
+                };
             },
             .data_view => blk: {
                 const dv = buf_v.asCol().data.data_view.?;
@@ -181,13 +214,16 @@ pub const NodeCryptoSign = struct {
         ) orelse return .undef;
         const max_size = info.elem_count - offset;
         const size_v = Builtins.arg(args, 2);
-        const size: usize = if (size_v.isUndef()) max_size else NodeCrypto.parseRangeInt(
-            size_v,
-            0.0,
-            @floatFromInt(max_size),
-            "The \"size\" argument must be of type number",
-            "The value of \"size\" is out of range",
-        ) orelse return .undef;
+        const size: usize = if (size_v.isUndef())
+            max_size
+        else
+            NodeCrypto.parseRangeInt(
+                size_v,
+                0.0,
+                @floatFromInt(max_size),
+                "The \"size\" argument must be of type number",
+                "The value of \"size\" is out of range",
+            ) orelse return .undef;
         const byte_off = offset * info.elem_size;
         const byte_size = size * info.elem_size;
         NodeCrypto.fillRandom(info.slice[byte_off .. byte_off + byte_size]);
@@ -205,7 +241,11 @@ pub const NodeCryptoSign = struct {
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
         if (!alg_v.isStr()) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"algorithm\" argument must be of type string");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"algorithm\" argument must be of type string",
+            );
         }
         const algo = parseSignAlgo(alg_v.asStr().bytes) orelse {
             return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_HASH_UNKNOWN", "Unknown hash algorithm");
@@ -245,7 +285,11 @@ pub const NodeCryptoSign = struct {
         if (data_v.isStr()) {
             const enc_v = Builtins.arg(args, 1);
             if (!enc_v.isUndef() and !enc_v.isStr()) {
-                return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"encoding\" argument must be of type string");
+                return NodeCrypto.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"encoding\" argument must be of type string",
+                );
             }
             const enc = BufferBuiltin.parseEncoding(enc_v) orelse
                 return NodeCrypto.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
@@ -262,13 +306,19 @@ pub const NodeCryptoSign = struct {
         return NodeCrypto.throwCodeError(
             "TypeError",
             "ERR_INVALID_ARG_TYPE",
-            "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer",
+            ("The \"data\" argument must be of type string or an instance of " ++
+                // keep wrap
+                "Buffer, TypedArray, DataView, or ArrayBuffer"),
         );
     }
 
     fn methodSign(s: *CryptoSignObj, args: []const V) V {
         if (s.is_verify) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_STATE", "verify.sign is not a function");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_STATE",
+                "verify.sign is not a function",
+            );
         }
         if (s.finalized) {
             return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
@@ -282,7 +332,13 @@ pub const NodeCryptoSign = struct {
         defer allocator.free(dec.raw);
         if (comptime feat.mbedtls) {
             if (dec.algo == .rsa or dec.algo == .rsa_pss) {
-                const rsa_sig = NodeCryptoRsa.signBytes(s.hash_algo, s.data.items, key_v, dec.algo, dec.raw) orelse return .undef;
+                const rsa_sig = NodeCryptoRsa.signBytes(
+                    s.hash_algo,
+                    s.data.items,
+                    key_v,
+                    dec.algo,
+                    dec.raw,
+                ) orelse return .undef;
                 s.finalized = true;
                 return switch (out_enc) {
                     .buffer => BufferBuiltin.makeFromRaw(rsa_sig, true),
@@ -295,7 +351,11 @@ pub const NodeCryptoSign = struct {
         }
 
         if (dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Sign requires an ECDSA or RSA private key");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE",
+                "Sign requires an ECDSA or RSA private key",
+            );
         }
         s.finalized = true;
         const sig = NodeCryptoEc.signEc(dec.algo, s.hash_algo, dec.raw, s.data.items, ieee) orelse
@@ -311,7 +371,11 @@ pub const NodeCryptoSign = struct {
 
     fn methodVerify(s: *CryptoSignObj, args: []const V) V {
         if (!s.is_verify) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_STATE", "sign.verify is not a function");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_STATE",
+                "sign.verify is not a function",
+            );
         }
         if (s.finalized) {
             return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
@@ -323,15 +387,25 @@ pub const NodeCryptoSign = struct {
         defer allocator.free(dec.raw);
         const is_rsa = (comptime feat.mbedtls) and (dec.algo == .rsa or dec.algo == .rsa_pss);
         if (!is_rsa and dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Verify requires an ECDSA or RSA public key");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE",
+                "Verify requires an ECDSA or RSA public key",
+            );
         }
         const sig_v = Builtins.arg(args, 1);
         var owned_sig: ?[]u8 = null;
         defer if (owned_sig) |b| allocator.free(b);
-        const sig_bytes: []const u8 = if (BinaryViews.extractBytes(sig_v)) |b| b else if (sig_v.isStr()) blk: {
+        const sig_bytes: []const u8 = if (BinaryViews.extractBytes(sig_v)) |b|
+            b
+        else if (sig_v.isStr()) blk: {
             const enc_v = Builtins.arg(args, 2);
             if (!enc_v.isUndef() and !enc_v.isStr()) {
-                return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"encoding\" argument must be of type string");
+                return NodeCrypto.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"encoding\" argument must be of type string",
+                );
             }
             const enc = BufferBuiltin.parseEncoding(enc_v) orelse
                 return NodeCrypto.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
@@ -341,20 +415,36 @@ pub const NodeCryptoSign = struct {
             return NodeCrypto.throwCodeError(
                 "TypeError",
                 "ERR_INVALID_ARG_TYPE",
-                "The \"signature\" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer",
+                ("The \"signature\" argument must be of type string or an instance of " ++
+                    // keep wrap
+                    "Buffer, TypedArray, DataView, or ArrayBuffer"),
             );
         };
 
         if (comptime feat.mbedtls) {
             if (dec.algo == .rsa or dec.algo == .rsa_pss) {
-                const ok = NodeCryptoRsa.verifyBytes(s.hash_algo, s.data.items, key_v, dec.algo, dec.raw, sig_bytes) orelse return .undef;
+                const ok = NodeCryptoRsa.verifyBytes(
+                    s.hash_algo,
+                    s.data.items,
+                    key_v,
+                    dec.algo,
+                    dec.raw,
+                    sig_bytes,
+                ) orelse return .undef;
                 s.finalized = true;
                 return boolean(ok);
             }
         }
         s.finalized = true;
 
-        return boolean(NodeCryptoEc.verifyEc(dec.algo, s.hash_algo, dec.raw, sig_bytes, s.data.items, ieee));
+        return boolean(NodeCryptoEc.verifyEc(
+            dec.algo,
+            s.hash_algo,
+            dec.raw,
+            sig_bytes,
+            s.data.items,
+            ieee,
+        ));
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {

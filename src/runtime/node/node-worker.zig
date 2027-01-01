@@ -64,7 +64,22 @@ pub const WorkerBuiltin = struct {
         bridges: std.ArrayList(*PortBridge) = .empty,
     };
 
-    const WorkerLocals = struct { next_id: u64 = 1, next_tid: u64 = 1, next_port_id: u32 = 1, is_main: bool = true, cur_tid: u64 = 0, inited: bool = false, eof: bool = false, error_sent: bool = false, parent_port: ?*Collection = null, worker_data: V = .nil, limits: V = .undef, name: []u8 = &.{}, entry: []u8 = &.{} };
+    const WorkerLocals =
+        struct {
+            next_id: u64 = 1,
+            next_tid: u64 = 1,
+            next_port_id: u32 = 1,
+            is_main: bool = true,
+            cur_tid: u64 = 0,
+            inited: bool = false,
+            eof: bool = false,
+            error_sent: bool = false,
+            parent_port: ?*Collection = null,
+            worker_data: V = .nil,
+            limits: V = .undef,
+            name: []u8 = &.{},
+            entry: []u8 = &.{},
+        };
 
     const WinApi = if (is_windows) struct {
         const SA = extern struct {
@@ -72,14 +87,46 @@ pub const WorkerBuiltin = struct {
             lpSecurityDescriptor: ?*anyopaque,
             bInheritHandle: i32,
         };
-        extern "kernel32" fn CreatePipe(hRead: *PipeHandle, hWrite: *PipeHandle, lpSA: ?*SA, nSize: u32) callconv(.winapi) i32;
+        extern "kernel32" fn CreatePipe(
+            hRead: *PipeHandle,
+            hWrite: *PipeHandle,
+            lpSA: ?*SA,
+            nSize: u32,
+        ) callconv(.winapi) i32;
         extern "kernel32" fn SetHandleInformation(hObj: PipeHandle, dwMask: u32, dwFlags: u32) callconv(.winapi) i32;
-        extern "kernel32" fn PeekNamedPipe(hPipe: PipeHandle, lpBuf: ?*anyopaque, nSize: u32, lpRead: ?*u32, lpAvail: ?*u32, lpLeft: ?*u32) callconv(.winapi) i32;
-        extern "kernel32" fn ReadFile(hFile: PipeHandle, lpBuf: [*]u8, nLen: u32, lpRead: *u32, lpOvl: ?*anyopaque) callconv(.winapi) i32;
-        extern "kernel32" fn WriteFile(hFile: PipeHandle, lpBuf: [*]const u8, nLen: u32, lpWritten: *u32, lpOvl: ?*anyopaque) callconv(.winapi) i32;
+        extern "kernel32" fn PeekNamedPipe(
+            hPipe: PipeHandle,
+            lpBuf: ?*anyopaque,
+            nSize: u32,
+            lpRead: ?*u32,
+            lpAvail: ?*u32,
+            lpLeft: ?*u32,
+        ) callconv(.winapi) i32;
+        extern "kernel32" fn ReadFile(
+            hFile: PipeHandle,
+            lpBuf: [*]u8,
+            nLen: u32,
+            lpRead: *u32,
+            lpOvl: ?*anyopaque,
+        ) callconv(.winapi) i32;
+        extern "kernel32" fn WriteFile(
+            hFile: PipeHandle,
+            lpBuf: [*]const u8,
+            nLen: u32,
+            lpWritten: *u32,
+            lpOvl: ?*anyopaque,
+        ) callconv(.winapi) i32;
         extern "kernel32" fn CloseHandle(hObj: PipeHandle) callconv(.winapi) i32;
         extern "kernel32" fn TerminateProcess(hProc: PipeHandle, uExitCode: u32) callconv(.winapi) i32;
-        extern "kernel32" fn DuplicateHandle(sP: PipeHandle, sH: PipeHandle, tP: PipeHandle, tH: *PipeHandle, acc: u32, inh: i32, opt: u32) callconv(.winapi) i32;
+        extern "kernel32" fn DuplicateHandle(
+            sP: PipeHandle,
+            sH: PipeHandle,
+            tP: PipeHandle,
+            tH: *PipeHandle,
+            acc: u32,
+            inh: i32,
+            opt: u32,
+        ) callconv(.winapi) i32;
         extern "kernel32" fn Sleep(dwMs: u32) callconv(.winapi) void;
     } else struct {};
 
@@ -104,7 +151,11 @@ pub const WorkerBuiltin = struct {
         fn writeFrame(self: *WorkerPipe, kind: FrameKind, port_id: u32, payload: []const u8) bool {
             self.w_mtx.lockUncancelable(global_io);
             defer self.w_mtx.unlock(global_io);
-            return if (self.out_h) |h| writeRawFrame(h, kind, port_id, payload) else false;
+            if (self.out_h) |h| {
+                return writeRawFrame(h, kind, port_id, payload);
+            } else {
+                return false;
+            }
         }
 
         fn readLoop(self: *WorkerPipe, close_in_after: bool) void {
@@ -157,8 +208,10 @@ pub const WorkerBuiltin = struct {
         killed_by_us: std.atomic.Value(bool) = .init(false),
         has_stdio: std.atomic.Value(bool) = .init(false),
         child: ?std.process.Child = null,
-        kill_handle: if (is_windows) ?PipeHandle else void = if (is_windows) null else {},
-        posix_pid: if (has_posix_pid) ?std.posix.pid_t else void = if (has_posix_pid) null else {},
+        kill_handle: (if (is_windows) ?PipeHandle else void) =
+            if (is_windows) null else {},
+        posix_pid: (if (has_posix_pid) ?std.posix.pid_t else void) =
+            if (has_posix_pid) null else {},
         exit_code: ?i64 = null,
         stdio_mtx: std.Io.Mutex = .init,
         stdio_chunks: [2]std.ArrayList([]u8) = .{ .empty, .empty },
@@ -197,11 +250,23 @@ pub const WorkerBuiltin = struct {
                 self.done.store(true, .release);
                 wakeLoop();
             }
-            const out_t: ?std.Thread = if (out_f) |f| std.Thread.spawn(.{}, readStdioPipe, .{ self, f, @as(usize, 0) }) catch null else null;
-            const err_t: ?std.Thread = if (err_f) |f| std.Thread.spawn(.{}, readStdioPipe, .{ self, f, @as(usize, 1) }) catch null else null;
+            const out_t: ?std.Thread =
+                if (out_f) |f|
+                    std.Thread.spawn(.{}, readStdioPipe, .{ self, f, @as(usize, 0) }) catch null
+                else
+                    null;
+            const err_t: ?std.Thread =
+                if (err_f) |f|
+                    std.Thread.spawn(.{}, readStdioPipe, .{ self, f, @as(usize, 1) }) catch null
+                else
+                    null;
             self.pipe.readLoop(true);
-            if (out_t) |t| t.join() else if (out_f) |f| self.readStdioPipe(f, 0);
-            if (err_t) |t| t.join() else if (err_f) |f| self.readStdioPipe(f, 1);
+            if (out_t) |t| {
+                t.join();
+            } else if (out_f) |f| self.readStdioPipe(f, 0);
+            if (err_t) |t| {
+                t.join();
+            } else if (err_f) |f| self.readStdioPipe(f, 1);
             if (self.child) |*ch| {
                 const term = ch.wait(global_io) catch std.process.Child.Term{ .unknown = 1 };
                 self.exit_code = if (term == .exited) @intCast(term.exited) else 1;
@@ -236,7 +301,11 @@ pub const WorkerBuiltin = struct {
     }
 
     fn closePipe(h: PipeHandle) void {
-        _ = if (comptime is_windows) WinApi.CloseHandle(h) else std.posix.system.close(h);
+        _ =
+            if (comptime is_windows)
+                WinApi.CloseHandle(h)
+            else
+                std.posix.system.close(h);
     }
 
     fn closeOpt(slot: *?PipeHandle) void {
@@ -247,15 +316,24 @@ pub const WorkerBuiltin = struct {
     }
 
     fn clearInherit(h: PipeHandle) void {
-        _ = if (comptime is_windows) WinApi.SetHandleInformation(h, 1, 0) else std.posix.system.fcntl(h, std.posix.F.SETFD, @as(u32, std.posix.FD_CLOEXEC));
+        _ =
+            if (comptime is_windows)
+                WinApi.SetHandleInformation(h, 1, 0)
+            else
+                std.posix.system.fcntl(h, std.posix.F.SETFD, @as(u32, std.posix.FD_CLOEXEC));
     }
 
     fn createPipePair(child_is_read: bool) ?[2]PipeHandle {
         var fds: [2]PipeHandle = undefined;
         if (comptime is_windows) {
-            var sa = WinApi.SA{ .nLength = @sizeOf(WinApi.SA), .lpSecurityDescriptor = null, .bInheritHandle = 0 };
+            var sa = WinApi.SA{
+                .nLength = @sizeOf(WinApi.SA),
+                .lpSecurityDescriptor = null,
+                .bInheritHandle = 0,
+            };
             if (WinApi.CreatePipe(&fds[0], &fds[1], &sa, 65536) == 0) return null;
-            if (WinApi.SetHandleInformation(fds[if (child_is_read) 0 else 1], 1, 1) != 0) {
+            const fd_idx: usize = if (child_is_read) 0 else 1;
+            if (WinApi.SetHandleInformation(fds[fd_idx], 1, 1) != 0) {
                 return fds;
             }
             inline for (fds) |h| closePipe(h);
@@ -268,7 +346,14 @@ pub const WorkerBuiltin = struct {
 
     fn parseHandle(raw: []const u8) ?PipeHandle {
         const val = std.fmt.parseInt(usize, raw, 10) catch return null;
-        return if (val == 0) null else if (comptime is_windows) @ptrFromInt(val) else if (val <= std.math.maxInt(i32)) @intCast(val) else null;
+        return if (val == 0) {
+            null;
+        } else if (comptime is_windows)
+            @ptrFromInt(val)
+        else if (val <= std.math.maxInt(i32))
+            @intCast(val)
+        else
+            null;
     }
 
     fn writeRawFrame(h: PipeHandle, kind: FrameKind, port_id: u32, payload: []const u8) bool {
@@ -281,7 +366,15 @@ pub const WorkerBuiltin = struct {
             while (off < part.len) {
                 if (comptime is_windows) {
                     var written: u32 = 0;
-                    if (WinApi.WriteFile(h, part[off..].ptr, @intCast(@min(part.len - off, @as(usize, 0x7fff_0000))), &written, null) == 0 or written == 0) {
+                    if (WinApi.WriteFile(
+                        h,
+                        part[off..].ptr,
+                        @intCast(@min(part.len - off, @as(usize, 0x7fff_0000))),
+                        &written,
+                        null,
+                    ) == 0 or
+                        written == 0)
+                    {
                         return false;
                     }
                     off += written;
@@ -308,7 +401,15 @@ pub const WorkerBuiltin = struct {
                     continue;
                 }
                 var n: u32 = 0;
-                if (WinApi.ReadFile(h, dst[got..].ptr, @intCast(@min(dst.len - got, @as(usize, avail))), &n, null) == 0 or n == 0) {
+                if (WinApi.ReadFile(
+                    h,
+                    dst[got..].ptr,
+                    @intCast(@min(dst.len - got, @as(usize, avail))),
+                    &n,
+                    null,
+                ) == 0 or
+                    n == 0)
+                {
                     return false;
                 }
                 got += n;
@@ -318,7 +419,11 @@ pub const WorkerBuiltin = struct {
                     if (stopping.load(.acquire)) return false;
                     continue;
                 }
-                const n = if ((pfd[0].revents & std.posix.POLL.IN) != 0) std.posix.read(h, dst[got..]) catch 0 else 0;
+                const n =
+                    if ((pfd[0].revents & std.posix.POLL.IN) != 0)
+                        std.posix.read(h, dst[got..]) catch 0
+                    else
+                        0;
                 if (n == 0) return false;
                 got += n;
             }
@@ -329,7 +434,11 @@ pub const WorkerBuiltin = struct {
     fn allocPortId() u32 {
         const id = wl.next_port_id;
         wl.next_port_id +%= 2;
-        if (wl.next_port_id == 0) wl.next_port_id = if (wl.is_main) 1 else 2;
+        if (wl.next_port_id == 0) {
+            wl.next_port_id = if (wl.is_main) 1;
+        } else {
+            2;
+        }
         return id;
     }
 

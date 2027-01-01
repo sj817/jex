@@ -40,27 +40,61 @@ pub const NodeSqliteBackup = struct {
 
     fn parseBackupOpts(opts_v: V) ?BackupOpts {
         var opts = BackupOpts{};
+
         if (opts_v.isUndef()) return opts;
+
         if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-            return NodeSqlite.failNull(BackupOpts, NodeSqlite.throwType("The \"options\" argument must be of type object"));
+            return NodeSqlite.failNull(
+                BackupOpts,
+                NodeSqlite.throwType("The \"options\" argument must be of type object"),
+            );
         }
+
         const o = opts_v.asCol();
         var src_opt: ?[]const u8 = opts.source;
         var dst_opt: ?[]const u8 = opts.target;
         var prog_opt: ?V = null;
-        if (!readOptStr(o, "source", &src_opt, false, "The \"options.source\" argument must be of type string") or
-            !readOptStr(o, "target", &dst_opt, false, "The \"options.target\" argument must be of type string") or
-            !readOptFn(o, "progress", &prog_opt, "The \"options.progress\" argument must be of type function")) return null;
+        if (!readOptStr(
+            o,
+            "source",
+            &src_opt,
+            false,
+            "The \"options.source\" argument must be of type string",
+        ) or
+            !readOptStr(
+                o,
+                "target",
+                &dst_opt,
+                false,
+                "The \"options.target\" argument must be of type string",
+            ) or
+            !readOptFn(
+                o,
+                "progress",
+                &prog_opt,
+                "The \"options.progress\" argument must be of type function",
+            )) return null;
         opts.source = src_opt.?;
         opts.target = dst_opt.?;
         if (prog_opt) |pv| opts.progress = pv.asCall();
         if (o.lookup("rate")) |rs| {
             if (!rs.*.isUndef()) {
                 if (!rs.*.isNum()) {
-                    return NodeSqlite.failNull(BackupOpts, NodeSqlite.throwType("The \"options.rate\" argument must be of type number"));
+                    return NodeSqlite.failNull(
+                        BackupOpts,
+                        NodeSqlite.throwType("The \"options.rate\" argument must be of type number"),
+                    );
                 }
-                if (!std.math.isFinite(rs.asNum()) or @trunc(rs.asNum()) != rs.asNum() or rs.asNum() < 1 or rs.asNum() > @as(f64, @floatFromInt(NodeSqlite.max_c_int))) {
-                    return NodeSqlite.failNull(BackupOpts, NodeSqlite.throwRange("The \"options.rate\" argument must be a positive integer."));
+
+                if (!std.math.isFinite(rs.asNum()) or @trunc(rs.asNum()) != rs.asNum() or
+                    rs.asNum() < 1 or rs.asNum() > @as(
+                    f64,
+                    @floatFromInt(NodeSqlite.max_c_int),
+                )) {
+                    return NodeSqlite.failNull(
+                        BackupOpts,
+                        NodeSqlite.throwRange("The \"options.rate\" argument must be a positive integer."),
+                    );
                 }
                 opts.rate = @intFromFloat(rs.asNum());
             }
@@ -101,14 +135,33 @@ pub const NodeSqliteBackup = struct {
         if (cb_failed) return .undef;
         if (step_rc != SQLITE_DONE) return NodeSqlite.throwSqliteErr(dest_db, step_rc, null);
 
-        return if (finish_rc == SQLITE_OK) num(@floatFromInt(total_pages)) else NodeSqlite.throwSqliteErr(dest_db, finish_rc, null);
+        if (finish_rc == SQLITE_OK) {
+            return num(@floatFromInt(total_pages));
+        }
+        return NodeSqlite.throwSqliteErr(dest_db, finish_rc, null);
     }
 
     fn backupSync(args: []const V) V {
         defer Builtins.release(args);
-        const src_db = NodeSqlite.lookupDbVal(Builtins.arg(args, 0), true, "The \"sourceDb\" argument must be an instance of DatabaseSync") orelse return .undef;
+        const src_db =
+            NodeSqlite.lookupDbVal(
+                Builtins.arg(args, 0),
+                true,
+                "The \"sourceDb\" argument must be an instance of DatabaseSync",
+            ) orelse return .undef;
         const path_v = Builtins.arg(args, 1);
-        const path_bytes: []const u8 = if (path_v.isStr()) path_v.asStr().bytes else if (comptime feat.binary) (BinaryViews.extractBytes(path_v) orelse return NodeSqlite.throwType("The \"path\" argument must be of type string or Buffer")) else return NodeSqlite.throwType("The \"path\" argument must be of type string");
+        const path_bytes: []const u8 = b145: {
+            if (path_v.isStr()) {
+                break :b145 path_v.asStr().bytes;
+            } else if (comptime feat.binary) {
+                break :b145 BinaryViews.extractBytes(path_v) orelse
+                    return NodeSqlite.throwType(
+                        "The \"path\" argument must be of type string or Buffer",
+                    );
+            } else {
+                return NodeSqlite.throwType("The \"path\" argument must be of type string");
+            }
+        };
         const opts = parseBackupOpts(Builtins.arg(args, 2)) orelse return .undef;
         const path_z = dupeZ(path_bytes);
         defer allocator.free(path_z);
@@ -117,7 +170,13 @@ pub const NodeSqliteBackup = struct {
         const dst_z = dupeZ(opts.target);
         defer allocator.free(dst_z);
         var dest_db: ?*Sqlite3 = null;
-        const open_rc = NodeSqlite.sqlite3_open_v2(path_z.ptr, &dest_db, NodeSqlite.SQLITE_OPEN_READWRITE | NodeSqlite.SQLITE_OPEN_CREATE, null);
+        const open_rc =
+            NodeSqlite.sqlite3_open_v2(
+                path_z.ptr,
+                &dest_db,
+                NodeSqlite.SQLITE_OPEN_READWRITE | NodeSqlite.SQLITE_OPEN_CREATE,
+                null,
+            );
         if (open_rc != SQLITE_OK) {
             _ = NodeSqlite.throwSqliteErr(dest_db, open_rc, null);
             if (dest_db != null) _ = NodeSqlite.sqlite3_close_v2(dest_db);
@@ -125,7 +184,8 @@ pub const NodeSqliteBackup = struct {
             return .undef;
         }
         defer _ = NodeSqlite.sqlite3_close_v2(dest_db);
-        const bk = sqlite3_backup_init(dest_db.?, dst_z.ptr, src_db.handle.?, src_z.ptr) orelse return NodeSqlite.throwSqliteErr(dest_db, SQLITE_ERROR, null);
+        const bk = sqlite3_backup_init(dest_db.?, dst_z.ptr, src_db.handle.?, src_z.ptr) orelse
+            return NodeSqlite.throwSqliteErr(dest_db, SQLITE_ERROR, null);
 
         return runBackupLoop(dest_db.?, bk, opts.rate, opts.progress);
     }

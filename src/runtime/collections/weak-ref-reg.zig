@@ -45,18 +45,27 @@ pub const WeakRefReg = struct {
     }
 
     fn registerFinalizer(self: *WeakTable, target: V, held: V, token: V) V {
-        const tid = WeakTable.keyId(target, true) orelse return Flow.throwError("TypeError", "Invalid value used as weak reference target");
+        const tid = WeakTable.keyId(target, true) orelse
+            return Flow.throwError("TypeError", "Invalid value used as weak reference target");
         if (target.storage() != null and held.storage() != null and target.storage().? == held.storage().?) {
             return Flow.throwError("TypeError", "Target and holdings must not be same");
         }
 
-        const tok_id: u64 = if (token.isUndef()) 0 else WeakTable.keyId(token, false) orelse return Flow.throwError("TypeError", "Invalid unregister token");
-        self.finalizers.append(allocator, .{ .target_id = tid, .held = held.read(), .token_id = tok_id }) catch @panic("out of memory");
+        const tok_id: u64 = if (token.isUndef())
+            0
+        else
+            WeakTable.keyId(token, false) orelse
+                return Flow.throwError("TypeError", "Invalid unregister token");
+        self.finalizers.append(
+            allocator,
+            .{ .target_id = tid, .held = held.read(), .token_id = tok_id },
+        ) catch @panic("out of memory");
         return .undef;
     }
 
     fn unregisterFinalizer(self: *WeakTable, token: V) V {
-        const tok_id = WeakTable.keyId(token, false) orelse return Flow.throwError("TypeError", "Invalid unregister token");
+        const tok_id = WeakTable.keyId(token, false) orelse
+            return Flow.throwError("TypeError", "Invalid unregister token");
         var removed = false;
         var i = self.finalizers.items.len;
         while (i > 0) {
@@ -89,7 +98,8 @@ pub const WeakRefReg = struct {
                 const fin = self.finalizers.swapRemove(i);
                 if (comptime feat.async_rt) {
                     if (!Microtasks.pool_closed) {
-                        const thunk = Callable.make(cleanupThunk, 0, 0, &.{ self.cleanup_cb.read(), fin.held });
+                        const cb_env = [_]V{ self.cleanup_cb.read(), fin.held };
+                        const thunk = Callable.make(cleanupThunk, 0, 0, &cb_env);
                         Microtasks.enqueue(.{ .callback = thunk });
                     } else fin.held.drop();
                 } else fin.held.drop();
@@ -102,7 +112,8 @@ pub const WeakRefReg = struct {
         defer Builtins.release(args);
 
         const target = Builtins.arg(args, 0);
-        const id = WeakTable.keyId(target, true) orelse return Flow.throwError("TypeError", "Invalid value used as weak reference target");
+        const id = WeakTable.keyId(target, true) orelse
+            return Flow.throwError("TypeError", "Invalid value used as weak reference target");
         const wt = WeakTable.create(.weak_ref);
         wt.target_id = id;
         if (target.isCol()) wt.target_col = target.asCol();

@@ -64,7 +64,10 @@ pub const NodeCrypto = struct {
     }
 
     inline fn finishAscii(mem: AsciiBuf) V {
-        return if (comptime use_arc) String.finishInline(mem, mem.dst.len, 1) else String.adopt(mem);
+        if (comptime use_arc) {
+            return String.finishInline(mem, mem.dst.len, 1);
+        }
+        return String.adopt(mem);
     }
 
     inline fn writeHex(dst: []u8, src: []const u8) void {
@@ -76,7 +79,10 @@ pub const NodeCrypto = struct {
     }
 
     fn parseOutputEncoding(v: V, default_hex: bool) ?OutputEncoding {
-        if (v.isUndef()) return if (default_hex) .{ .text = .hex } else .buffer;
+        if (v.isUndef()) {
+            if (default_hex) return .{ .text = .hex };
+            return .buffer;
+        }
         if (!v.isStr()) return null;
         const raw = v.asStr().bytes;
         switch (raw.len) {
@@ -95,7 +101,10 @@ pub const NodeCrypto = struct {
 
     fn formatDigest(digest: []const u8, out_enc: OutputEncoding) V {
         switch (out_enc) {
-            .buffer => return BufferBuiltin.makeFromRaw(allocator.dupe(u8, digest) catch @panic("out of memory"), true),
+            .buffer => return BufferBuiltin.makeFromRaw(
+                allocator.dupe(u8, digest) catch @panic("out of memory"),
+                true,
+            ),
             .text => |enc| switch (enc) {
                 .hex => {
                     const mem = allocAscii(digest.len * 2);
@@ -104,12 +113,16 @@ pub const NodeCrypto = struct {
                 },
                 .base64 => {
                     const mem = allocAscii(std.base64.standard.Encoder.calcSize(digest.len));
-                    _ = std.base64.standard.Encoder.encode(if (comptime use_arc) mem.dst else mem, digest);
+                    const dst = if (comptime use_arc) mem.dst else mem;
+                    _ = std.base64.standard.Encoder.encode(dst, digest);
                     return finishAscii(mem);
                 },
                 .base64url => {
                     const mem = allocAscii(std.base64.url_safe_no_pad.Encoder.calcSize(digest.len));
-                    _ = std.base64.url_safe_no_pad.Encoder.encode(if (comptime use_arc) mem.dst else mem, digest);
+                    _ = std.base64.url_safe_no_pad.Encoder.encode(
+                        if (comptime use_arc) mem.dst else mem,
+                        digest,
+                    );
                     return finishAscii(mem);
                 },
                 .ascii => {
@@ -156,7 +169,13 @@ pub const NodeCrypto = struct {
         return @intFromFloat(x);
     }
 
-    fn runPbkdf2(algo: CryptoHasher.Algo, out: []u8, password: []const u8, salt: []const u8, rounds: u32) !void {
+    fn runPbkdf2(
+        algo: CryptoHasher.Algo,
+        out: []u8,
+        password: []const u8,
+        salt: []const u8,
+        rounds: u32,
+    ) !void {
         const pbkdf2 = std.crypto.pwhash.pbkdf2;
         const hmac = std.crypto.auth.hmac;
         const hash = std.crypto.hash;
@@ -201,7 +220,11 @@ pub const NodeCrypto = struct {
                 }
                 const enc_arg = args[1];
                 if (!enc_arg.isStr())
-                    return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"encoding\" argument must be of type string");
+                    return throwCodeError(
+                        "TypeError",
+                        "ERR_INVALID_ARG_TYPE",
+                        "The \"encoding\" argument must be of type string",
+                    );
                 const enc = BufferBuiltin.parseEncoding(enc_arg) orelse
                     return throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
                 if (enc == .utf8) {
@@ -213,7 +236,11 @@ pub const NodeCrypto = struct {
                 }
                 return base.read();
             }
-            return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"data\" argument must be of type string or an instance of Buffer or Uint8Array");
+            return throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"data\" argument must be of type string or an instance of Buffer or Uint8Array",
+            );
         } else if (comptime eq(u8, name, "digest")) {
             const h = base.asCol().data.crypto_hash.?;
             if (h.finalized) {
@@ -243,7 +270,11 @@ pub const NodeCrypto = struct {
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
         if (!alg_v.isStr())
-            return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"algorithm\" argument must be of type string");
+            return throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"algorithm\" argument must be of type string",
+            );
         const algo = CryptoHasher.parseAlgo(alg_v.asStr().bytes) orelse
             return Flow.throwError("Error", "Digest method not supported");
         return Collection.makeCryptoHash(CryptoHasher.initHash(algo));
@@ -253,15 +284,24 @@ pub const NodeCrypto = struct {
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
         if (!alg_v.isStr())
-            return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"algorithm\" argument must be of type string");
+            return throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"algorithm\" argument must be of type string",
+            );
         const key_v = Builtins.arg(args, 1);
         const key_bytes: []const u8 = blk: {
             if (comptime feat.crypto_asym) {
-                if (key_v.isCol() and key_v.asCol().kind == .crypto_key and key_v.asCol().data.crypto_key.?.key_type == .secret) {
+                if (key_v.isCol() and key_v.asCol().kind == .crypto_key and
+                    key_v.asCol().data.crypto_key.?.key_type == .secret)
+                {
                     break :blk key_v.asCol().data.crypto_key.?.raw;
                 }
             }
-            break :blk extractBytes(key_v, "The \"key\" argument must be of type string or an instance of Buffer or Uint8Array") orelse return .undef;
+            break :blk extractBytes(
+                key_v,
+                "The \"key\" argument must be of type string or an instance of Buffer or Uint8Array",
+            ) orelse return .undef;
         };
         const algo = CryptoHasher.parseAlgo(alg_v.asStr().bytes) orelse
             return throwCodeError("TypeError", "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest");
@@ -272,7 +312,11 @@ pub const NodeCrypto = struct {
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
         if (!alg_v.isStr())
-            return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"algorithm\" argument must be of type string");
+            return throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"algorithm\" argument must be of type string",
+            );
         const algo = CryptoHasher.parseAlgo(alg_v.asStr().bytes) orelse
             return Flow.throwError("Error", "Digest method not supported");
         const data_bytes = extractBytes(
@@ -280,7 +324,11 @@ pub const NodeCrypto = struct {
             "The \"data\" argument must be of type string or an instance of Buffer or Uint8Array",
         ) orelse return .undef;
         const out_enc = parseOutputEncoding(Builtins.arg(args, 2), true) orelse
-            return throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'outputEncoding' is invalid");
+            return throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The argument 'outputEncoding' is invalid",
+            );
         if (algo == .sha256) {
             var buf: [32]u8 = undefined;
             std.crypto.hash.sha2.Sha256.hash(data_bytes, &buf, .{});
@@ -318,10 +366,18 @@ pub const NodeCrypto = struct {
         const max = parseSafeInt(max_v, "The \"max\" argument must be a safe integer") orelse return .undef;
 
         if (max <= min)
-            return throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"max\" must be greater than \"min\"");
+            return throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"max\" must be greater than \"min\"",
+            );
         const diff: u128 = @intCast(@as(i128, max) - @as(i128, min));
         if (diff > max_random_range)
-            return throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"max - min\" is out of range");
+            return throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"max - min\" is out of range",
+            );
         const range: u64 = @intCast(diff);
         if (range == 1) return num(@floatFromInt(min));
         const threshold: u64 = (@as(u64, 0) -% range) % range;
@@ -366,11 +422,19 @@ pub const NodeCrypto = struct {
         const a = Builtins.arg(args, 0);
         const b = Builtins.arg(args, 1);
         if (!a.isCol() or a.asCol().kind != .bytes or !b.isCol() or b.asCol().kind != .bytes)
-            return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"buf1\" and \"buf2\" arguments must be instances of Buffer or Uint8Array");
+            return throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"buf1\" and \"buf2\" arguments must be instances of Buffer or Uint8Array",
+            );
         const sa = a.asCol().data.bytes.?.slice();
         const sb = b.asCol().data.bytes.?.slice();
         if (sa.len != sb.len)
-            return throwCodeError("RangeError", "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH", "Input buffers must have the same byte length");
+            return throwCodeError(
+                "RangeError",
+                "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH",
+                "Input buffers must have the same byte length",
+            );
         return boolean(std.crypto.timing_safe.compare(u8, sa, sb, .big) == .eq);
     }
 
@@ -401,7 +465,11 @@ pub const NodeCrypto = struct {
         const digest_v = Builtins.arg(args, 4);
 
         if (!digest_v.isStr())
-            return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"digest\" argument must be of type string");
+            return throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"digest\" argument must be of type string",
+            );
         const algo = CryptoHasher.parseAlgo(digest_v.asStr().bytes) orelse
             return throwCodeError("TypeError", "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest");
         const out = allocator.alloc(u8, keylen) catch @panic("out of memory");

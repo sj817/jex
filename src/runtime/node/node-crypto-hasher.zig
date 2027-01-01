@@ -186,7 +186,10 @@ pub const CryptoHasherOps = struct {
         switch (self.state) {
             inline else => |*h| {
                 const T = @TypeOf(h.*);
-                const len = if (@hasDecl(T, "digest_length")) T.digest_length else T.mac_length;
+                const len = if (@hasDecl(T, "digest_length"))
+                    T.digest_length
+                else
+                    T.mac_length;
                 h.final(out[0..len]);
                 return len;
             },

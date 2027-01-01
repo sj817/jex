@@ -151,12 +151,15 @@ pub const NodeWorkerWireDec = struct {
                         return ctx.bad();
                     }
                     const kind: TypedArrayObj.ElemKind = @enumFromInt(kb);
-                    const m = readViewMeta(ctx, st.data.len, TypedArrayObj.elemSize(kind)) orelse return ctx.bad();
-                    return ctx.record(Collection.makeTypedArray(TypedArrayObj.initObj(st.retain(), m.off, m.log_off, m.len, kind)));
+                    const m = readViewMeta(ctx, st.data.len, TypedArrayObj.elemSize(kind)) orelse
+                        return ctx.bad();
+                    const obj = TypedArrayObj.initObj(st.retain(), m.off, m.log_off, m.len, kind);
+                    return ctx.record(Collection.makeTypedArray(obj));
                 },
                 .data_view => {
                     const m = readViewMeta(ctx, st.data.len, 1) orelse return ctx.bad();
-                    return ctx.record(Collection.makeDataView(DataViewObj.initObj(st.retain(), m.off, m.log_off, m.len)));
+                    const obj = DataViewObj.initObj(st.retain(), m.off, m.log_off, m.len);
+                    return ctx.record(Collection.makeDataView(obj));
                 },
                 else => return ctx.bad(),
             }
@@ -236,7 +239,8 @@ pub const NodeWorkerWireDec = struct {
             .num => num(@bitCast(ctx.getInt(u64) orelse return ctx.bad())),
             .str => RtHelpers.makeStr(ctx.getSlice() orelse return ctx.bad()),
             .bigint => if (comptime feat.bigint) blk: {
-                const bi = BigIntObj.fromStringBase(ctx.getSlice() orelse break :blk ctx.bad()) orelse break :blk ctx.bad();
+                const bi = BigIntObj.fromStringBase(ctx.getSlice() orelse break :blk ctx.bad()) orelse
+                    break :blk ctx.bad();
                 break :blk ctx.record(BigIntBuiltin.make(bi));
             } else ctx.bad(),
             .date => ctx.record(Collection.makeDate(@bitCast(ctx.getInt(u64) orelse return ctx.bad()))),
@@ -256,11 +260,13 @@ pub const NodeWorkerWireDec = struct {
             .array_buffer, .byte_view, .typed_array, .data_view, .blob => decodeBinary(ctx, tag),
             .port => blk: {
                 const pidx = ctx.getInt(u32) orelse break :blk ctx.bad();
-                break :blk if (pidx < ctx.bridge_ports.len) ctx.bridge_ports[pidx].read() else ctx.bad();
+                if (pidx < ctx.bridge_ports.len) break :blk ctx.bridge_ports[pidx].read();
+                break :blk ctx.bad();
             },
             .backref => blk: {
                 const oidx = ctx.getInt(u32) orelse break :blk ctx.bad();
-                break :blk if (oidx < ctx.objs.items.len) ctx.objs.items[oidx].read() else ctx.bad();
+                if (oidx < ctx.objs.items.len) break :blk ctx.objs.items[oidx].read();
+                break :blk ctx.bad();
             },
         };
     }
@@ -276,7 +282,11 @@ pub const NodeWorkerWireDec = struct {
         if (comptime feat.binary) {
             for (0..st_count) |_| {
                 const raw_b = ctx.getSlice() orelse return failUndef("Unable to deserialize message");
-                ctx.storages.append(allocator, ByteStorage.adopt(allocator.dupe(u8, raw_b) catch @panic("out of memory"))) catch @panic("out of memory");
+                ctx.storages.append(
+                    allocator,
+                    ByteStorage.adopt(allocator.dupe(u8, raw_b) catch @panic("out of memory")),
+                ) catch
+                    @panic("out of memory");
             }
         } else if (st_count > 0) return failUndef("Unable to deserialize message");
         return decodeVal(&ctx, 0) orelse .undef;
@@ -308,7 +318,12 @@ pub const NodeWorkerWireDec = struct {
         }
     }
 
-    fn cloneWithTransferForPort(val: V, transfer_list: V, source_port: ?*MessagePortObj, out_ports: *std.ArrayList(*Collection)) V {
+    fn cloneWithTransferForPort(
+        val: V,
+        transfer_list: V,
+        source_port: ?*MessagePortObj,
+        out_ports: *std.ArrayList(*Collection),
+    ) V {
         var wire: std.ArrayList(u8) = .empty;
         defer wire.deinit(allocator);
         var tx_ports: std.ArrayList(*MessagePortObj) = .empty;

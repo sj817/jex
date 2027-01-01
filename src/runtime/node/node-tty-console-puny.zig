@@ -108,14 +108,22 @@ pub const NodeConsole = struct {
             err_v = Builtins.arg(args, 1);
         }
         if (!NodeReadline.isWritableOutput(out_v)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_CONSOLE_WRITABLE_STREAM", "Console expects a writable stream instance");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_CONSOLE_WRITABLE_STREAM",
+                "Console expects a writable stream instance",
+            );
         }
         const err_col: *Collection = if (err_v.isUndef())
             out_v.asCol()
         else if (NodeReadline.isWritableOutput(err_v))
             err_v.asCol()
         else
-            return RtHelpers.throwCodeError("TypeError", "ERR_CONSOLE_WRITABLE_STREAM", "Console expects a writable stream instance");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_CONSOLE_WRITABLE_STREAM",
+                "Console expects a writable stream instance",
+            );
         const c = allocator.create(ConsoleObj) catch @panic("out of memory");
         c.* = .{
             .stdout_col = out_v.asCol().read().asCol(),
@@ -151,7 +159,11 @@ pub const NodeConsole = struct {
     }
 
     fn writeLineTo(c: *const ConsoleObj, target_col: *Collection, text: []const u8) void {
-        const indented: ?[]u8 = if (c.group_depth > 0) ConsoleExtra.indentTextAlloc(c.group_depth, text) else null;
+        const indented: ?[]u8 =
+            if (c.group_depth > 0)
+                ConsoleExtra.indentTextAlloc(c.group_depth, text)
+            else
+                null;
         defer if (indented) |s| allocator.free(s);
         const payload = indented orelse text;
         const line = allocator.alloc(u8, payload.len + 1) catch @panic("out of memory");
@@ -167,7 +179,12 @@ pub const NodeConsole = struct {
         }
     }
 
-    fn warnTimerTo(c: *const ConsoleObj, target_col: *Collection, label: []const u8, suffix: []const u8) void {
+    fn warnTimerTo(
+        c: *const ConsoleObj,
+        target_col: *Collection,
+        label: []const u8,
+        suffix: []const u8,
+    ) void {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         out.appendSlice(allocator, "Timer '") catch @panic("out of memory");
@@ -216,7 +233,8 @@ pub const NodeConsole = struct {
                 allocator.free(label);
                 return .undef;
             }
-            c.timers.append(allocator, .{ .label = label, .start_ns = EventLoop.monotonicNs() }) catch @panic("out of memory");
+            c.timers.append(allocator, .{ .label = label, .start_ns = EventLoop.monotonicNs() }) catch
+                @panic("out of memory");
             return .undef;
         }
         if (comptime eq(u8, name, "timeLog")) {

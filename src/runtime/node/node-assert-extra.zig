@@ -149,7 +149,11 @@ pub const NodeAssertExtra = struct {
         defer Builtins.release(args);
         const opts = Builtins.arg(args, 0);
         if (!opts.isUndef() and !opts.isNil() and (!opts.isCol() or opts.asCol().kind != .object)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
         }
         var msg_v: V = .undef;
         var actual_v: V = .undef;
@@ -170,7 +174,8 @@ pub const NodeAssertExtra = struct {
             defer act_s.drop();
             const exp_s = NodeUtil.inspectToString(expected_v, true);
             defer exp_s.drop();
-            break :blk String.adopt(std.mem.concat(allocator, u8, &.{ act_s.asStr().bytes, " ", op_str.asStr().bytes, " ", exp_s.asStr().bytes }) catch @panic("out of memory"));
+            const parts = &.{ act_s.asStr().bytes, " ", op_str.asStr().bytes, " ", exp_s.asStr().bytes };
+            break :blk String.adopt(std.mem.concat(allocator, u8, parts) catch @panic("out of memory"));
         } else toAssertionStr(msg_v);
         const err = Collection.make(false, &.{
             str("name"),             str("AssertionError"),

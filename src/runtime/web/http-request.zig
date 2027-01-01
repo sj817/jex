@@ -33,7 +33,8 @@ var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;
 // @jex-zls:end
 pub const HttpBody = struct {
-    const Extracted = struct { bytes: []u8, content_type: ?[]const u8, owned_ct: ?[]u8 = null, has_body: bool };
+    const Extracted =
+        struct { bytes: []u8, content_type: ?[]const u8, owned_ct: ?[]u8 = null, has_body: bool };
     const eq = std.mem.eql;
 
     fn failType(msg: []const u8) bool {
@@ -42,7 +43,10 @@ pub const HttpBody = struct {
     }
 
     fn dupStr(s: []const u8) V {
-        return if (s.len == 0) str("") else String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
+        return if (s.len == 0)
+            str("")
+        else
+            String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
     }
 
     fn parseUrlArg(v: V) ?[]u8 {
@@ -79,22 +83,38 @@ pub const HttpBody = struct {
         }
 
         if (v.isStr()) {
-            return .{ .bytes = UrlObject.dupe(v.asStr().bytes), .content_type = "text/plain;charset=UTF-8", .has_body = true };
+            return .{
+                .bytes = UrlObject.dupe(v.asStr().bytes),
+                .content_type = "text/plain;charset=UTF-8",
+                .has_body = true,
+            };
         }
 
         if (v.isCol()) {
             if (v.asCol().kind == .search_params) {
-                return .{ .bytes = v.asCol().data.search_params.?.serialize(), .content_type = "application/x-www-form-urlencoded;charset=UTF-8", .has_body = true };
+                return .{
+                    .bytes = v.asCol().data.search_params.?.serialize(),
+                    .content_type = "application/x-www-form-urlencoded;charset=UTF-8",
+                    .has_body = true,
+                };
             }
 
             if (v.asCol().kind == .form_data) {
                 const ser = FormDataBuiltin.serializeMultipart(v.asCol().data.form_data.?);
-                return .{ .bytes = ser.bytes, .content_type = ser.content_type, .owned_ct = ser.content_type, .has_body = true };
+                return .{
+                    .bytes = ser.bytes,
+                    .content_type = ser.content_type,
+                    .owned_ct = ser.content_type,
+                    .has_body = true,
+                };
             }
 
             if (v.asCol().kind == .blob) {
                 const b = v.asCol().data.blob.?;
-                return .{ .bytes = UrlObject.dupe(b.data), .content_type = if (b.mime.len > 0) b.mime else null, .has_body = true };
+                return .{ .bytes = UrlObject.dupe(b.data), .content_type = if (b.mime.len > 0)
+                    b.mime
+                else
+                    null, .has_body = true };
             }
 
             if (BinaryViews.extractBytes(v)) |bs| {
@@ -118,12 +138,20 @@ pub const HttpBody = struct {
 
                     ws.r_queue.clearRetainingCapacity();
                     ws.r_state = .closed;
-                    return .{ .bytes = out.toOwnedSlice(allocator) catch @panic("out of memory"), .content_type = null, .has_body = true };
+                    return .{
+                        .bytes = out.toOwnedSlice(allocator) catch @panic("out of memory"),
+                        .content_type = null,
+                        .has_body = true,
+                    };
                 }
             }
 
             if (v.asCol().kind == .url) {
-                return .{ .bytes = v.asCol().data.url.?.formatHref(), .content_type = "text/plain;charset=UTF-8", .has_body = true };
+                return .{
+                    .bytes = v.asCol().data.url.?.formatHref(),
+                    .content_type = "text/plain;charset=UTF-8",
+                    .has_body = true,
+                };
             }
 
             _ = Flow.throwError("TypeError", "Unsupported body type");
@@ -135,14 +163,21 @@ pub const HttpBody = struct {
             return null;
         }
 
-        return .{ .bytes = RtHelpers.toWebString(v), .content_type = "text/plain;charset=UTF-8", .has_body = true };
+        return .{
+            .bytes = RtHelpers.toWebString(v),
+            .content_type = "text/plain;charset=UTF-8",
+            .has_body = true,
+        };
     }
 
     fn consume(comptime name: []const u8, body: []const u8, headers_col: *Collection, body_used: *bool) V {
         if (!use_arc) fail("Promise and async require ARC");
         const p = Collection.makePromise();
         if (body_used.*) {
-            PromiseBuiltin.rejectPromise(p.asCol(), Flow.makeNamedError("TypeError", str("Body is unusable")));
+            PromiseBuiltin.rejectPromise(
+                p.asCol(),
+                Flow.makeNamedError("TypeError", str("Body is unusable")),
+            );
             return p;
         }
 
@@ -155,14 +190,20 @@ pub const HttpBody = struct {
 
         if (comptime eq(u8, name, "arrayBuffer")) {
             const copy = allocator.dupe(u8, body) catch @panic("out of memory");
-            PromiseBuiltin.resolvePromise(p.asCol(), Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(copy))));
+            PromiseBuiltin.resolvePromise(
+                p.asCol(),
+                Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(copy))),
+            );
             return p;
         }
 
         if (comptime eq(u8, name, "blob")) {
             const raw_ct = headers_col.data.headers.?.getJoined("content-type");
             defer if (raw_ct) |ct| allocator.free(ct);
-            const mime: []u8 = if (raw_ct) |ct| BlobBuiltin.normalizeType(ct) else &.{};
+            const mime: []u8 = if (raw_ct) |ct|
+                BlobBuiltin.normalizeType(ct)
+            else
+                &.{};
             const blob = allocator.create(BlobObj) catch @panic("out of memory");
             blob.* = .{ .data = BlobObj.dupeBytes(body), .mime = mime };
             PromiseBuiltin.resolvePromise(p.asCol(), Collection.makeBlob(blob));
@@ -181,7 +222,10 @@ pub const HttpBody = struct {
             return p;
         }
 
-        const trimmed = if (body.len >= 3 and body[0] == 0xEF and body[1] == 0xBB and body[2] == 0xBF) body[3..] else body;
+        const trimmed = if (body.len >= 3 and body[0] == 0xEF and body[1] == 0xBB and body[2] == 0xBF)
+            body[3..]
+        else
+            body;
         const decoded = TextCodecBuiltin.decodeUtf8(trimmed, false).?;
         if (comptime eq(u8, name, "text")) {
             PromiseBuiltin.resolvePromise(p.asCol(), String.adopt(decoded));
@@ -248,7 +292,10 @@ pub const RequestBuiltin = struct {
 
     fn normalizeMethod(raw: []const u8) ?[]u8 {
         if (!HeadersObject.isValidName(raw)) return null;
-        if (std.ascii.eqlIgnoreCase(raw, "connect") or std.ascii.eqlIgnoreCase(raw, "trace") or std.ascii.eqlIgnoreCase(raw, "track")) {
+        if (std.ascii.eqlIgnoreCase(raw, "connect") or std.ascii.eqlIgnoreCase(
+            raw,
+            "trace",
+        ) or std.ascii.eqlIgnoreCase(raw, "track")) {
             return null;
         }
 
@@ -272,7 +319,14 @@ pub const RequestBuiltin = struct {
 
         const href = HttpBody.parseUrlArg(input) orelse return null;
         const r = allocator.create(RequestObject) catch @panic("out of memory");
-        r.* = .{ .url = href, .method = UrlObject.dupe("GET"), .headers_col = Collection.makeHeaders(HeadersObject.create()).asCol(), .body = &.{}, .has_body = false, .redirect = UrlObject.dupe("follow") };
+        r.* = .{
+            .url = href,
+            .method = UrlObject.dupe("GET"),
+            .headers_col = Collection.makeHeaders(HeadersObject.create()).asCol(),
+            .body = &.{},
+            .has_body = false,
+            .redirect = UrlObject.dupe("follow"),
+        };
         return r;
     }
 
@@ -287,7 +341,10 @@ pub const RequestBuiltin = struct {
             if (!slot.*.isUndef()) {
                 const raw = RtHelpers.toWebString(slot.*);
                 defer allocator.free(raw);
-                UrlObject.replace(&r.method, normalizeMethod(raw) orelse return HttpBody.failType("Invalid HTTP method"));
+                UrlObject.replace(
+                    &r.method,
+                    normalizeMethod(raw) orelse return HttpBody.failType("Invalid HTTP method"),
+                );
             }
         }
 
@@ -359,7 +416,10 @@ pub const RequestBuiltin = struct {
             return Flow.throwError("TypeError", "Request requires at least 1 argument");
         }
 
-        return if (build(Builtins.arg(args, 0), Builtins.arg(args, 1))) |r| Collection.makeHttpRequest(r) else .undef;
+        return if (build(Builtins.arg(args, 0), Builtins.arg(args, 1))) |r|
+            Collection.makeHttpRequest(r)
+        else
+            .undef;
     }
 
     fn getProperty(r: *const RequestObject, name: []const u8) V {
@@ -368,12 +428,26 @@ pub const RequestBuiltin = struct {
         if (eq(u8, name, "headers")) return r.headers_col.read();
         if (eq(u8, name, "bodyUsed")) return boolean(r.body_used);
         if (eq(u8, name, "body")) {
-            return if (r.has_body) (if (comptime feat.streams) WebStreams.fromBytes(r.body) else V.nil) else V.nil;
+            return if (r.has_body)
+                (if (comptime feat.streams)
+                    WebStreams.fromBytes(r.body)
+                else
+                    V.nil)
+            else
+                V.nil;
         }
 
         if (eq(u8, name, "redirect")) return HttpBody.dupStr(r.redirect);
-        if (eq(u8, name, "signal")) return if (r.signal_col) |sc| sc.read() else Collection.makeAbortSignal(AbortSignalObj.create());
-        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData") or eq(u8, name, "clone")) {
+        if (eq(u8, name, "signal"))
+            return if (r.signal_col) |sc|
+                sc.read()
+            else
+                Collection.makeAbortSignal(AbortSignalObj.create());
+        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(
+            u8,
+            name,
+            "arrayBuffer",
+        ) or eq(u8, name, "blob") or eq(u8, name, "formData") or eq(u8, name, "clone")) {
             fail("Request methods require direct calls");
         }
 
@@ -383,12 +457,19 @@ pub const RequestBuiltin = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
         const r = base.asCol().data.http_request.?;
-        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData")) {
+        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(
+            u8,
+            name,
+            "arrayBuffer",
+        ) or eq(u8, name, "blob") or eq(u8, name, "formData")) {
             return HttpBody.consume(name, r.body, r.headers_col, &r.body_used);
         }
 
         if (comptime eq(u8, name, "clone")) {
-            return if (r.body_used) Flow.throwError("TypeError", "Body is unusable") else Collection.makeHttpRequest(r.clone());
+            return if (r.body_used)
+                Flow.throwError("TypeError", "Body is unusable")
+            else
+                Collection.makeHttpRequest(r.clone());
         }
 
         fail("unsupported Request method");

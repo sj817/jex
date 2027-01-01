@@ -64,7 +64,9 @@ pub const NodeStreamIo = struct {
 
     fn makeFsError(err: anyerror, op: []const u8, path: []const u8) V {
         const code = fsErrCode(err);
-        const msg = std.fmt.allocPrint(allocator, "{s}: {s} '{s}'", .{ code, op, path }) catch @panic("out of memory");
+
+        const msg = std.fmt.allocPrint(allocator, "{s}: {s} '{s}'", .{ code, op, path }) catch
+            @panic("out of memory");
         const value = Collection.make(false, &.{
             str("name"),    str("Error"),
             str("message"), String.adopt(msg),
@@ -88,7 +90,11 @@ pub const NodeStreamIo = struct {
             };
         }
         if (!opt.isCol() or opt.asCol().kind != .object) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type string or an instance of Object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type string or an instance of Object",
+            );
             ok.* = false;
 
             return null;
@@ -111,13 +117,21 @@ pub const NodeStreamIo = struct {
         const sl = obj.lookup(key) orelse return true;
         if (sl.*.isUndef()) return true;
         if (!sl.*.isNum()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The option value must be of type number");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The option value must be of type number",
+            );
             return false;
         }
         const v = sl.asNum();
         if (allow_inf and std.math.isInf(v) and v > 0.0) return true;
         if (!std.math.isFinite(v) or @trunc(v) != v or v < 0.0 or v > max_safe_int) {
-            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The option value is out of range");
+            _ = RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The option value is out of range",
+            );
             return false;
         }
         out.* = @intFromFloat(v);
@@ -139,7 +153,11 @@ pub const NodeStreamIo = struct {
         if (start_opt) |s| res.start = s;
         if (end_opt) |e| {
             if (res.start > e) {
-                _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"start\" is out of range. It must be <= \"end\"");
+                _ = RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"start\" is out of range. It must be <= \"end\"",
+                );
                 return null;
             }
             res.end_f = @floatFromInt(e);
@@ -158,7 +176,11 @@ pub const NodeStreamIo = struct {
         const sl = opt.asCol().lookup("flags") orelse return res;
         if (sl.*.isUndef()) return res;
         if (!sl.*.isStr()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"flags\" property must be of type string");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"flags\" property must be of type string",
+            );
             return null;
         }
         const f = sl.asStr().bytes;
@@ -180,7 +202,13 @@ pub const NodeStreamIo = struct {
         return null;
     }
 
-    fn failReadStream(col: *Collection, st: *Collection, err: anyerror, op: []const u8, path: []const u8) void {
+    fn failReadStream(
+        col: *Collection,
+        st: *Collection,
+        err: anyerror,
+        op: []const u8,
+        path: []const u8,
+    ) void {
         st.items[4] = boolean(true);
         const err_v = makeFsError(err, op, path);
         defer err_v.drop();
@@ -260,7 +288,10 @@ pub const NodeStreamIo = struct {
             _ = NodeStream.pushInternal(col, .nil, .undef);
             return .undef;
         }
-        const chunk_bytes = if (n == buf.len) buf else allocator.realloc(buf, n) catch @panic("out of memory");
+        const chunk_bytes = b290: {
+            if (n == buf.len) break :b290 buf;
+            break :b290 allocator.realloc(buf, n) catch @panic("out of memory");
+        };
         const next_off: u64 = offset + @as(u64, @intCast(n));
         st.items[1] = num(@floatFromInt(next_off));
         const buf_v = BufferBuiltin.makeFromRaw(chunk_bytes, true);
@@ -278,7 +309,11 @@ pub const NodeStreamIo = struct {
         defer Builtins.release(args);
         const path_v = Builtins.arg(args, 0);
         if (!path_v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"path\" argument must be of type string",
+            );
         }
         const opt_v = Builtins.arg(args, 1);
         const spec = parseReadOpts(opt_v) orelse return .undef;
@@ -313,11 +348,22 @@ pub const NodeStreamIo = struct {
         const exclusive = st.items[3].asBool();
         const truncate = !opened_once and !append_mode;
         const excl = !opened_once and exclusive;
-        const file = std.Io.Dir.cwd().createFile(global_io, path, .{ .read = true, .truncate = truncate, .exclusive = excl }) catch |err| return makeFsError(err, "open", path);
+        const file =
+            std.Io.Dir.cwd().createFile(
+                global_io,
+                path,
+                .{ .read = true, .truncate = truncate, .exclusive = excl },
+            ) catch |err| return makeFsError(err, "open", path);
         defer file.close(global_io);
         st.items[2] = boolean(true);
         if (bytes.len == 0) return null;
-        const off: u64 = if (truncate) 0 else (file.length(global_io) catch |err| return makeFsError(err, "stat", path));
+        const off: u64 = b359: {
+            if (truncate) {
+                break :b359 0;
+            } else {
+                break :b359 (file.length(global_io) catch |err| return makeFsError(err, "stat", path));
+            }
+        };
         file.writePositionalAll(global_io, bytes, off) catch |err| return makeFsError(err, "write", path);
         return null;
     }
@@ -341,8 +387,15 @@ pub const NodeStreamIo = struct {
         const st = frame.env[0].asCol();
         const chunk_v = Builtins.arg(frame.args, 0);
         const cb = Builtins.arg(frame.args, 2);
-        const bytes = BinaryViews.extractBytes(chunk_v) orelse if (chunk_v.isStr()) chunk_v.asStr().bytes else &.{};
-        if (writeFileChunk(st, bytes)) |err_v| cb.asCall().call(&.{err_v}).drop() else cb.asCall().call(&.{}).drop();
+        const bytes: []const u8 = BinaryViews.extractBytes(chunk_v) orelse b: {
+            if (chunk_v.isStr()) break :b chunk_v.asStr().bytes;
+            break :b &.{};
+        };
+        if (writeFileChunk(st, bytes)) |err_v| {
+            cb.asCall().call(&.{err_v}).drop();
+        } else {
+            cb.asCall().call(&.{}).drop();
+        }
         return .undef;
     }
 
@@ -365,7 +418,11 @@ pub const NodeStreamIo = struct {
         defer Builtins.release(args);
         const path_v = Builtins.arg(args, 0);
         if (!path_v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"path\" argument must be of type string",
+            );
         }
         const opt_v = Builtins.arg(args, 1);
         const spec = parseWriteOpts(opt_v) orelse return .undef;
@@ -375,7 +432,11 @@ pub const NodeStreamIo = struct {
             .encoding = spec.enc,
             .emit_close = NodeStream.optBool(opt_v, "emitClose", true),
         };
-        const st = Collection.make(true, &.{ path_v.read(), boolean(spec.append), boolean(false), boolean(spec.exclusive) });
+        const st =
+            Collection.make(
+                true,
+                &.{ path_v.read(), boolean(spec.append), boolean(false), boolean(spec.exclusive) },
+            );
         defer st.drop();
         s.write_hook = Callable.make(fsWriteHook, 3, 0, &.{st.read()});
         s.final_hook = Callable.make(fsFinalHook, 1, 0, &.{st.read()});

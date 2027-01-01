@@ -72,6 +72,7 @@ pub const StreamRuntime = struct {
 
     fn runTask(task: Task) void {
         defer task.deinit();
+
         switch (task.kind) {
             .drain => {
                 task.target.asCol().data.node_stream.?.read_scheduled = false;
@@ -91,15 +92,24 @@ pub const StreamRuntime = struct {
                 }
                 s.clearListenersAndHooks();
             },
-            .callback => if (task.has_arg) task.target.asCall().call(&.{task.arg.read()}).drop() else task.target.asCall().call(&.{}).drop(),
+            .callback => {
+                if (task.has_arg) {
+                    task.target.asCall().call(&.{task.arg.read()}).drop();
+                } else {
+                    task.target.asCall().call(&.{}).drop();
+                }
+            },
         }
     }
 
     fn poll() bool {
         if (pending_tasks.items.len == 0) return false;
+
         var batch = pending_tasks;
         pending_tasks = .empty;
+
         defer batch.deinit(allocator);
+
         for (batch.items) |t| {
             if (pending != null) {
                 t.deinit();
@@ -108,6 +118,7 @@ pub const StreamRuntime = struct {
             runTask(t);
             if (pending == null) Microtasks.drainTick();
         }
+
         return true;
     }
 
@@ -125,10 +136,19 @@ pub const StreamRuntime = struct {
 
 pub const StreamPipeline = struct {
     fn prematureOrErr(s: *const NodeStreamObj) V {
-        return if (!s.errored.isUndef()) s.errored.read() else NodeStream.makeCodeError("Error", "ERR_STREAM_PREMATURE_CLOSE", "Premature close");
+        if (!s.errored.isUndef()) {
+            return s.errored.read();
+        }
+        return NodeStream.makeCodeError("Error", "ERR_STREAM_PREMATURE_CLOSE", "Premature close");
     }
 
-    fn addOnce(s: *NodeStreamObj, ev: []const u8, code: *const fn (Frame) V, arity: usize, env: []const V) void {
+    fn addOnce(
+        s: *NodeStreamObj,
+        ev: []const u8,
+        code: *const fn (Frame) V,
+        arity: usize,
+        env: []const V,
+    ) void {
         const f = Callable.make(code, arity, 0, env);
         defer f.drop();
         s.addListener(ev, f, true);
@@ -153,16 +173,31 @@ pub const StreamPipeline = struct {
                     NodeStream.destroyInternal(sv.asCol(), .undef);
                 }
             }
-            if (is_promise) PromiseBuiltin.rejectPromise(target.asCol(), err) else target.asCall().call(&.{err}).drop();
+            if (is_promise) {
+                PromiseBuiltin.rejectPromise(target.asCol(), err);
+            } else {
+                target.asCall().call(&.{err}).drop();
+            }
             return;
         }
-        if (is_promise) PromiseBuiltin.resolvePromise(target.asCol(), .undef) else target.asCall().call(&.{.nil}).drop();
+        if (is_promise) {
+            PromiseBuiltin.resolvePromise(target.asCol(), .undef);
+        } else {
+            target.asCall().call(&.{.nil}).drop();
+        }
     }
 
     fn sharedErrFn(frame: Frame) V {
         defer frame.releaseExtra(1);
         const ev = Builtins.arg(frame.args, 0);
-        settleCommon(frame.env[0].asCol(), if (ev.isUndef() or ev.isNil()) Flow.makeNamedError("Error", str("Stream error")) else ev, frame.env[1].asBool());
+        settleCommon(
+            frame.env[0].asCol(),
+            if (ev.isUndef() or ev.isNil()) Flow.makeNamedError(
+                "Error",
+                str("Stream error"),
+            ) else ev,
+            frame.env[1].asBool(),
+        );
         return .undef;
     }
 
@@ -179,7 +214,17 @@ pub const StreamPipeline = struct {
         const idx: usize = @intFromFloat(frame.env[1].asNum());
         const s = st.items[3].asCol().items[idx].asCol().data.node_stream.?;
         if (frame.env[2].asBool()) {
-            settleCommon(st, if (if (s.isWritable()) s.writable_finished else s.readable_ended) null else prematureOrErr(s), true);
+            settleCommon(
+                st,
+                blk: {
+                    const done: bool = if (s.isWritable())
+                        s.writable_finished
+                    else
+                        s.readable_ended;
+                    break :blk if (done) null else prematureOrErr(s);
+                },
+                true,
+            );
             return .undef;
         }
         if (s.destroyed and !(s.readable_ended and (!s.isWritable() or s.writable_finished))) {
@@ -201,7 +246,11 @@ pub const StreamPipeline = struct {
         if (is_promise) {
             ret_val.drop();
             const p = Collection.makePromise();
-            if (err_opt) |err| PromiseBuiltin.rejectPromise(p.asCol(), err) else PromiseBuiltin.resolvePromise(p.asCol(), .undef);
+            if (err_opt) |err| {
+                PromiseBuiltin.rejectPromise(p.asCol(), err);
+            } else {
+                PromiseBuiltin.resolvePromise(p.asCol(), .undef);
+            }
             return p;
         }
         StreamRuntime.scheduleCb(cb_opt.?, err_opt orelse .nil);
@@ -215,7 +264,11 @@ pub const StreamPipeline = struct {
         var list: []const V = args;
         if (!is_promise) {
             if (args.len < 2 or !args[args.len - 1].isCall()) {
-                return rejectOrThrow(false, "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+                return rejectOrThrow(
+                    false,
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"callback\" argument must be of type function",
+                );
             }
             cb_opt = args[args.len - 1];
             list = args[0 .. args.len - 1];
@@ -228,14 +281,26 @@ pub const StreamPipeline = struct {
         }
         for (list, 0..) |sv, idx| {
             if (!sv.isCol() or sv.asCol().kind != .node_stream) {
-                return rejectOrThrow(is_promise, "ERR_INVALID_ARG_TYPE", "Pipeline arguments must be streams");
+                return rejectOrThrow(
+                    is_promise,
+                    "ERR_INVALID_ARG_TYPE",
+                    "Pipeline arguments must be streams",
+                );
             }
             const ns = sv.asCol().data.node_stream.?;
             if (idx + 1 < list.len and !ns.isReadable()) {
-                return rejectOrThrow(is_promise, "ERR_INVALID_ARG_TYPE", "Pipeline source stream must be readable");
+                return rejectOrThrow(
+                    is_promise,
+                    "ERR_INVALID_ARG_TYPE",
+                    "Pipeline source stream must be readable",
+                );
             }
             if (idx > 0 and !ns.isWritable()) {
-                return rejectOrThrow(is_promise, "ERR_INVALID_ARG_TYPE", "Pipeline destination stream must be writable");
+                return rejectOrThrow(
+                    is_promise,
+                    "ERR_INVALID_ARG_TYPE",
+                    "Pipeline destination stream must be writable",
+                );
             }
         }
         for (list) |sv| {
@@ -263,7 +328,13 @@ pub const StreamPipeline = struct {
             addOnce(ns, "error", sharedErrFn, 1, &.{ st.read(), boolean(true) });
             addOnce(ns, "close", pipeCloseFn, 0, &.{ st.read(), Builtins.size(idx), boolean(is_last) });
             if (is_last and (!ns.emit_close or (ns.isWritable() and ns.isReadable()))) {
-                addOnce(ns, if (ns.isWritable()) "finish" else "end", pipeDoneFn, 0, &.{st.read()});
+                addOnce(
+                    ns,
+                    if (ns.isWritable()) "finish" else "end",
+                    pipeDoneFn,
+                    0,
+                    &.{st.read()},
+                );
             }
         }
         var i: usize = 0;
@@ -295,8 +366,17 @@ pub const StreamPipeline = struct {
         const st = frame.env[0].asCol();
         if (st.items[0].asBool()) return .undef;
         const s = st.items[3].asCol().data.node_stream.?;
-        const ok = (!st.items[4].asBool() or s.readable_ended) and (!st.items[5].asBool() or s.writable_finished);
-        const err_opt: ?V = if (st.items[6].asBool() and !s.errored.isUndef()) s.errored.read() else if (ok) null else NodeStream.makeCodeError("Error", "ERR_STREAM_PREMATURE_CLOSE", "Premature close");
+        const ok = (!st.items[4].asBool() or s.readable_ended) and
+            (!st.items[5].asBool() or s.writable_finished);
+        const err_opt: ?V = b341: {
+            if (st.items[6].asBool() and !s.errored.isUndef()) {
+                break :b341 s.errored.read();
+            } else if (ok) {
+                break :b341 null;
+            } else {
+                break :b341 NodeStream.makeCodeError("Error", "ERR_STREAM_PREMATURE_CLOSE", "Premature close");
+            }
+        };
         settleCommon(st, err_opt, false);
         return .undef;
     }
@@ -315,28 +395,67 @@ pub const StreamPipeline = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const sv = Builtins.arg(args, 0);
-        const opt_v: V = if (is_promise) Builtins.arg(args, 1) else if (args.len >= 3) args[1] else .undef;
-        const cb_opt: ?V = if (is_promise) null else if (args.len >= 3) args[2] else if (args.len == 2) args[1] else null;
+        const opt_v: V = b360: {
+            if (is_promise) {
+                break :b360 Builtins.arg(args, 1);
+            } else if (args.len >= 3) {
+                break :b360 args[1];
+            } else {
+                break :b360 .undef;
+            }
+        };
+        const cb_opt: ?V = b361: {
+            if (is_promise) {
+                break :b361 null;
+            } else if (args.len >= 3) {
+                break :b361 args[2];
+            } else if (args.len == 2) {
+                break :b361 args[1];
+            } else {
+                break :b361 null;
+            }
+        };
         if (!is_promise and (cb_opt == null or !cb_opt.?.isCall())) {
-            return rejectOrThrow(false, "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            return rejectOrThrow(
+                false,
+                "ERR_INVALID_ARG_TYPE",
+                "The \"callback\" argument must be of type function",
+            );
         }
         if (!sv.isCol() or sv.asCol().kind != .node_stream) {
-            return rejectOrThrow(is_promise, "ERR_INVALID_ARG_TYPE", "The \"stream\" argument must be a stream");
+            return rejectOrThrow(
+                is_promise,
+                "ERR_INVALID_ARG_TYPE",
+                "The \"stream\" argument must be a stream",
+            );
         }
         const s = sv.asCol().data.node_stream.?;
         const check_r = NodeStream.optBool(opt_v, "readable", s.isReadable());
         const check_w = NodeStream.optBool(opt_v, "writable", s.isWritable());
         const check_err = NodeStream.optBool(opt_v, "error", true);
-        const noop: V = if (is_promise) .undef else V.makeCall(.{ .code = finCleanupFn, .arity = 0, .named = 0, .env = null });
+        const noop: V = if (is_promise) .undef else V.makeCall(.{
+            .code = finCleanupFn,
+            .arity = 0,
+            .named = 0,
+            .env = null,
+        });
         if (check_err and !s.errored.isUndef()) {
             return settleImmediate(is_promise, cb_opt, s.errored.read(), noop);
         }
         const wait_close = s.emit_close and (!s.isReadable() or !s.isWritable() or (check_r and check_w));
-        if ((!check_r or s.readable_ended) and (!check_w or s.writable_finished) and (!wait_close or s.closed)) {
+        if ((!check_r or s.readable_ended) and
+            (!check_w or s.writable_finished) and
+            (!wait_close or s.closed))
+        {
             return settleImmediate(is_promise, cb_opt, null, noop);
         }
         if (s.closed or s.destroyed) {
-            return settleImmediate(is_promise, cb_opt, NodeStream.makeCodeError("Error", "ERR_STREAM_PREMATURE_CLOSE", "Premature close"), noop);
+            return settleImmediate(
+                is_promise,
+                cb_opt,
+                NodeStream.makeCodeError("Error", "ERR_STREAM_PREMATURE_CLOSE", "Premature close"),
+                noop,
+            );
         }
         noop.drop();
         const target = if (is_promise) Collection.makePromise() else cb_opt.?.read();

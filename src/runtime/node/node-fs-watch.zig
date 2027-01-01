@@ -62,13 +62,21 @@ pub const NodeFsWatch = struct {
         const old = waiters.takeItems();
         defer allocator.free(old);
         for (old) |w| {
-            if (err_opt) |e| PromiseBuiltin.rejectPromise(w.asCol(), e.read()) else PromiseBuiltin.resolvePromise(w.asCol(), GeneratorOps.makeIterResult(.undef, true));
+            if (err_opt) |e| {
+                PromiseBuiltin.rejectPromise(w.asCol(), e.read());
+            } else {
+                PromiseBuiltin.resolvePromise(w.asCol(), GeneratorOps.makeIterResult(.undef, true));
+            }
             w.drop();
         }
     }
 
     pub fn formatStatSig(st: anytype) V {
-        const txt = std.fmt.allocPrint(allocator, "{d}:{d}:{d}", .{ st.mtime.nanoseconds, st.ctime.nanoseconds, st.size }) catch @panic("out of memory");
+        const txt = std.fmt.allocPrint(
+            allocator,
+            "{d}:{d}:{d}",
+            .{ st.mtime.nanoseconds, st.ctime.nanoseconds, st.size },
+        ) catch @panic("out of memory");
         return String.adopt(txt);
     }
 
@@ -86,7 +94,11 @@ pub const NodeFsWatch = struct {
         }
         const sep: []const u8 = if (NodePath.native_win) "\\" else "/";
         {
-            var dir = std.Io.Dir.cwd().openDir(global_io, root_path, .{ .iterate = true }) catch return depth > 0;
+            var dir = std.Io.Dir.cwd().openDir(
+                global_io,
+                root_path,
+                .{ .iterate = true },
+            ) catch return depth > 0;
             defer dir.close(global_io);
             var it = dir.iterate();
             while (it.next(global_io) catch null) |item| {
@@ -94,7 +106,11 @@ pub const NodeFsWatch = struct {
                 const rel = if (rel_prefix.len == 0)
                     allocator.dupe(u8, item.name) catch @panic("out of memory")
                 else
-                    std.mem.concat(allocator, u8, &.{ rel_prefix, sep, item.name }) catch @panic("out of memory");
+                    std.mem.concat(
+                        allocator,
+                        u8,
+                        &.{ rel_prefix, sep, item.name },
+                    ) catch @panic("out of memory");
                 if (st.kind == .directory) {
                     pack.add(RtHelpers.makeStr(rel));
                     pack.add(str("dir"));
@@ -142,14 +158,21 @@ pub const NodeFsWatch = struct {
 
     fn lookupSnap(snap: *const Collection, name: []const u8) ?[]const u8 {
         var i: usize = 0;
-        while (i + 1 < snap.items.len) : (i += 2) if (eq(u8, snap.items[i].asStr().bytes, name)) return snap.items[i + 1].asStr().bytes;
+        while (i + 1 < snap.items.len) : (i += 2) {
+            if (eq(u8, snap.items[i].asStr().bytes, name)) {
+                return snap.items[i + 1].asStr().bytes;
+            }
+        }
         return null;
     }
 
     fn makeNameVal(name: []const u8, as_buf: bool) V {
         if (comptime feat.binary) {
             if (as_buf) {
-                return BufferBuiltin.makeFromRaw(allocator.dupe(u8, name) catch @panic("out of memory"), true);
+                return BufferBuiltin.makeFromRaw(
+                    allocator.dupe(u8, name) catch @panic("out of memory"),
+                    true,
+                );
             }
         }
         return RtHelpers.makeStr(name);
@@ -157,9 +180,31 @@ pub const NodeFsWatch = struct {
 
     pub fn makeAbortErr(reason: V) V {
         const err_v = if (!reason.isUndef())
-            Collection.make(false, &.{ str("name"), str("AbortError"), str("message"), str("The operation was aborted"), str("code"), str("ABORT_ERR"), str("cause"), reason })
+            Collection.make(
+                false,
+                &.{
+                    str("name"),
+                    str("AbortError"),
+                    str("message"),
+                    str("The operation was aborted"),
+                    str("code"),
+                    str("ABORT_ERR"),
+                    str("cause"),
+                    reason,
+                },
+            )
         else
-            Collection.make(false, &.{ str("name"), str("AbortError"), str("message"), str("The operation was aborted"), str("code"), str("ABORT_ERR") });
+            Collection.make(
+                false,
+                &.{
+                    str("name"),
+                    str("AbortError"),
+                    str("message"),
+                    str("The operation was aborted"),
+                    str("code"),
+                    str("ABORT_ERR"),
+                },
+            );
         err_v.asCol().is_error = true;
         return err_v;
     }
@@ -188,7 +233,11 @@ pub const NodeFsWatch = struct {
         }
         for (snap.items) |cb| {
             if (pending != null) break;
-            if (a0 != null and a1 != null) cb.asCall().call(&.{ a0.?.read(), a1.?.read() }).drop() else cb.asCall().call(&.{}).drop();
+            if (a0 != null and a1 != null) {
+                cb.asCall().call(&.{ a0.?.read(), a1.?.read() }).drop();
+            } else {
+                cb.asCall().call(&.{}).drop();
+            }
         }
     }
 
@@ -268,7 +317,9 @@ pub const NodeFsWatch = struct {
         st.items[4] = boolean(true);
         _ = EventLoop.clearTimer(&.{st.items[5]});
         if (comptime feat.events) {
-            if (st.items[13].isCol() and st.items[13].asCol().kind == .abort_signal and st.items[14].isCall()) {
+            if (st.items[13].isCol() and st.items[13].asCol().kind == .abort_signal and
+                st.items[14].isCall())
+            {
                 st.items[13].asCol().data.abort_signal.?.removeListener("abort", st.items[14]);
             }
         }
@@ -290,7 +341,11 @@ pub const NodeFsWatch = struct {
         defer Builtins.release(frame.args);
         const cb = Builtins.arg(frame.args, 1);
         if (!cb.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"listener\" argument must be of type function",
+            );
         }
         if (findSlot(@intFromFloat(frame.env[0].asNum()))) |idx| {
             const st = watchers.items[idx].st;
@@ -318,7 +373,11 @@ pub const NodeFsWatch = struct {
         defer Builtins.release(frame.args);
         const cb = Builtins.arg(frame.args, 1);
         if (!cb.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"listener\" argument must be of type function",
+            );
         }
         if (findSlot(@intFromFloat(frame.env[0].asNum()))) |idx| {
             const list = watchers.items[idx].st.items[7].asCol();
@@ -347,7 +406,13 @@ pub const NodeFsWatch = struct {
         return frame.receiver.read();
     }
 
-    pub const ParsedOpts = struct { as_buf: bool = false, recursive: bool = false, sig_col: ?*Collection = null, aborted: bool = false, reason: V = .undef };
+    pub const ParsedOpts = struct {
+        as_buf: bool = false,
+        recursive: bool = false,
+        sig_col: ?*Collection = null,
+        aborted: bool = false,
+        reason: V = .undef,
+    };
 
     const parseOpts = NodeFsWatchOps.parseOpts;
     const makeState = NodeFsWatchOps.makeState;

@@ -62,10 +62,35 @@ pub const MbedTlsBio = struct {
         []const u8,
         SrvOp,
         usize,
-    }{ .{ "\x00g:listening", .listening, 0 }, .{ "listen", .listen, 1 }, .{ "address", .address, 0 }, .{ "close", .close, 1 }, .{ "on", .on, 2 }, .{ "once", .once, 2 }, .{ "addListener", .on, 2 }, .{ "off", .off, 2 }, .{ "removeListener", .off, 2 }, .{ "removeAllListeners", .remove_all, 1 }, .{ "ref", .ref, 0 }, .{ "unref", .unref, 0 } };
-    extern "c" fn jex_tls_srv_cfg_new(cert_pem: [*]const u8, cert_len: usize, key_pem: [*]const u8, key_len: usize, alpn_csv: ?[*:0]const u8) ?*anyopaque;
+    }{
+        .{ "\x00g:listening", .listening, 0 },
+        .{ "listen", .listen, 1 },
+        .{ "address", .address, 0 },
+        .{ "close", .close, 1 },
+        .{ "on", .on, 2 },
+        .{ "once", .once, 2 },
+        .{ "addListener", .on, 2 },
+        .{ "off", .off, 2 },
+        .{ "removeListener", .off, 2 },
+        .{ "removeAllListeners", .remove_all, 1 },
+        .{ "ref", .ref, 0 },
+        .{ "unref", .unref, 0 },
+    };
+    extern "c" fn jex_tls_srv_cfg_new(
+        cert_pem: [*]const u8,
+        cert_len: usize,
+        key_pem: [*]const u8,
+        key_len: usize,
+        alpn_csv: ?[*:0]const u8,
+    ) ?*anyopaque;
     extern "c" fn jex_tls_cfg_free(ptr: ?*anyopaque) void;
-    extern "c" fn jex_tls_conn_new(cfg_ptr: *anyopaque, sni_host: ?[*:0]const u8, send_fn: SendFn, recv_fn: RecvFn, io_ctx: ?*anyopaque) ?*anyopaque;
+    extern "c" fn jex_tls_conn_new(
+        cfg_ptr: *anyopaque,
+        sni_host: ?[*:0]const u8,
+        send_fn: SendFn,
+        recv_fn: RecvFn,
+        io_ctx: ?*anyopaque,
+    ) ?*anyopaque;
     extern "c" fn jex_tls_conn_handshake(ptr: *anyopaque) c_int;
     extern "c" fn jex_tls_conn_read_once(ptr: *anyopaque, buf: [*]u8, len: usize) c_int;
     extern "c" fn jex_tls_conn_pending(ptr: ?*anyopaque) usize;
@@ -92,16 +117,20 @@ pub const MbedTlsBio = struct {
         const n = @min(len, 65536);
         sw.interface.writeAll(buf[0..n]) catch return -1;
         sw.interface.flush() catch return -1;
+
         return @intCast(n);
     }
 
     fn writeAll(ssl: *anyopaque, data: []const u8) bool {
         var off: usize = 0;
+
         while (off < data.len) {
             const rc = jex_tls_conn_write(ssl, data[off..].ptr, @min(data.len - off, 65536));
+
             if (rc <= 0) return false;
             off += @intCast(rc);
         }
+
         return true;
     }
 
@@ -116,7 +145,10 @@ pub const MbedTlsBio = struct {
         var rbuf: [8192]u8 = undefined;
         var sr = self.stream.?.reader(global_io, &rbuf);
         while (!self.stopping.load(.acquire)) {
-            const chunk = sr.interface.peekGreedy(1) catch |err| return if (err == error.EndOfStream) self.setF("rx_eof") else self.setF("rx_err");
+            const chunk = sr.interface.peekGreedy(1) catch |err| {
+                if (err == error.EndOfStream) return self.setF("rx_eof");
+                return self.setF("rx_err");
+            };
             self.mutex.lockUncancelable(global_io);
             self.rx_buf.appendSlice(work_alloc, chunk) catch @panic("out of memory");
             self.cond.signal(global_io);
@@ -127,7 +159,11 @@ pub const MbedTlsBio = struct {
 
     fn sendCb(ctx: ?*anyopaque, buf: [*]const u8, len: usize) callconv(.c) c_int {
         const self: *MbedTlsBio = @ptrCast(@alignCast(ctx orelse return -1));
-        return if (self.stopping.load(.acquire)) -1 else sendStream(self.stream orelse return -1, buf, len);
+        if (self.stopping.load(.acquire)) {
+            return -1;
+        } else {
+            return sendStream(self.stream orelse return -1, buf, len);
+        }
     }
 
     fn recvCb(ctx: ?*anyopaque, buf: [*]u8, len: usize) callconv(.c) c_int {
@@ -143,7 +179,11 @@ pub const MbedTlsBio = struct {
         }
         const take = @min(@min(self.rx_buf.items.len, len), 65536);
         @memcpy(buf[0..take], self.rx_buf.items[0..take]);
-        std.mem.copyForwards(u8, self.rx_buf.items[0 .. self.rx_buf.items.len - take], self.rx_buf.items[take..]);
+        std.mem.copyForwards(
+            u8,
+            self.rx_buf.items[0 .. self.rx_buf.items.len - take],
+            self.rx_buf.items[take..],
+        );
         self.rx_buf.items.len -= take;
         return @intCast(take);
     }
@@ -168,7 +208,21 @@ pub const MbedTlsBio = struct {
     }
 
     fn fmtIp(addr: std.Io.net.IpAddress, buf: *[64]u8) []const u8 {
-        return if (addr == .ip4) std.fmt.bufPrint(buf, "{d}.{d}.{d}.{d}", .{ addr.ip4.bytes[0], addr.ip4.bytes[1], addr.ip4.bytes[2], addr.ip4.bytes[3] }) catch unreachable else std.fmt.bufPrint(buf, "{f}", .{std.Io.net.Ip6Address.Unresolved{ .bytes = addr.ip6.bytes, .interface_name = null }}) catch unreachable;
+        if (addr == .ip4) {
+            return std.fmt.bufPrint(
+                buf,
+                "{d}.{d}.{d}.{d}",
+                .{ addr.ip4.bytes[0], addr.ip4.bytes[1], addr.ip4.bytes[2], addr.ip4.bytes[3] },
+            ) catch
+                unreachable;
+        } else {
+            return std.fmt.bufPrint(
+                buf,
+                "{f}",
+                .{std.Io.net.Ip6Address.Unresolved{ .bytes = addr.ip6.bytes, .interface_name = null }},
+            ) catch
+                unreachable;
+        }
     }
 
     fn addrObj(addr: std.Io.net.IpAddress) V {
@@ -187,7 +241,11 @@ pub const MbedTlsBio = struct {
         if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .object) return null;
         const tag = frame.receiver.asCol().lookup("\x00tag") orelse return null;
         const id_sl = frame.receiver.asCol().lookup("\x00id") orelse return null;
-        return if (tag.*.isStr() and eq(u8, tag.asStr().bytes, expected_tag) and id_sl.*.isNum()) @intFromFloat(id_sl.asNum()) else null;
+        if (tag.*.isStr() and eq(u8, tag.asStr().bytes, expected_tag) and id_sl.*.isNum()) {
+            return @intFromFloat(id_sl.asNum());
+        } else {
+            return null;
+        }
     }
 
     fn extractJoined(obj: *Collection, field: []const u8, sep: u8, req: bool) ?[]u8 {
@@ -195,37 +253,77 @@ pub const MbedTlsBio = struct {
         if (sl.*.isUndef() or sl.*.isNil()) return null;
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
-        const items: []const V = if (sl.*.isCol() and sl.asCol().kind == .array) sl.asCol().items else (&sl.*)[0..1];
+        const items: []const V =
+            if (sl.*.isCol() and sl.asCol().kind == .array)
+                sl.asCol().items
+            else
+                (&sl.*)[0..1];
         for (items) |it| {
-            const raw_opt: ?[]const u8 = if (it.isStr()) it.asStr().bytes else if (comptime feat.binary) BinaryViews.extractBytes(it) else null;
+            const raw_opt: ?[]const u8 =
+                if (it.isStr())
+                    it.asStr().bytes
+                else if (comptime feat.binary)
+                    BinaryViews.extractBytes(it)
+                else
+                    null;
             const raw = raw_opt orelse if (!req) continue else return null;
             if (out.items.len > 0 and raw.len > 0 and (sep != '\n' or out.items[out.items.len - 1] != '\n')) {
                 out.append(allocator, sep) catch @panic("out of memory");
             }
             out.appendSlice(allocator, raw) catch @panic("out of memory");
         }
-        return if (out.items.len > 0) out.toOwnedSlice(allocator) catch @panic("out of memory") else null;
+        if (out.items.len > 0) {
+            return out.toOwnedSlice(allocator) catch @panic("out of memory");
+        } else {
+            return null;
+        }
     }
 
     fn parseServerTlsCfg(opts_v: V, default_alpn: ?[]const u8) ?*anyopaque {
         if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-            return failNull(*anyopaque, RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object"));
+            return failNull(
+                *anyopaque,
+                RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                ),
+            );
         }
-        const cert = extractJoined(opts_v.asCol(), "cert", '\n', true) orelse return failNull(*anyopaque, Flow.throwError("Error", "Missing or invalid TLS cert option"));
+        const cert = extractJoined(opts_v.asCol(), "cert", '\n', true) orelse
+            return failNull(*anyopaque, Flow.throwError("Error", "Missing or invalid TLS cert option"));
         defer allocator.free(cert);
-        const key = extractJoined(opts_v.asCol(), "key", '\n', true) orelse return failNull(*anyopaque, Flow.throwError("Error", "Missing or invalid TLS key option"));
+        const key = extractJoined(opts_v.asCol(), "key", '\n', true) orelse
+            return failNull(*anyopaque, Flow.throwError("Error", "Missing or invalid TLS key option"));
         defer allocator.free(key);
         const alpn_raw = extractJoined(opts_v.asCol(), "ALPNProtocols", ',', false);
         defer if (alpn_raw) |ar| allocator.free(ar);
-        const alpn_z: ?[:0]u8 = if (alpn_raw orelse default_alpn) |s| allocator.dupeZ(u8, s) catch @panic("out of memory") else null;
+        const alpn_z: ?[:0]u8 =
+            if (alpn_raw orelse default_alpn) |s|
+                allocator.dupeZ(u8, s) catch @panic("out of memory")
+            else
+                null;
         defer if (alpn_z) |az| allocator.free(az);
-        return jex_tls_srv_cfg_new(cert.ptr, cert.len, key.ptr, key.len, if (alpn_z) |az| az.ptr else null) orelse failNull(*anyopaque, Flow.throwError("Error", "Failed to initialize TLS server context"));
+        return jex_tls_srv_cfg_new(
+            cert.ptr,
+            cert.len,
+            key.ptr,
+            key.len,
+            if (alpn_z) |az| az.ptr else null,
+        ) orelse
+            failNull(*anyopaque, Flow.throwError("Error", "Failed to initialize TLS server context"));
     }
 
     fn stopAccept(srv: anytype) void {
         srv.stopping.store(true, .release);
         if (srv.accept_thread) |t| {
-            const wake: std.Io.net.IpAddress = if (srv.bound_addr == .ip4 and eq(u8, &srv.bound_addr.ip4.bytes, &.{ 0, 0, 0, 0 })) .{ .ip4 = .loopback(srv.bound_addr.ip4.port) } else if (srv.bound_addr == .ip6 and eq(u8, &srv.bound_addr.ip6.bytes, &([1]u8{0} ** 16))) .{ .ip6 = .loopback(srv.bound_addr.ip6.port) } else srv.bound_addr;
+            const wake: std.Io.net.IpAddress =
+                if (srv.bound_addr == .ip4 and eq(u8, &srv.bound_addr.ip4.bytes, &.{ 0, 0, 0, 0 }))
+                    .{ .ip4 = .loopback(srv.bound_addr.ip4.port) }
+                else if (srv.bound_addr == .ip6 and eq(u8, &srv.bound_addr.ip6.bytes, &([1]u8{0} ** 16)))
+                    .{ .ip6 = .loopback(srv.bound_addr.ip6.port) }
+                else
+                    srv.bound_addr;
             const dummy = wake.connect(global_io, .{ .mode = .stream, .protocol = .tcp }) catch null;
             t.join();
             srv.accept_thread = null;
@@ -237,12 +335,25 @@ pub const MbedTlsBio = struct {
 
     fn listenCommon(srv: anytype, receiver: V, args: []const V, comptime worker_fn: anytype) V {
         if (srv.f.listening) {
-            return RtHelpers.throwCodeError("Error", "ERR_SERVER_ALREADY_LISTEN", "Server is already listening");
+            return RtHelpers.throwCodeError(
+                "Error",
+                "ERR_SERVER_ALREADY_LISTEN",
+                "Server is already listening",
+            );
         }
         const spec = RtHelpers.parseListenArgs(args) orelse return .undef;
-        const addr: std.Io.net.IpAddress = if (std.ascii.eqlIgnoreCase(spec.host, "localhost")) .{ .ip4 = .loopback(spec.port) } else std.Io.net.IpAddress.parse(spec.host, spec.port) catch return RtHelpers.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid listen host");
+        const addr: std.Io.net.IpAddress =
+            if (std.ascii.eqlIgnoreCase(spec.host, "localhost"))
+                .{ .ip4 = .loopback(spec.port) }
+            else
+                std.Io.net.IpAddress.parse(spec.host, spec.port) catch
+                    return RtHelpers.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid listen host");
         const net_srv = addr.listen(global_io, .{ .reuse_address = true }) catch |err| {
-            const code: []const u8 = if (err == error.AddressInUse) "EADDRINUSE" else "EADDRNOTAVAIL";
+            const code: []const u8 =
+                if (err == error.AddressInUse)
+                    "EADDRINUSE"
+                else
+                    "EADDRNOTAVAIL";
             if (srv.listeners[3].items.items.len == 0) {
                 return RtHelpers.throwCodeError("Error", code, "Failed to listen on address");
             }
@@ -290,12 +401,26 @@ pub const MbedTlsBio = struct {
         return receiver.read();
     }
 
-    fn applyEvOp(comptime op: SrvOp, receiver: V, args: []const V, names: []const []const u8, lists: []NetEventList) V {
+    fn applyEvOp(
+        comptime op: SrvOp,
+        receiver: V,
+        args: []const V,
+        names: []const []const u8,
+        lists: []NetEventList,
+    ) V {
         if (comptime op != .remove_all) {
             return NetEventList.applyMethod(comptime @tagName(op), receiver, args, names, lists);
         }
         const a0 = Builtins.arg(args, 0);
-        if (a0.isUndef() or a0.isNil()) NetEventList.clearAll(lists) else if (a0.isStr()) for (names, 0..) |nm, i| if (eq(u8, a0.asStr().bytes, nm)) lists[i].clear();
+        if (a0.isUndef() or
+            a0.isNil())
+        {
+            NetEventList.clearAll(lists);
+        } else if (a0.isStr()) {
+            for (names, 0..) |nm, i| {
+                if (eq(u8, a0.asStr().bytes, nm)) lists[i].clear();
+            }
+        }
         return receiver.read();
     }
 
@@ -308,10 +433,19 @@ pub const MbedTlsBio = struct {
                 return switch (op) {
                     .listening => boolean(srv.f.listening),
                     .listen => listenCommon(srv, frame.receiver, frame.args, Owner.acceptWorker),
-                    .address => if (!srv.f.listening) .nil else addrObj(srv.bound_addr),
+                    .address => blk: {
+                        if (!srv.f.listening) break :blk .nil;
+                        break :blk addrObj(srv.bound_addr);
+                    },
                     .close => closeCommon(srv, frame.receiver, frame.args),
                     .ref, .unref => frame.receiver.read(),
-                    .on, .once, .off, .remove_all => applyEvOp(op, frame.receiver, frame.args, &Owner.srv_ev_names, &srv.listeners),
+                    .on, .once, .off, .remove_all => applyEvOp(
+                        op,
+                        frame.receiver,
+                        frame.args,
+                        &Owner.srv_ev_names,
+                        &srv.listeners,
+                    ),
                 };
             }
         };

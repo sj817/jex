@@ -10,6 +10,7 @@ const CryptoKeyObj = _zls.CryptoKeyObj;
 const NodeCrypto = _zls.NodeCrypto;
 const NodeCryptoAsym = _zls.NodeCryptoAsym;
 const NodeCryptoEc = _zls.NodeCryptoEc;
+const NodeCryptoPkcs12Ber = _zls.NodeCryptoPkcs12Ber;
 const NodeCryptoRsa = _zls.NodeCryptoRsa;
 const V = _zls.V;
 const X509CertObj = _zls.X509CertObj;
@@ -21,9 +22,9 @@ var pending: ?V = null;
 
 pub const NodeCryptoPkcs12 = struct {
     const eq = std.mem.eql;
-    const empty_byte: [1]u8 = .{0};
-    const max_depth: usize = 32;
-    const max_iterations: u32 = 10_000_000;
+    pub const empty_byte: [1]u8 = .{0};
+    pub const max_depth: usize = 32;
+    pub const max_iterations: u32 = 10_000_000;
 
     const ParseError = error{ BadFormat, Unsupported, BadDecrypt, MacFail };
 
@@ -53,173 +54,69 @@ pub const NodeCryptoPkcs12 = struct {
 
     const oid_pkcs7_data = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01 };
     const oid_pkcs7_encrypted = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x06 };
-    const oid_pbes2 = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d };
-    const oid_pbe_sha1_3des = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01, 0x03 };
-    const oid_pbe_sha1_2des = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01, 0x04 };
+    pub const oid_pbes2 = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d };
+    pub const oid_pbe_sha1_3des = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01, 0x03 };
+    pub const oid_pbe_sha1_2des = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01, 0x04 };
     const oid_key_bag = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x0a, 0x01, 0x01 };
     const oid_shrouded_key_bag = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x0a, 0x01, 0x02 };
     const oid_cert_bag = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x0a, 0x01, 0x03 };
     const oid_safe_contents_bag = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x0a, 0x01, 0x06 };
     const oid_x509_cert = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x16, 0x01 };
     const oid_local_key_id = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x15 };
-    const oid_sha1 = [_]u8{ 0x2b, 0x0e, 0x03, 0x02, 0x1a };
-    const oid_sha256 = [_]u8{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01 };
-    const oid_sha384 = [_]u8{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02 };
-    const oid_sha512 = [_]u8{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03 };
-    const oid_sha224 = [_]u8{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x04 };
+    pub const oid_sha1 = [_]u8{ 0x2b, 0x0e, 0x03, 0x02, 0x1a };
+    pub const oid_sha256 = [_]u8{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01 };
+    pub const oid_sha384 = [_]u8{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02 };
+    pub const oid_sha512 = [_]u8{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03 };
+    pub const oid_sha224 = [_]u8{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x04 };
 
-    extern "c" fn jex_mb_free(p: ?*anyopaque) void;
-    extern "c" fn jex_p12_mac_verify(md_id: c_int, iter: u32, salt: [*]const u8, salt_len: usize, pwd: [*]const u8, pwd_len: usize, data: [*]const u8, data_len: usize, expected: [*]const u8, expected_len: usize) c_int;
-    extern "c" fn jex_p12_pbes2_decrypt(params: [*]const u8, params_len: usize, pwd: [*]const u8, pwd_len: usize, ct: [*]const u8, ct_len: usize, out: *?[*]u8, out_len: *usize) c_int;
-    extern "c" fn jex_p12_pbe_decrypt(cipher_id: c_int, md_id: c_int, iter: u32, salt: [*]const u8, salt_len: usize, pwd: [*]const u8, pwd_len: usize, ct: [*]const u8, ct_len: usize, out: *?[*]u8, out_len: *usize) c_int;
+    pub extern "c" fn jex_mb_free(p: ?*anyopaque) void;
+    pub extern "c" fn jex_p12_mac_verify(
+        md_id: c_int,
+        iter: u32,
+        salt: [*]const u8,
+        salt_len: usize,
+        pwd: [*]const u8,
+        pwd_len: usize,
+        data: [*]const u8,
+        data_len: usize,
+        expected: [*]const u8,
+        expected_len: usize,
+    ) c_int;
+    pub extern "c" fn jex_p12_pbes2_decrypt(
+        params: [*]const u8,
+        params_len: usize,
+        pwd: [*]const u8,
+        pwd_len: usize,
+        ct: [*]const u8,
+        ct_len: usize,
+        out: *?[*]u8,
+        out_len: *usize,
+    ) c_int;
+    pub extern "c" fn jex_p12_pbe_decrypt(
+        cipher_id: c_int,
+        md_id: c_int,
+        iter: u32,
+        salt: [*]const u8,
+        salt_len: usize,
+        pwd: [*]const u8,
+        pwd_len: usize,
+        ct: [*]const u8,
+        ct_len: usize,
+        out: *?[*]u8,
+        out_len: *usize,
+    ) c_int;
 
-    fn cPtr(bytes: []const u8) [*]const u8 {
-        return if (bytes.len == 0) &empty_byte else bytes.ptr;
-    }
-
-    fn mbFreeZero(ptr: ?[*]u8, len: usize) void {
-        if (ptr) |p| {
-            if (len > 0) std.crypto.secureZero(u8, p[0..len]);
-            jex_mb_free(@ptrCast(p));
-        }
-    }
-
-    fn readTlv(data: []const u8, depth: usize) ?BerTlv {
-        if (depth > max_depth or data.len < 2) return null;
-        const tag = data[0];
-        const b1 = data[1];
-        if (b1 < 0x80) {
-            const len: usize = b1;
-            if (len > data.len - 2) return null;
-            return .{ .tag = tag, .val = data[2 .. 2 + len], .rest = data[2 + len ..] };
-        }
-
-        if (b1 == 0x80) {
-            if ((tag & 0x20) == 0) return null;
-            var cur = data[2..];
-            while (cur.len >= 2) {
-                if (cur[0] == 0 and cur[1] == 0) {
-                    const end_off = @intFromPtr(cur.ptr) - @intFromPtr(data.ptr);
-                    return .{ .tag = tag, .val = data[2..end_off], .rest = cur[2..] };
-                }
-                const child = readTlv(cur, depth + 1) orelse return null;
-                cur = child.rest;
-            }
-            return null;
-        }
-        const count: usize = b1 & 0x7f;
-
-        if (count == 0 or count > 4 or 2 + count > data.len) return null;
-        var len: usize = 0;
-        for (0..count) |i| len = (len << 8) | data[2 + i];
-        const off = 2 + count;
-        if (len > data.len - off) return null;
-        return .{ .tag = tag, .val = data[off .. off + len], .rest = data[off + len ..] };
-    }
-
-    fn expectTag(data: []const u8, tag: u8, depth: usize) ?BerTlv {
-        const tlv = readTlv(data, depth) orelse return null;
-        return if (tlv.tag == tag) tlv else null;
-    }
-
-    fn appendOctetChunks(chunks: []const u8, depth: usize, out: *std.ArrayList(u8)) bool {
-        if (depth > max_depth) return false;
-        var cur = chunks;
-        while (cur.len > 0) {
-            const tlv = readTlv(cur, depth) orelse return false;
-            cur = tlv.rest;
-            if (tlv.tag == 0x04) {
-                out.appendSlice(allocator, tlv.val) catch @panic("out of memory");
-            } else if (tlv.tag == 0x24) {
-                if (!appendOctetChunks(tlv.val, depth + 1, out)) return false;
-            } else return false;
-        }
-        return true;
-    }
-
-    fn readOctetBytes(data: []const u8, depth: usize) ?struct { bytes: []u8, rest: []const u8 } {
-        const tlv = readTlv(data, depth) orelse return null;
-        if (tlv.tag == 0x04) {
-            return .{ .bytes = allocator.dupe(u8, tlv.val) catch @panic("out of memory"), .rest = tlv.rest };
-        }
-        if (tlv.tag == 0x24) {
-            var out: std.ArrayList(u8) = .empty;
-            errdefer out.deinit(allocator);
-            if (!appendOctetChunks(tlv.val, depth + 1, &out)) return null;
-            return .{ .bytes = out.toOwnedSlice(allocator) catch @panic("out of memory"), .rest = tlv.rest };
-        }
-        return null;
-    }
-
-    fn parsePositiveInt(val: []const u8) ?u32 {
-        if (val.len == 0 or (val[0] & 0x80) != 0) return null;
-        var acc: u64 = 0;
-        for (val) |b| {
-            acc = (acc << 8) | b;
-            if (acc > max_iterations) return null;
-        }
-        return if (acc == 0) null else @intCast(acc);
-    }
-
-    fn mdIdFromOid(oid: []const u8) ?c_int {
-        if (eq(u8, oid, &oid_sha1)) return 1;
-        if (eq(u8, oid, &oid_sha256)) return 2;
-        if (eq(u8, oid, &oid_sha384)) return 3;
-        if (eq(u8, oid, &oid_sha512)) return 4;
-        if (eq(u8, oid, &oid_sha224)) return 5;
-        return null;
-    }
-
-    fn mapCError(rc: c_int) ParseError {
-        return switch (rc) {
-            -2 => error.Unsupported,
-            -4 => error.BadDecrypt,
-            -5 => error.MacFail,
-            else => error.BadFormat,
-        };
-    }
-
-    fn verifyMac(mac_seq_val: []const u8, auth_safe: []const u8, pwd: []const u8) ParseError!void {
-        const digest_info = expectTag(mac_seq_val, 0x30, 0) orelse return error.BadFormat;
-        const salt_tlv = expectTag(digest_info.rest, 0x04, 0) orelse return error.BadFormat;
-        var iter: u32 = 1;
-        if (salt_tlv.rest.len > 0) {
-            const iter_tlv = expectTag(salt_tlv.rest, 0x02, 0) orelse return error.BadFormat;
-            if (iter_tlv.rest.len != 0) return error.BadFormat;
-            iter = parsePositiveInt(iter_tlv.val) orelse return error.BadFormat;
-        }
-        const alg_tlv = expectTag(digest_info.val, 0x30, 0) orelse return error.BadFormat;
-        const mac_tlv = expectTag(alg_tlv.rest, 0x04, 0) orelse return error.BadFormat;
-        if (mac_tlv.rest.len != 0 or salt_tlv.val.len > 4096) return error.BadFormat;
-        const oid_tlv = expectTag(alg_tlv.val, 0x06, 0) orelse return error.BadFormat;
-        const md_id = mdIdFromOid(oid_tlv.val) orelse return error.Unsupported;
-        const rc = jex_p12_mac_verify(md_id, iter, cPtr(salt_tlv.val), salt_tlv.val.len, cPtr(pwd), pwd.len, cPtr(auth_safe), auth_safe.len, cPtr(mac_tlv.val), mac_tlv.val.len);
-        if (rc != 0) return mapCError(rc);
-    }
-
-    fn decryptWithAlg(alg_seq_val: []const u8, ct: []const u8, pwd: []const u8) ParseError![]u8 {
-        const oid_tlv = expectTag(alg_seq_val, 0x06, 0) orelse return error.BadFormat;
-        var out_ptr: ?[*]u8 = null;
-        var out_len: usize = 0;
-        defer mbFreeZero(out_ptr, out_len);
-        if (eq(u8, oid_tlv.val, &oid_pbes2)) {
-            const params = expectTag(oid_tlv.rest, 0x30, 0) orelse return error.BadFormat;
-            if (params.rest.len != 0) return error.BadFormat;
-            const rc = jex_p12_pbes2_decrypt(cPtr(params.val), params.val.len, cPtr(pwd), pwd.len, cPtr(ct), ct.len, &out_ptr, &out_len);
-            if (rc != 0 or out_ptr == null) return mapCError(rc);
-            return allocator.dupe(u8, out_ptr.?[0..out_len]) catch @panic("out of memory");
-        }
-        const cipher_id: c_int = if (eq(u8, oid_tlv.val, &oid_pbe_sha1_3des)) 1 else if (eq(u8, oid_tlv.val, &oid_pbe_sha1_2des)) 2 else return error.Unsupported;
-        const params = expectTag(oid_tlv.rest, 0x30, 0) orelse return error.BadFormat;
-        if (params.rest.len != 0) return error.BadFormat;
-        const salt_tlv = expectTag(params.val, 0x04, 0) orelse return error.BadFormat;
-        const iter_tlv = expectTag(salt_tlv.rest, 0x02, 0) orelse return error.BadFormat;
-        if (iter_tlv.rest.len != 0 or salt_tlv.val.len > 4096) return error.BadFormat;
-        const iter = parsePositiveInt(iter_tlv.val) orelse return error.BadFormat;
-        const rc = jex_p12_pbe_decrypt(cipher_id, 1, iter, cPtr(salt_tlv.val), salt_tlv.val.len, cPtr(pwd), pwd.len, cPtr(ct), ct.len, &out_ptr, &out_len);
-        if (rc != 0 or out_ptr == null) return mapCError(rc);
-        return allocator.dupe(u8, out_ptr.?[0..out_len]) catch @panic("out of memory");
-    }
+    const cPtr = NodeCryptoPkcs12Ber.cPtr;
+    const mbFreeZero = NodeCryptoPkcs12Ber.mbFreeZero;
+    const readTlv = NodeCryptoPkcs12Ber.readTlv;
+    const expectTag = NodeCryptoPkcs12Ber.expectTag;
+    const appendOctetChunks = NodeCryptoPkcs12Ber.appendOctetChunks;
+    const readOctetBytes = NodeCryptoPkcs12Ber.readOctetBytes;
+    const parsePositiveInt = NodeCryptoPkcs12Ber.parsePositiveInt;
+    const mdIdFromOid = NodeCryptoPkcs12Ber.mdIdFromOid;
+    const mapCError = NodeCryptoPkcs12Ber.mapCError;
+    const verifyMac = NodeCryptoPkcs12Ber.verifyMac;
+    const decryptWithAlg = NodeCryptoPkcs12Ber.decryptWithAlg;
 
     fn extractLocalKeyId(attrs_rest: []const u8) ?[]u8 {
         if (attrs_rest.len == 0) return null;
@@ -325,7 +222,9 @@ pub const NodeCryptoPkcs12 = struct {
         if (enc_tlv.rest.len != 0) return error.BadFormat;
         var owned_ct: ?[]u8 = null;
         defer if (owned_ct) |b| allocator.free(b);
-        const ct: []const u8 = if (enc_tlv.tag == 0x80) enc_tlv.val else if (enc_tlv.tag == 0xa0) blk: {
+        const ct: []const u8 = if (enc_tlv.tag == 0x80)
+            enc_tlv.val
+        else if (enc_tlv.tag == 0xa0) blk: {
             var chunks: std.ArrayList(u8) = .empty;
             errdefer chunks.deinit(allocator);
             if (!appendOctetChunks(enc_tlv.val, 0, &chunks)) return error.BadFormat;
@@ -383,11 +282,29 @@ pub const NodeCryptoPkcs12 = struct {
 
     fn decodePrivateKeyObj(der: []const u8) ?V {
         if (NodeCryptoAsym.decodeEd25519Pkcs8(der)) |full64| {
-            return Collection.makeCryptoKey(CryptoKeyObj.create(false, .private, .ed25519, null, 0, true, 0, &full64));
+            return Collection.makeCryptoKey(CryptoKeyObj.create(
+                false,
+                .private,
+                .ed25519,
+                null,
+                0,
+                true,
+                0,
+                &full64,
+            ));
         }
         if (NodeCryptoEc.decodePkcs8(der)) |dec| {
             defer allocator.free(dec.raw);
-            return Collection.makeCryptoKey(CryptoKeyObj.create(false, .private, dec.algo, null, 0, true, 0, dec.raw));
+            return Collection.makeCryptoKey(CryptoKeyObj.create(
+                false,
+                .private,
+                dec.algo,
+                null,
+                0,
+                true,
+                0,
+                dec.raw,
+            ));
         }
         if (NodeCryptoRsa.decodePrivate(der, false)) |dec| {
             defer allocator.free(dec.raw);
@@ -413,17 +330,35 @@ pub const NodeCryptoPkcs12 = struct {
     fn extractPassphrase(opts_v: V) ?[]const u8 {
         if (opts_v.isUndef()) return &.{};
         if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-            _ = NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            _ = NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
             return null;
         }
         const pass_v = CryptoKeyObj.objField(opts_v, "passphrase");
         if (pass_v.isUndef()) return &.{};
-        const bytes: []const u8 = if (pass_v.isStr()) pass_v.asStr().bytes else if (BinaryViews.extractBytes(pass_v)) |b| b else {
-            _ = NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.passphrase\" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView");
+        const bytes: []const u8 = if (pass_v.isStr())
+            pass_v.asStr().bytes
+        else if (BinaryViews.extractBytes(pass_v)) |b|
+            b
+        else {
+            _ = NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                ("The \"options.passphrase\" property must be of type string or an instance of " ++
+                    // keep wrap
+                    "ArrayBuffer, Buffer, TypedArray, or DataView"),
+            );
             return null;
         };
         if (std.mem.indexOfScalar(u8, bytes, 0) != null) {
-            _ = NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The property 'options.passphrase' must not contain null bytes");
+            _ = NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The property 'options.passphrase' must not contain null bytes",
+            );
             return null;
         }
         return bytes;
@@ -431,10 +366,26 @@ pub const NodeCryptoPkcs12 = struct {
 
     fn throwParseError(err: ParseError) V {
         return switch (err) {
-            error.MacFail => NodeCrypto.throwCodeError("Error", "ERR_OSSL_PKCS12_MAC_VERIFY_FAILURE", "PKCS#12 MAC verify failure"),
-            error.BadDecrypt => NodeCrypto.throwCodeError("Error", "ERR_OSSL_BAD_DECRYPT", "PKCS#12 decryption failed"),
-            error.Unsupported => NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_UNSUPPORTED_OPERATION", "PKCS#12 bundle uses an unsupported algorithm"),
-            error.BadFormat => NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_OPERATION_FAILED", "Input is not a valid PKCS#12 structure"),
+            error.MacFail => NodeCrypto.throwCodeError(
+                "Error",
+                "ERR_OSSL_PKCS12_MAC_VERIFY_FAILURE",
+                "PKCS#12 MAC verify failure",
+            ),
+            error.BadDecrypt => NodeCrypto.throwCodeError(
+                "Error",
+                "ERR_OSSL_BAD_DECRYPT",
+                "PKCS#12 decryption failed",
+            ),
+            error.Unsupported => NodeCrypto.throwCodeError(
+                "Error",
+                "ERR_CRYPTO_UNSUPPORTED_OPERATION",
+                "PKCS#12 bundle uses an unsupported algorithm",
+            ),
+            error.BadFormat => NodeCrypto.throwCodeError(
+                "Error",
+                "ERR_CRYPTO_OPERATION_FAILED",
+                "Input is not a valid PKCS#12 structure",
+            ),
         };
     }
 
@@ -443,7 +394,11 @@ pub const NodeCryptoPkcs12 = struct {
         var priv_key: ?*const CryptoKeyObj = null;
         if (state.priv_der) |der| {
             priv_v = decodePrivateKeyObj(der) orelse
-                return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_UNSUPPORTED_OPERATION", "Unsupported private key algorithm in PKCS#12 bundle");
+                return NodeCrypto.throwCodeError(
+                    "Error",
+                    "ERR_CRYPTO_UNSUPPORTED_OPERATION",
+                    "Unsupported private key algorithm in PKCS#12 bundle",
+                );
             if (pending != null) return .undef;
             priv_key = priv_v.asCol().data.crypto_key.?;
         }
@@ -454,10 +409,12 @@ pub const NodeCryptoPkcs12 = struct {
                 if (!certMatchesPrivateKey(ce.cert, pk)) continue;
                 if (leaf_idx == null) leaf_idx = i;
                 if (state.priv_key_id) |pkid| {
-                    if (ce.local_key_id) |ckid| if (eq(u8, pkid, ckid)) {
-                        leaf_idx = i;
-                        break;
-                    };
+                    if (ce.local_key_id) |ckid| {
+                        if (eq(u8, pkid, ckid)) {
+                            leaf_idx = i;
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -471,12 +428,19 @@ pub const NodeCryptoPkcs12 = struct {
                 ce.local_key_id = null;
             }
             const cv = Collection.makePtr(.x509_cert, "x509_cert", ce.cert);
-            if (leaf_idx != null and leaf_idx.? == i) cert_v = cv else extra_vals.append(allocator, cv) catch @panic("out of memory");
+            if (leaf_idx != null and leaf_idx.? == i) {
+                cert_v = cv;
+            } else {
+                extra_vals.append(allocator, cv) catch @panic("out of memory");
+            }
         }
         state.certs.items.len = 0;
         const add_arr = Collection.make(true, extra_vals.items);
 
-        return Collection.make(false, &.{ str("privateKey"), priv_v, str("certificate"), cert_v, str("additionalCertificates"), add_arr });
+        return Collection.make(
+            false,
+            &.{ str("privateKey"), priv_v, str("certificate"), cert_v, str("additionalCertificates"), add_arr },
+        );
     }
 
     pub fn parsePKCS12(args: []const V) V {
@@ -486,7 +450,13 @@ pub const NodeCryptoPkcs12 = struct {
         } else {
             defer Builtins.release(args);
             const bundle = BinaryViews.extractBytes(Builtins.arg(args, 0)) orelse
-                return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"bundle\" argument must be an instance of ArrayBuffer, TypedArray, DataView, or Buffer");
+                return NodeCrypto.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    ("The \"bundle\" argument must be an instance of " ++
+                        // keep wrap
+                        "ArrayBuffer, TypedArray, DataView, or Buffer"),
+                );
             const pwd = extractPassphrase(Builtins.arg(args, 1)) orelse return .undef;
             if (bundle.len == 0) return throwParseError(error.BadFormat);
             var state: ParseState = .{ .pwd = pwd };

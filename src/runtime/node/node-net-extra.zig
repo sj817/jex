@@ -67,7 +67,11 @@ pub const NetSocketAddrObj = struct {
     fn parseFamilyOpt(v: V, out_v6: *bool) bool {
         if (v.isUndef()) return true;
         if (!v.isStr()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.family\" property must be of type string");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.family\" property must be of type string",
+            );
             return false;
         }
         if (std.ascii.eqlIgnoreCase(v.asStr().bytes, "ipv4")) {
@@ -78,18 +82,34 @@ pub const NetSocketAddrObj = struct {
             out_v6.* = true;
             return true;
         }
-        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The property 'options.family' must be one of 'ipv4' or 'ipv6'");
+        _ = RtHelpers.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_VALUE",
+            "The property 'options.family' must be one of 'ipv4' or 'ipv6'",
+        );
         return false;
     }
 
     fn parsePortOpt(v: V, out_port: *u16) bool {
         if (v.isUndef()) return true;
         if (!v.isNum()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.port\" property must be of type number");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.port\" property must be of type number",
+            );
             return false;
         }
-        if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < 0.0 or v.asNum() > 65535.0) {
-            _ = RtHelpers.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
+        if (!std.math.isFinite(v.asNum()) or
+            @trunc(v.asNum()) != v.asNum() or
+            v.asNum() < 0.0 or
+            v.asNum() > 65535.0)
+        {
+            _ = RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_SOCKET_BAD_PORT",
+                "Port should be >= 0 and < 65536",
+            );
             return false;
         }
         out_port.* = @intFromFloat(v.asNum());
@@ -99,16 +119,32 @@ pub const NetSocketAddrObj = struct {
     fn parseFlowlabelOpt(v: V, is_v6: bool, out_flow: *u32) bool {
         if (v.isUndef()) return true;
         if (!v.isNum()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.flowlabel\" property must be of type number");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.flowlabel\" property must be of type number",
+            );
             return false;
         }
-        if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < 0.0 or v.asNum() > 1048575.0) {
-            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.flowlabel\" is out of range. It must be >= 0 and <= 1048575");
+        if (!std.math.isFinite(v.asNum()) or
+            @trunc(v.asNum()) != v.asNum() or
+            v.asNum() < 0.0 or
+            v.asNum() > 1048575.0)
+        {
+            _ = RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"options.flowlabel\" is out of range. It must be >= 0 and <= 1048575",
+            );
             return false;
         }
         const flow: u32 = @intFromFloat(v.asNum());
         if (!is_v6 and flow != 0) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The property 'options.flowlabel' is not valid for IPv4");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The property 'options.flowlabel' is not valid for IPv4",
+            );
             return false;
         }
         out_flow.* = flow;
@@ -124,7 +160,11 @@ pub const NetSocketAddrObj = struct {
         var flowlabel: u32 = 0;
         if (!opts.isUndef()) {
             if (!opts.isCol() or opts.asCol().kind != .object) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                );
             }
             const obj = opts.asCol();
             if (obj.lookup("family")) |sl| {
@@ -133,7 +173,11 @@ pub const NetSocketAddrObj = struct {
             if (obj.lookup("address")) |sl| {
                 if (!sl.*.isUndef()) {
                     if (!sl.*.isStr()) {
-                        return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.address\" property must be of type string");
+                        return RtHelpers.throwCodeError(
+                            "TypeError",
+                            "ERR_INVALID_ARG_TYPE",
+                            "The \"options.address\" property must be of type string",
+                        );
                     }
                     addr_raw = sl.asStr().bytes;
                 }
@@ -146,9 +190,14 @@ pub const NetSocketAddrObj = struct {
             }
         }
         const raw = addr_raw orelse if (is_v6) "::" else "127.0.0.1";
-        const parsed = parseIpStrict(raw) orelse return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ADDRESS", "Invalid IP address");
+        const parsed = parseIpStrict(raw) orelse
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ADDRESS", "Invalid IP address");
         if ((parsed == .ip6) != is_v6) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ADDRESS", "IP address does not match family");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ADDRESS",
+                "IP address does not match family",
+            );
         }
         var buf: [64]u8 = undefined;
         return make(formatIp(parsed, &buf), is_v6, port, flowlabel);
@@ -187,7 +236,9 @@ pub const NetSocketAddrObj = struct {
 
     fn getProperty(self: *const NetSocketAddrObj, name: []const u8) V {
         if (eq(u8, name, "address")) return RtHelpers.makeStr(self.address);
-        if (eq(u8, name, "family")) return str(if (self.is_v6) "ipv6" else "ipv4");
+        if (eq(u8, name, "family")) {
+            return str(if (self.is_v6) "ipv6" else "ipv4");
+        }
         if (eq(u8, name, "port")) return num(@floatFromInt(self.port));
         if (eq(u8, name, "flowlabel")) return num(@floatFromInt(self.flowlabel));
         return .undef;
@@ -218,8 +269,12 @@ pub const NetUnix = struct {
 
     fn isWinNamedPipe(raw: []const u8) bool {
         if (raw.len < 9) return false;
-        const slash0 = (raw[0] == '\\' and raw[1] == '\\' and (raw[2] == '.' or raw[2] == '?') and raw[3] == '\\' and raw[8] == '\\');
-        const slash1 = (raw[0] == '/' and raw[1] == '/' and (raw[2] == '.' or raw[2] == '?') and raw[3] == '/' and raw[8] == '/');
+        const slash0 =
+            (raw[0] == '\\' and raw[1] == '\\' and
+                (raw[2] == '.' or raw[2] == '?') and raw[3] == '\\' and raw[8] == '\\');
+        const slash1 =
+            (raw[0] == '/' and raw[1] == '/' and
+                (raw[2] == '.' or raw[2] == '?') and raw[3] == '/' and raw[8] == '/');
         return (slash0 or slash1) and std.ascii.eqlIgnoreCase(raw[4..8], "pipe");
     }
 
@@ -231,8 +286,10 @@ pub const NetUnix = struct {
                     const b: u8 = if (c == '/') '\\' else std.ascii.toLower(c);
                     h = (h ^ b) *% 0x100000001b3;
                 }
-                const tmp_dir = ProcessBuiltin.envMap().get("TEMP") orelse ProcessBuiltin.envMap().get("TMP") orelse ".";
-                return std.fmt.allocPrint(alloc, "{s}\\jex-ipc-{x:0>16}.sock", .{ tmp_dir, h }) catch @panic("out of memory");
+                const tmp_dir = ProcessBuiltin.envMap().get("TEMP") orelse
+                    ProcessBuiltin.envMap().get("TMP") orelse ".";
+                return std.fmt.allocPrint(alloc, "{s}\\jex-ipc-{x:0>16}.sock", .{ tmp_dir, h }) catch
+                    @panic("out of memory");
             }
         }
         return RtHelpers.dupeBytes(alloc, raw);
@@ -255,11 +312,19 @@ pub const NetUnix = struct {
         if (ps.*.isUndef() or ps.*.isNil()) return null;
         has_path.* = true;
         if (!ps.*.isStr()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.path\" property must be of type string");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.path\" property must be of type string",
+            );
             return null;
         }
         if (ps.asStr().bytes.len == 0) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The property 'options.path' cannot be empty");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The property 'options.path' cannot be empty",
+            );
             return null;
         }
         return ps.asStr().bytes;
@@ -307,13 +372,27 @@ pub const NetUnix = struct {
                     .cb = if (Builtins.arg(args, 1).isCall()) args[1] else null,
                 } };
             }
-            const has_port = if (a0.asCol().lookup("port")) |ps| !ps.*.isUndef() and !ps.*.isNil() else false;
+            const has_port = b363: {
+                if (a0.asCol().lookup("port")) |ps| {
+                    break :b363 !ps.*.isUndef() and !ps.*.isNil();
+                } else {
+                    break :b363 false;
+                }
+            };
             if (!has_port) {
-                _ = RtHelpers.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
+                _ = RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_SOCKET_BAD_PORT",
+                    "Port should be >= 0 and < 65536",
+                );
                 return null;
             }
         } else if (a0.isUndef() or a0.isNil() or a0.isCall()) {
-            _ = RtHelpers.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
+            _ = RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_SOCKET_BAD_PORT",
+                "Port should be >= 0 and < 65536",
+            );
             return null;
         }
         const spec = RtHelpers.parseListenArgs(args) orelse return null;
@@ -327,7 +406,15 @@ pub const NetUnix = struct {
             if ((readable_all or writable_all) and fs_path.len > 0 and fs_path[0] != 0) {
                 var zbuf: [std.fs.max_path_bytes]u8 = undefined;
                 if (std.fmt.bufPrintZ(&zbuf, "{s}", .{fs_path})) |zp| {
-                    const mode: std.posix.mode_t = if (readable_all and writable_all) 0o666 else if (readable_all) 0o644 else 0o622;
+                    const mode: std.posix.mode_t = b391: {
+                        if (readable_all and writable_all) {
+                            break :b391 0o666;
+                        } else if (readable_all) {
+                            break :b391 0o644;
+                        } else {
+                            break :b391 0o622;
+                        }
+                    };
                     if (comptime @hasDecl(std.posix.system, "chmod")) {
                         _ = std.posix.system.chmod(zp.ptr, mode);
                     }

@@ -1,4 +1,5 @@
-// Native for-await-of async iterable adapters for async generators, streams, readline, fs.Dir, and sync fallback.
+// Native for-await-of async iterable adapters for async generators,
+// streams, readline, fs.Dir, and sync fallback.
 // @jex-rt:begin
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
@@ -65,7 +66,8 @@ pub const AsyncIterOps = struct {
         const waiters = st.items[1].asCol();
         var i: usize = 0;
         while (i < waiters.items.len) : (i += 1) {
-            PromiseBuiltin.resolvePromise(waiters.items[i].asCol(), GeneratorOps.makeIterResult(.undef, true));
+            const done_res = GeneratorOps.makeIterResult(.undef, true);
+            PromiseBuiltin.resolvePromise(waiters.items[i].asCol(), done_res);
             waiters.items[i].drop();
         }
 
@@ -141,7 +143,13 @@ pub const AsyncIterOps = struct {
     }
 
     fn makeQueueAdapter(src: V, is_rl: bool) V {
-        const st = Collection.make(true, &.{ Collection.make(true, &.{}), Collection.make(true, &.{}), boolean(false), .undef, boolean(false) });
+        const st = Collection.make(true, &.{
+            Collection.make(true, &.{}),
+            Collection.make(true, &.{}),
+            boolean(false),
+            .undef,
+            boolean(false),
+        });
         defer st.drop();
         const st_c = st.asCol();
         const on_data = Callable.make(pushQueueData, 1, 0, &.{st.read()});
@@ -251,7 +259,9 @@ pub const AsyncIterOps = struct {
         defer Builtins.release(frame.args);
         const iter_v = frame.env[0];
         const arg = Builtins.arg(frame.args, 0).read();
-        if (iter_v.isCol() and iter_v.asCol().kind == .async_frame and iter_v.asCol().data.async_frame.?.gen_mode == .sync_gen) {
+        if (iter_v.isCol() and iter_v.asCol().kind == .async_frame and
+            iter_v.asCol().data.async_frame.?.gen_mode == .sync_gen)
+        {
             const res = GeneratorOps.syncStep(iter_v.asCol(), .ret, arg);
             if (pending != null) {
                 res.drop();
@@ -346,13 +356,25 @@ pub const AsyncIterOps = struct {
     }
 
     fn callMethod(iter_v: V, mode: u8, arg: V) V {
-        if (iter_v.isCol() and iter_v.asCol().kind == .async_frame and iter_v.asCol().data.async_frame.?.gen_mode == .async_gen) {
-            const rk: AsyncFrame.ReqKind = if (mode == 2) .throw else if (mode == 1) .ret else .next;
+        if (iter_v.isCol() and iter_v.asCol().kind == .async_frame and
+            iter_v.asCol().data.async_frame.?.gen_mode == .async_gen)
+        {
+            const rk: AsyncFrame.ReqKind = if (mode == 2)
+                .throw
+            else if (mode == 1)
+                .ret
+            else
+                .next;
             return GeneratorOps.asyncEnqueue(iter_v.asCol(), rk, arg);
         }
 
         if (iter_v.isCol() and iter_v.asCol().kind == .object) {
-            const mname: []const u8 = if (mode == 2) "throw" else if (mode == 1) "return" else "next";
+            const mname: []const u8 = if (mode == 2)
+                "throw"
+            else if (mode == 1)
+                "return"
+            else
+                "next";
             if (iter_v.asCol().lookup(mname)) |sl| {
                 if (sl.isCall()) {
                     const res = sl.asCall().callWithReceiver(iter_v, &.{arg});
@@ -370,7 +392,8 @@ pub const AsyncIterOps = struct {
         }
 
         arg.drop();
-        return rejectedPromise(Flow.makeNamedError("TypeError", str("Async iterator is missing next method")));
+        const err = Flow.makeNamedError("TypeError", str("Async iterator is missing next method"));
+        return rejectedPromise(err);
     }
 
     pub const arrayFromAsync = AsyncIterFrom.arrayFromAsync;

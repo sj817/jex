@@ -44,7 +44,10 @@ pub const WebSocketObj = struct {
             }
 
             if (self.tls) |t| return t.readSome(dst);
-            const src = self.sr.?.interface.peekGreedy(1) catch |err| return if (err == error.EndOfStream) 0 else self.sr.?.err orelse error.ConnectionResetByPeer;
+            const src = self.sr.?.interface.peekGreedy(1) catch |err| return if (err == error.EndOfStream)
+                0
+            else
+                self.sr.?.err orelse error.ConnectionResetByPeer;
             const take = @min(src.len, dst.len);
             @memcpy(dst[0..take], src[0..take]);
             self.sr.?.interface.toss(take);
@@ -61,7 +64,8 @@ pub const WebSocketObj = struct {
         }
     };
 
-    const Flags = packed struct { binary_type_ab: bool = false, close_sent: bool = false, is_tls: bool = false };
+    const Flags =
+        packed struct { binary_type_ab: bool = false, close_sent: bool = false, is_tls: bool = false };
 
     url: []u8,
     protocol: []u8 = &.{},
@@ -89,7 +93,10 @@ pub const WebSocketObj = struct {
     }
 
     fn reaches(self: *const WebSocketObj, target: *Collection) bool {
-        for (self.on_handlers) |h| if (h.storage()) |n| if (n.reaches(target)) return true;
+        for (self.on_handlers) |h|
+            if (h.storage()) |n|
+                if (n.reaches(target))
+                    return true;
         return NetEventList.reachesAll(&self.listeners, target);
     }
 
@@ -162,8 +169,19 @@ pub const WebSocketObj = struct {
     fn sendFrame(self: *WebSocketObj, opcode: u8, payload: []const u8) !void {
         var hdr: [14]u8 = undefined;
         hdr[0] = 0x80 | (opcode & 0x0F);
-        hdr[1] = 0x80 | if (payload.len <= 125) @as(u8, @intCast(payload.len)) else if (payload.len <= 65535) @as(u8, 126) else 127;
-        const ext_len: usize = if (payload.len <= 125) 0 else if (payload.len <= 65535) 2 else 8;
+        hdr[1] = 0x80 |
+            if (payload.len <= 125)
+                @as(u8, @intCast(payload.len))
+            else if (payload.len <= 65535)
+                @as(u8, 126)
+            else
+                127;
+        const ext_len: usize = if (payload.len <= 125)
+            0
+        else if (payload.len <= 65535)
+            2
+        else
+            8;
         if (ext_len == 2) {
             std.mem.writeInt(u16, hdr[2..4], @intCast(payload.len), .big);
         } else if (ext_len == 8) std.mem.writeInt(u64, hdr[2..10], @intCast(payload.len), .big);
@@ -196,7 +214,11 @@ pub const WebSocketObj = struct {
         var it = std.mem.splitScalar(u8, list, ',');
         while (it.next()) |part| {
             const tok = std.mem.trim(u8, part, " \t");
-            if (if (ignore_case) std.ascii.eqlIgnoreCase(tok, target) else std.mem.eql(u8, tok, target)) {
+            const matched = if (ignore_case)
+                std.ascii.eqlIgnoreCase(tok, target)
+            else
+                std.mem.eql(u8, tok, target);
+            if (matched) {
                 return true;
             }
         }
@@ -209,7 +231,11 @@ pub const WebSocketObj = struct {
         const status_line = lines.next() orelse return null;
         const sp = std.mem.indexOfScalar(u8, status_line, ' ') orelse return null;
         const rest = std.mem.trimStart(u8, status_line[sp + 1 ..], " ");
-        if (!std.mem.startsWith(u8, status_line[0..sp], "HTTP/1.") or !std.mem.startsWith(u8, rest, "101") or (rest.len > 3 and rest[3] != ' ')) {
+        if (!std.mem.startsWith(u8, status_line[0..sp], "HTTP/1.") or !std.mem.startsWith(
+            u8,
+            rest,
+            "101",
+        ) or (rest.len > 3 and rest[3] != ' ')) {
             return null;
         }
 
@@ -253,7 +279,12 @@ pub const WebSocketObj = struct {
         _ = std.base64.standard.Encoder.encode(&expected, &digest);
         var req: std.Io.Writer.Allocating = .init(work_alloc);
         defer req.deinit();
-        try req.writer.print("GET {s} HTTP/1.1\r\nHost: {s}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {s}\r\nSec-WebSocket-Version: 13\r\n", .{ self.path, self.host_header, key_guid[0..24] });
+        try req.writer.print(
+            "GET {s} HTTP/1.1\r\nHost: {s}\r\n" ++
+                "Upgrade: websocket\r\nConnection: Upgrade\r\n" ++
+                "Sec-WebSocket-Key: {s}\r\nSec-WebSocket-Version: 13\r\n",
+            .{ self.path, self.host_header, key_guid[0..24] },
+        );
         if (self.req_proto.len > 0) {
             try req.writer.print("Sec-WebSocket-Protocol: {s}\r\n", .{self.req_proto});
         }
@@ -269,7 +300,10 @@ pub const WebSocketObj = struct {
             if (n == 0) return error.HandshakeFailed;
             head_buf.appendSlice(work_alloc, chunk_buf[0..n]) catch @panic("out of memory");
             if (std.mem.indexOf(u8, head_buf.items, "\r\n\r\n")) |end_idx| {
-                const chosen = self.verifyHandshake(head_buf.items[0..end_idx], &expected) orelse return error.HandshakeFailed;
+                const chosen = self.verifyHandshake(
+                    head_buf.items[0..end_idx],
+                    &expected,
+                ) orelse return error.HandshakeFailed;
                 if (end_idx + 4 < head_buf.items.len) {
                     reader.extra = RtHelpers.dupeBytes(work_alloc, head_buf.items[end_idx + 4 ..]);
                 }
@@ -306,7 +340,10 @@ pub const WebSocketObj = struct {
         var mask_key: [4]u8 = .{ 0, 0, 0, 0 };
         if (masked) try reader.readExact(&mask_key);
         const len: usize = @intCast(plen);
-        const payload: []u8 = if (len == 0) &.{} else work_alloc.alloc(u8, len) catch @panic("out of memory");
+        const payload: []u8 = if (len == 0)
+            &.{}
+        else
+            work_alloc.alloc(u8, len) catch @panic("out of memory");
         errdefer RtHelpers.freeBytes(work_alloc, payload);
         if (len > 0) try reader.readExact(payload);
         if (masked) for (payload, 0..) |*b, i| {
@@ -322,8 +359,14 @@ pub const WebSocketObj = struct {
             return self.pushEvent(.{ .kind = .close, .code = 1002, .was_clean = false });
         }
 
-        const code: u16 = if (payload.len >= 2) std.mem.readInt(u16, payload[0..2], .big) else 1005;
-        const reason: []u8 = if (payload.len > 2) RtHelpers.dupeBytes(work_alloc, payload[2..]) else &.{};
+        const code: u16 = if (payload.len >= 2)
+            std.mem.readInt(u16, payload[0..2], .big)
+        else
+            1005;
+        const reason: []u8 = if (payload.len > 2)
+            RtHelpers.dupeBytes(work_alloc, payload[2..])
+        else
+            &.{};
         self.sendCloseLocked(if (payload.len >= 2) payload[0..2] else &.{}, true);
         self.pushEvent(.{ .kind = .close, .code = code, .data = reason, .was_clean = true });
     }
@@ -341,7 +384,10 @@ pub const WebSocketObj = struct {
         while (!self.stopping.load(.acquire)) {
             const rf = readFrame(reader) catch |err| {
                 if (err == error.ProtocolError) self.sendCloseLocked(&.{ 0x03, 0xEA }, true);
-                return if (err != error.EndOfStream) self.failWorker(@errorName(err)) else self.pushCloseAbort();
+                return if (err != error.EndOfStream)
+                    self.failWorker(@errorName(err))
+                else
+                    self.pushCloseAbort();
             };
             if (rf.opcode == 0x8) {
                 defer RtHelpers.freeBytes(work_alloc, rf.payload);
@@ -363,12 +409,17 @@ pub const WebSocketObj = struct {
             }
 
             const is_cont = rf.opcode == 0x0;
-            if ((rf.opcode != 0x1 and rf.opcode != 0x2 and !is_cont) or (is_cont and (frag_op == 0 or frag_buf.items.len + rf.payload.len > max_msg_bytes)) or (!is_cont and frag_op != 0)) {
+            if ((rf.opcode != 0x1 and rf.opcode != 0x2 and !is_cont) or (is_cont and (frag_op == 0 or
+                frag_buf.items.len + rf.payload.len > max_msg_bytes)) or (!is_cont and frag_op != 0))
+            {
                 return self.protoFail(rf.payload, "Protocol error");
             }
 
             if (!is_cont and rf.fin) {
-                self.pushEvent(.{ .kind = if (rf.opcode == 0x1) .message_text else .message_bin, .data = rf.payload });
+                self.pushEvent(.{ .kind = if (rf.opcode == 0x1)
+                    .message_text
+                else
+                    .message_bin, .data = rf.payload });
                 continue;
             }
 
@@ -376,8 +427,14 @@ pub const WebSocketObj = struct {
             frag_buf.appendSlice(work_alloc, rf.payload) catch @panic("out of memory");
             RtHelpers.freeBytes(work_alloc, rf.payload);
             if (rf.fin) {
-                const full: []u8 = if (frag_buf.items.len == 0) &.{} else frag_buf.toOwnedSlice(work_alloc) catch @panic("out of memory");
-                self.pushEvent(.{ .kind = if (frag_op == 0x1) .message_text else .message_bin, .data = full });
+                const full: []u8 = if (frag_buf.items.len == 0)
+                    &.{}
+                else
+                    frag_buf.toOwnedSlice(work_alloc) catch @panic("out of memory");
+                self.pushEvent(.{ .kind = if (frag_op == 0x1)
+                    .message_text
+                else
+                    .message_bin, .data = full });
                 frag_op = 0;
             }
         }
@@ -390,7 +447,13 @@ pub const WebSocketObj = struct {
         var rbuf: [8192]u8 = undefined;
         var reader = StreamBuf{};
         if (ws.f.is_tls) {
-            const tls_conn = TlsStream.connect(ws.host, ws.port, ws.host, true, null) catch |err| return ws.failWorker(@errorName(err));
+            const tls_conn = TlsStream.connect(
+                ws.host,
+                ws.port,
+                ws.host,
+                true,
+                null,
+            ) catch |err| return ws.failWorker(@errorName(err));
             ws.io_mutex.lockUncancelable(global_io);
             const stopped = ws.stopping.load(.acquire);
             if (!stopped) ws.tls = tls_conn;
@@ -402,9 +465,13 @@ pub const WebSocketObj = struct {
 
             reader.tls = tls_conn;
         } else {
-            const addr = resolveHostIp(ws.host, ws.port, null) catch |err| return ws.failWorker(@errorName(err));
+            const addr = resolveHostIp(ws.host, ws.port, null) catch |err|
+                return ws.failWorker(@errorName(err));
             if (ws.stopping.load(.acquire)) return ws.pushCloseAbort();
-            const stream = addr.connect(global_io, .{ .mode = .stream, .protocol = .tcp }) catch |err| return ws.failWorker(@errorName(err));
+            const stream = addr.connect(
+                global_io,
+                .{ .mode = .stream, .protocol = .tcp },
+            ) catch |err| return ws.failWorker(@errorName(err));
             ws.io_mutex.lockUncancelable(global_io);
             const stopped = ws.stopping.load(.acquire);
             if (!stopped) ws.stream = stream;

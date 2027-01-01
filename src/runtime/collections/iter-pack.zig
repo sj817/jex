@@ -8,7 +8,7 @@ const feat = _zls.feat;
 const BigIntTypedArray = _zls.BigIntTypedArray;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
-const Class = _zls.Class;
+const ClassCache = _zls.ClassCache;
 const Collection = _zls.Collection;
 const Flow = _zls.Flow;
 const GeneratorOps = _zls.GeneratorOps;
@@ -40,7 +40,7 @@ pub const Iterator = struct {
                 const c = v.asCol();
                 if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| return slot.isCall();
                 if (c.class_id != null) {
-                    if (Class.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, v)) |fn_v| {
+                    if (ClassCache.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, v)) |fn_v| {
                         defer fn_v.drop();
                         return fn_v.isCall();
                     }
@@ -50,19 +50,46 @@ pub const Iterator = struct {
         }
 
         return switch (v.asCol().kind) {
-            .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
-            .async_frame => if (comptime feat.async_rt) v.asCol().data.async_frame.?.gen_mode == .sync_gen else false,
-            .proxy => if (comptime feat.proxy) ProxyHooks.canIterateProxy(v) else false,
-            .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream => false,
+            .array, .map, .set, .iterator, .bytes, .typed_array => true,
+            .search_params, .headers, .form_data, .mime_params => true,
+            .async_frame => blk: {
+                if (comptime feat.async_rt) {
+                    break :blk v.asCol().data.async_frame.?.gen_mode == .sync_gen;
+                }
+                break :blk false;
+            },
+            .proxy => blk: {
+                if (comptime feat.proxy) break :blk ProxyHooks.canIterateProxy(v);
+                break :blk false;
+            },
+            .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .url => false,
+            .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign => false,
+            .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket => false,
+            .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx => false,
+            .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response => false,
+            .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter => false,
+            .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer => false,
+            .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream => false,
+            .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline => false,
+            .web_stream => false,
         };
     }
 
     fn wrapIterObj(iter_obj: V) Iterator {
-        if (iter_obj.isCol() and (iter_obj.asCol().kind == .iterator or ((comptime feat.async_rt) and iter_obj.asCol().kind == .async_frame and iter_obj.asCol().data.async_frame.?.gen_mode == .sync_gen)))
-            return .{ .source = iter_obj, .owned = true };
+        if (iter_obj.isCol()) {
+            const is_sync_gen = (comptime feat.async_rt) and
+                iter_obj.asCol().kind == .async_frame and
+                iter_obj.asCol().data.async_frame.?.gen_mode == .sync_gen;
+            if (iter_obj.asCol().kind == .iterator or is_sync_gen) {
+                return .{ .source = iter_obj, .owned = true };
+            }
+        }
         if (iter_obj.isCol() and iter_obj.asCol().kind == .object) {
-            if (iter_obj.asCol().lookup("next")) |nslot| if (nslot.isCall())
-                return .{ .source = iter_obj, .owned = true, .custom_next = nslot.asCall() };
+            if (iter_obj.asCol().lookup("next")) |nslot| {
+                if (nslot.isCall()) {
+                    return .{ .source = iter_obj, .owned = true, .custom_next = nslot.asCall() };
+                }
+            }
         }
 
         iter_obj.drop();
@@ -124,7 +151,12 @@ pub const Iterator = struct {
         if (comptime feat.symbol) {
             if (source.isCol() and source.asCol().kind == .object) {
                 const c = source.asCol();
-                const it_fn: ?V = if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| slot.read() else if (c.class_id != null) Class.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, source) else null;
+                const it_fn: ?V = if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot|
+                    slot.read()
+                else if (c.class_id != null)
+                    ClassCache.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, source)
+                else
+                    null;
                 if (it_fn) |fn_v| {
                     defer fn_v.drop();
                     if (fn_v.isCall()) {
@@ -187,7 +219,8 @@ pub const Iterator = struct {
                 }
             }
 
-            return if (step_v.asCol().lookup("value")) |val| val.read() else .undef;
+            if (step_v.asCol().lookup("value")) |val| return val.read();
+            return .undef;
         }
 
         const v = self.source;
@@ -274,9 +307,25 @@ pub const Iterator = struct {
 
                 break :blk GeneratorOps.iterNextStep(v);
             } else fail("expected iterable value"),
-            .proxy => return if (comptime feat.proxy) ProxyHooks.nextArrayProxy(self, v) else fail("expected iterable value"),
+            .proxy => {
+                if (comptime feat.proxy) return ProxyHooks.nextArrayProxy(self, v);
+                return fail("expected iterable value");
+            },
             .headers, .form_data, .mime_params => unreachable,
-            .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
+            .object, .weak_map, .weak_set, .bigint, .symbol, .date => fail("expected iterable value"),
+            .regexp, .promise, .url, .text_codec, .crypto_hash => fail("expected iterable value"),
+            .crypto_cipher, .console_obj, .crypto_key, .crypto_sign => fail("expected iterable value"),
+            .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel => fail("expected iterable value"),
+            .async_local, .web_socket, .message_channel => fail("expected iterable value"),
+            .message_port, .broadcast_channel, .tls_socket, .test_ctx => fail("expected iterable value"),
+            .test_mock, .fs_dir, .fs_handle, .mime_type => fail("expected iterable value"),
+            .http_request, .http_response, .http_server => fail("expected iterable value"),
+            .http_incoming, .http_server_res, .http_client_req => fail("expected iterable value"),
+            .event_emitter, .web_event, .event_target, .abort_signal => fail("expected iterable value"),
+            .abort_controller, .array_buffer, .data_view, .blob => fail("expected iterable value"),
+            .string_decoder, .child_process, .child_stream => fail("expected iterable value"),
+            .node_stream, .net_server, .net_socket, .net_blocklist => fail("expected iterable value"),
+            .net_sockaddr, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
         }
     }
 };
@@ -307,7 +356,10 @@ pub const Pack = struct {
     }
 
     fn field(self: *Pack, raw_key: V, value: V) void {
-        const is_sym = if (comptime feat.symbol) raw_key.isCol() and raw_key.asCol().kind == .symbol else false;
+        const is_sym = if (comptime feat.symbol)
+            raw_key.isCol() and raw_key.asCol().kind == .symbol
+        else
+            false;
         const key = if (is_sym or raw_key.isStr()) raw_key else blk: {
             defer raw_key.drop();
 
@@ -317,7 +369,8 @@ pub const Pack = struct {
         while (i < self.values.items.len) : (i += 2) {
             const cur = self.values.items[i];
             const match = if (is_sym)
-                (cur.isCol() and cur.asCol().kind == .symbol and cur.asCol().data.symbol.?.id == key.asCol().data.symbol.?.id)
+                (cur.isCol() and cur.asCol().kind == .symbol and
+                    cur.asCol().data.symbol.?.id == key.asCol().data.symbol.?.id)
             else
                 (cur.isStr() and std.mem.eql(u8, key.asStr().bytes, cur.asStr().bytes));
             if (match) {
@@ -350,7 +403,11 @@ pub const Pack = struct {
         }
 
         fields: for (keys) |kv| {
-            for (excluded) |key| if (key.isStr() and std.mem.eql(u8, key.asStr().bytes, kv.asStr().bytes)) continue :fields;
+            for (excluded) |key| {
+                if (key.isStr() and std.mem.eql(u8, key.asStr().bytes, kv.asStr().bytes)) {
+                    continue :fields;
+                }
+            }
             const val = LangOps.readOwnProp(v, kv.asStr().bytes) orelse V.undef;
             if (pending != null) {
                 val.drop();
@@ -361,10 +418,19 @@ pub const Pack = struct {
         }
 
         if (comptime feat.symbol) {
-            const sym_c: ?*Collection = if (c.isDense()) c.props else if (c.items.len == 0 and c.props != null) c.props else c;
+            const sym_c: ?*Collection = if (c.isDense())
+                c.props
+            else if (c.items.len == 0 and c.props != null)
+                c.props
+            else
+                c;
             if (sym_c) |smc| {
                 var si: usize = 0;
-                while (si < smc.items.len) : (si += 2) if (smc.items[si].isCol() and smc.items[si].asCol().kind == .symbol) self.field(smc.items[si].read(), smc.items[si + 1].read());
+                while (si < smc.items.len) : (si += 2) {
+                    if (smc.items[si].isCol() and smc.items[si].asCol().kind == .symbol) {
+                        self.field(smc.items[si].read(), smc.items[si + 1].read());
+                    }
+                }
             }
         }
     }

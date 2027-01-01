@@ -106,7 +106,10 @@ pub const WebStreamWriter = struct {
 
             const fn_v = hook.read();
             defer fn_v.drop();
-            const res = if (req.is_close) fn_v.asCall().call(&.{}) else fn_v.asCall().call(&.{ req.chunk, WebStreams.makeController(.w_ctrl, ws_col) });
+            const res = if (req.is_close)
+                fn_v.asCall().call(&.{})
+            else
+                fn_v.asCall().call(&.{ req.chunk, WebStreams.makeController(.w_ctrl, ws_col) });
             if (pending != null) {
                 res.drop();
                 const err = Flow.caught();
@@ -120,7 +123,12 @@ pub const WebStreamWriter = struct {
             if (res.isCol() and res.asCol().kind == .promise) {
                 ws.w_in_flight = true;
                 ws.w_in_flight_size = req.size;
-                WebStreams.attach2(res.asCol(), writeStepOk, writeStepErr, &.{ V.makeCol(ws_col), V.makeCol(req.promise), boolean(req.is_close) });
+                WebStreams.attach2(
+                    res.asCol(),
+                    writeStepOk,
+                    writeStepErr,
+                    &.{ V.makeCol(ws_col), V.makeCol(req.promise), boolean(req.is_close) },
+                );
                 res.drop();
                 req.promise.drop();
                 return;
@@ -149,10 +157,20 @@ pub const WebStreamWriter = struct {
     fn closeDispatch(col: *Collection) V {
         const ws = col.data.web_stream.?;
         return switch (ws.kind) {
-            .writable => if (ws.w_locked) WebStreams.rejectType("Cannot close a locked WritableStream") else enqueueWritable(col, .undef, true),
-            .writer => enqueueWritable(ws.owner orelse return WebStreams.rejectType("Writer lock was released"), .undef, true),
+            .writable => if (ws.w_locked)
+                WebStreams.rejectType("Cannot close a locked WritableStream")
+            else
+                enqueueWritable(col, .undef, true),
+            .writer => enqueueWritable(
+                ws.owner orelse return WebStreams.rejectType("Writer lock was released"),
+                .undef,
+                true,
+            ),
             .r_ctrl => blk: {
-                const owner = ws.owner orelse break :blk Flow.throwError("TypeError", "Stream controller is detached");
+                const owner = ws.owner orelse break :blk Flow.throwError(
+                    "TypeError",
+                    "Stream controller is detached",
+                );
                 const rs = owner.data.web_stream.?;
                 if (rs.r_state != .readable or rs.r_close_requested) {
                     break :blk Flow.throwError("TypeError", "ReadableStream is already closed or errored");
@@ -176,7 +194,10 @@ pub const WebStreamWriter = struct {
         }
 
         if (ws.kind == .writer) {
-            return abortWritableInternal(ws.owner orelse return WebStreams.rejectType("Writer lock was released"), reason);
+            return abortWritableInternal(
+                ws.owner orelse return WebStreams.rejectType("Writer lock was released"),
+                reason,
+            );
         }
 
         fail("unsupported WebStream abort target");
@@ -185,7 +206,11 @@ pub const WebStreamWriter = struct {
     fn writerWrite(writer_col: *Collection, chunk: V) V {
         const writer = writer_col.data.web_stream.?;
         if (writer.kind != .writer) fail("write requires WritableStreamDefaultWriter");
-        return enqueueWritable(writer.owner orelse return WebStreams.rejectType("Writer lock was released"), chunk, false);
+        return enqueueWritable(
+            writer.owner orelse return WebStreams.rejectType("Writer lock was released"),
+            chunk,
+            false,
+        );
     }
 
     fn ctrlEnqueue(ctrl: *WebStreamObj, chunk: V) V {

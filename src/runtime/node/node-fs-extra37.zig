@@ -48,13 +48,21 @@ pub const NodeFs37 = struct {
 
     fn validateBuffers(v: V) ?[]const V {
         if (!v.isCol() or v.asCol().kind != .array) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"buffers\" argument must be an instance of Array");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"buffers\" argument must be an instance of Array",
+            );
             return null;
         }
         const items = v.asCol().items;
         for (items) |item| {
             if (FsFdTable.extractWritableBytes(item) == null) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"buffers\" argument must be an Array of ArrayBufferView");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"buffers\" argument must be an Array of ArrayBufferView",
+                );
                 return null;
             }
         }
@@ -160,7 +168,10 @@ pub const NodeFs37 = struct {
         }
         const remove_fn = Callable.make(mkdtempRemoveAsyncThunk, 0, 0, &.{dir_path.read()});
         const obj: V = if (comptime feat.symbol) blk: {
-            const disp_sym = SymbolRuntime.makeWellKnown(SymbolRuntime.ASYNC_DISPOSE_ID, "Symbol.asyncDispose");
+            const disp_sym = SymbolRuntime.makeWellKnown(
+                SymbolRuntime.ASYNC_DISPOSE_ID,
+                "Symbol.asyncDispose",
+            );
             break :blk Collection.make(false, &.{
                 str("path"),   dir_path,
                 str("remove"), remove_fn.read(),
@@ -189,13 +200,21 @@ pub const NodeFs37 = struct {
         const opts_v = Builtins.arg(args, 1);
         if (!opts_v.isUndef() and !opts_v.isNil()) {
             if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                );
                 return NodeFs.wrapAsync(.undef);
             }
             if (opts_v.asCol().lookup("type")) |slot| {
                 if (!slot.*.isUndef()) {
                     if (!slot.*.isStr()) {
-                        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.type\" property must be of type string");
+                        _ = RtHelpers.throwCodeError(
+                            "TypeError",
+                            "ERR_INVALID_ARG_TYPE",
+                            "The \"options.type\" property must be of type string",
+                        );
                         return NodeFs.wrapAsync(.undef);
                     }
                     mime = BlobBuiltin.normalizeType(slot.asStr().bytes);
@@ -244,7 +263,10 @@ pub const NodeFs37 = struct {
 
     fn statNum(obj: *Collection, key: []const u8) f64 {
         const slot = obj.lookup(key) orelse return 0.0;
-        return if (slot.*.isNum()) slot.asNum() else 0.0;
+        if (slot.*.isNum()) {
+            return slot.asNum();
+        }
+        return 0.0;
     }
 
     pub fn pushListener(arr: *Collection, cb: V) void {
@@ -339,13 +361,21 @@ pub const NodeFs37 = struct {
         var interval_ms: f64 = 5007.0;
         if (opts_v.isUndef() or opts_v.isNil()) return interval_ms;
         if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
             return null;
         }
         if (opts_v.asCol().lookup("interval")) |slot| {
             if (!slot.*.isUndef()) {
                 if (!slot.*.isNum()) {
-                    _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.interval\" property must be of type number");
+                    _ = RtHelpers.throwCodeError(
+                        "TypeError",
+                        "ERR_INVALID_ARG_TYPE",
+                        "The \"options.interval\" property must be of type number",
+                    );
                     return null;
                 }
                 if (std.math.isFinite(slot.asNum())) {

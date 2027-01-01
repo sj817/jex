@@ -51,13 +51,29 @@ pub const TeeState = struct {
             if (c.reaches(target)) return true;
         }
 
-        for (self.reasons) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
+        for (self.reasons) |v|
+            if (v.storage()) |n|
+                if (n.reaches(target))
+                    return true;
         return false;
     }
 };
 
 pub const WebStreamObj = struct {
-    const Kind = enum { readable, writable, transform, compression, decompression, reader, writer, r_ctrl, w_ctrl, t_ctrl, byob_req };
+    const Kind =
+        enum {
+            readable,
+            writable,
+            transform,
+            compression,
+            decompression,
+            reader,
+            writer,
+            r_ctrl,
+            w_ctrl,
+            t_ctrl,
+            byob_req,
+        };
 
     const State = enum { readable, closed, errored };
 
@@ -141,10 +157,56 @@ pub const WebStreamObj = struct {
     fn clearCallbacks(self: *WebStreamObj) void {
         var saved_reqs = self.r_read_reqs;
         self.r_read_reqs = .empty;
-        const singles = [_]V{ self.r_error, self.r_pull_fn, self.r_cancel_fn, self.r_size_fn, self.w_error, self.w_write_fn, self.w_close_fn, self.w_abort_fn, self.w_size_fn, self.byob_view };
-        inline for (.{ &self.r_error, &self.r_pull_fn, &self.r_cancel_fn, &self.r_size_fn, &self.w_error, &self.w_write_fn, &self.w_close_fn, &self.w_abort_fn, &self.w_size_fn, &self.byob_view }) |slot| slot.* = .undef;
-        const cols = [_]?*Collection{ self.r_closed_p, self.w_closed_p, self.w_ready_p, self.t_bp_change_p, self.t_readable, self.t_writable, self.owner, self.byob_promise };
-        inline for (.{ &self.r_closed_p, &self.w_closed_p, &self.w_ready_p, &self.t_bp_change_p, &self.t_readable, &self.t_writable, &self.owner, &self.byob_promise }) |slot| slot.* = null;
+        const singles =
+            [_]V{
+                self.r_error,
+                self.r_pull_fn,
+                self.r_cancel_fn,
+                self.r_size_fn,
+                self.w_error,
+                self.w_write_fn,
+                self.w_close_fn,
+                self.w_abort_fn,
+                self.w_size_fn,
+                self.byob_view,
+            };
+        inline for (
+            .{
+                &self.r_error,
+                &self.r_pull_fn,
+                &self.r_cancel_fn,
+                &self.r_size_fn,
+                &self.w_error,
+                &self.w_write_fn,
+                &self.w_close_fn,
+                &self.w_abort_fn,
+                &self.w_size_fn,
+                &self.byob_view,
+            },
+        ) |slot| slot.* = .undef;
+        const cols =
+            [_]?*Collection{
+                self.r_closed_p,
+                self.w_closed_p,
+                self.w_ready_p,
+                self.t_bp_change_p,
+                self.t_readable,
+                self.t_writable,
+                self.owner,
+                self.byob_promise,
+            };
+        inline for (
+            .{
+                &self.r_closed_p,
+                &self.w_closed_p,
+                &self.w_ready_p,
+                &self.t_bp_change_p,
+                &self.t_readable,
+                &self.t_writable,
+                &self.owner,
+                &self.byob_promise,
+            },
+        ) |slot| slot.* = null;
         const saved_tee = self.tee;
         const idx = self.tee_idx;
         self.tee = null;
@@ -174,12 +236,36 @@ pub const WebStreamObj = struct {
     }
 
     fn reaches(self: *const WebStreamObj, target: *Collection) bool {
-        const singles = [_]V{ self.r_error, self.r_pull_fn, self.r_cancel_fn, self.r_size_fn, self.w_error, self.w_write_fn, self.w_close_fn, self.w_abort_fn, self.w_size_fn, self.byob_view };
+        const singles =
+            [_]V{
+                self.r_error,
+                self.r_pull_fn,
+                self.r_cancel_fn,
+                self.r_size_fn,
+                self.w_error,
+                self.w_write_fn,
+                self.w_close_fn,
+                self.w_abort_fn,
+                self.w_size_fn,
+                self.byob_view,
+            };
         if (RtHelpers.reachesLists(.{ singles[0..], self.r_queue.items }, target)) return true;
-        for ([_]?*Collection{ self.t_readable, self.t_writable, self.owner, self.byob_promise }) |c_opt| if (c_opt) |c| if (c.reaches(target)) return true;
-        for (self.r_byob_reqs.items) |req| if (req.view.storage()) |n| if (n.reaches(target)) return true;
-        for (self.w_queue.items) |req| if (req.chunk.storage()) |n| if (n.reaches(target)) return true;
-        return if (self.tee) |t| t.reaches(target) else false;
+        for ([_]?*Collection{ self.t_readable, self.t_writable, self.owner, self.byob_promise }) |c_opt|
+            if (c_opt) |c|
+                if (c.reaches(target))
+                    return true;
+        for (self.r_byob_reqs.items) |req|
+            if (req.view.storage()) |n|
+                if (n.reaches(target))
+                    return true;
+        for (self.w_queue.items) |req|
+            if (req.chunk.storage()) |n|
+                if (n.reaches(target))
+                    return true;
+        return if (self.tee) |t|
+            t.reaches(target)
+        else
+            false;
     }
 };
 
@@ -276,14 +362,25 @@ pub const WebStreamHelpers = struct {
     }
 
     fn viewElemSize(v: V) usize {
-        return if (v.isCol() and v.asCol().kind == .typed_array) TypedArrayObj.elemSize(v.asCol().data.typed_array.?.elem_kind) else 1;
+        return if (v.isCol() and v.asCol().kind == .typed_array)
+            TypedArrayObj.elemSize(v.asCol().data.typed_array.?.elem_kind)
+        else
+            1;
     }
 
     fn makeSubView(v: V, byte_len: usize) V {
         return switch (v.asCol().kind) {
             .bytes => Collection.makeBytes(v.asCol().data.bytes.?.subview(0, byte_len)),
-            .typed_array => Collection.makeTypedArray(v.asCol().data.typed_array.?.subview(0, byte_len / viewElemSize(v))),
-            .data_view => Collection.makeDataView(DataViewObj.initObj(v.asCol().data.data_view.?.storage.retain(), v.asCol().data.data_view.?.byte_offset, v.asCol().data.data_view.?.logical_offset, byte_len)),
+            .typed_array => Collection.makeTypedArray(v.asCol().data.typed_array.?.subview(
+                0,
+                byte_len / viewElemSize(v),
+            )),
+            .data_view => Collection.makeDataView(DataViewObj.initObj(
+                v.asCol().data.data_view.?.storage.retain(),
+                v.asCol().data.data_view.?.byte_offset,
+                v.asCol().data.data_view.?.logical_offset,
+                byte_len,
+            )),
             else => unreachable,
         };
     }
@@ -306,7 +403,10 @@ pub const WebStreamHelpers = struct {
             if (take == src.len) {
                 rs.r_queue.orderedRemove(0).drop();
             } else {
-                rs.r_queue.items[0].replace(BufferBuiltin.makeFromRaw(allocator.dupe(u8, src[take..]) catch @panic("out of memory"), false));
+                rs.r_queue.items[0].replace(BufferBuiltin.makeFromRaw(
+                    allocator.dupe(u8, src[take..]) catch @panic("out of memory"),
+                    false,
+                ));
             }
         }
 
@@ -320,7 +420,10 @@ pub const WebStreamHelpers = struct {
             if (err_opt) |e| {
                 PromiseBuiltin.rejectPromise(req.promise, e.read());
             } else {
-                PromiseBuiltin.resolvePromise(req.promise, makeReadResult(if (is_cancel or req.is_auto) V.undef else makeSubView(req.view, 0), true));
+                PromiseBuiltin.resolvePromise(req.promise, makeReadResult(if (is_cancel or req.is_auto)
+                    V.undef
+                else
+                    makeSubView(req.view, 0), true));
             }
 
             req.view.drop();
@@ -363,7 +466,12 @@ pub const WebStreamHelpers = struct {
         return buf[0..borrowed.len];
     }
 
-    fn attach2(p_col: *Collection, f_ok: *const fn (Frame) V, f_err: *const fn (Frame) V, borrowed_env: []const V) void {
+    fn attach2(
+        p_col: *Collection,
+        f_ok: *const fn (Frame) V,
+        f_err: *const fn (Frame) V,
+        borrowed_env: []const V,
+    ) void {
         var b1: [4]V = undefined;
         var b2: [4]V = undefined;
         PromiseBuiltin.attachReaction(p_col, .{

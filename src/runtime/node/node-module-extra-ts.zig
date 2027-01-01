@@ -21,12 +21,16 @@ pub const NodeModuleExtraTs = struct {
     }
 
     pub fn blankRange(out: []u8, start: usize, end: usize) void {
-        for (out[start..@min(end, out.len)]) |*c| c.* = if (c.* == '\n' or c.* == '\r') c.* else ' ';
+        for (out[start..@min(end, out.len)]) |*c| {
+            if (c.* != '\n' and c.* != '\r') c.* = ' ';
+        }
     }
 
     pub fn skipTrivia(s: []const u8, start: usize) ?usize {
         if (start >= s.len) return null;
+
         const c = s[start];
+
         if (c == '\'' or c == '"' or c == '`') {
             var i = start + 1;
             while (i < s.len) : (i += 1) if (s[i] == '\\') {
@@ -36,18 +40,30 @@ pub const NodeModuleExtraTs = struct {
             } else if (s[i] == c) return i + 1;
             return s.len;
         }
+
         if (c == '/' and start + 1 < s.len and s[start + 1] == '/') {
             return std.mem.indexOfScalarPos(u8, s, start + 2, '\n') orelse s.len;
         }
-        if (c == '/' and start + 1 < s.len and s[start + 1] == '*') return if (std.mem.indexOfPos(u8, s, start + 2, "*/")) |k| k + 2 else s.len;
+
+        if (c == '/' and start + 1 < s.len and s[start + 1] == '*') {
+            if (std.mem.indexOfPos(u8, s, start + 2, "*/")) |k| return k + 2;
+            return s.len;
+        }
+
         return null;
     }
 
     pub fn skipWs(s: []const u8, start: usize) usize {
         var i = start;
+
         while (i < s.len) {
-            if (s[i] == ' ' or s[i] == '\t' or s[i] == '\r' or s[i] == '\n') i += 1 else if (s[i] == '/' and i + 1 < s.len and (s[i + 1] == '/' or s[i + 1] == '*')) i = skipTrivia(s, i).? else break;
+            if (s[i] == ' ' or s[i] == '\t' or s[i] == '\r' or s[i] == '\n') {
+                i += 1;
+            } else if (s[i] == '/' and
+                i + 1 < s.len and
+                (s[i + 1] == '/' or s[i + 1] == '*')) i = skipTrivia(s, i).? else break;
         }
+
         return i;
     }
 
@@ -60,10 +76,14 @@ pub const NodeModuleExtraTs = struct {
                 i = nx;
                 continue;
             }
-            if (s[i] == open) d += 1 else if (s[i] == close) {
+
+            if (s[i] == open) {
+                d += 1;
+            } else if (s[i] == close) {
                 d -= 1;
                 if (d == 0) return i + 1;
             }
+
             i += 1;
         }
         return s.len;
@@ -83,10 +103,29 @@ pub const NodeModuleExtraTs = struct {
                 i += 2;
                 continue;
             }
-            if (d[0] + d[1] + d[2] + d[3] == 0 and (std.mem.indexOfScalar(u8, stops, c) != null or ((c == '&' or c == '|') and i + 1 < s.len and s[i + 1] == c))) {
+            if (d[0] + d[1] + d[2] + d[3] == 0 and
+                (std.mem.indexOfScalar(u8, stops, c) != null or
+                    ((c == '&' or c == '|') and i + 1 < s.len and s[i + 1] == c)))
+            {
                 return i;
             }
-            if (c == '(') d[0] += 1 else if (c == ')' and d[0] > 0) d[0] -= 1 else if (c == '[') d[1] += 1 else if (c == ']' and d[1] > 0) d[1] -= 1 else if (c == '{') d[2] += 1 else if (c == '}' and d[2] > 0) d[2] -= 1 else if (c == '<') d[3] += 1 else if (c == '>' and d[3] > 0) d[3] -= 1;
+            if (c == '(') {
+                d[0] += 1;
+            } else if (c == ')' and d[0] > 0) {
+                d[0] -= 1;
+            } else if (c == '[') {
+                d[1] += 1;
+            } else if (c == ']' and d[1] > 0) {
+                d[1] -= 1;
+            } else if (c == '{') {
+                d[2] += 1;
+            } else if (c == '}' and d[2] > 0) {
+                d[2] -= 1;
+            } else if (c == '<') {
+                d[3] += 1;
+            } else if (c == '>' and d[3] > 0) {
+                d[3] -= 1;
+            }
             i += 1;
         }
         return i;
@@ -102,10 +141,23 @@ pub const NodeModuleExtraTs = struct {
             }
             const c = s[i];
             if (c == '(' or c == '[' or c == '{') {
-                i = skipBal(s, i, c, if (c == '(') ')' else if (c == '[') ']' else '}');
+                i = skipBal(
+                    s,
+                    i,
+                    c,
+                    blk: {
+                        if (c == '(') break :blk ')';
+                        if (c == '[') break :blk ']';
+                        break :blk '}';
+                    },
+                );
                 continue;
             }
-            if (c == ',') in_def = false else if (c == '=' and !(i + 1 < close_p and s[i + 1] == '>')) in_def = true else if (!in_def and (c == ':' or c == '?')) {
+            if (c == ',') {
+                in_def = false;
+            } else if (c == '=' and !(i + 1 < close_p and s[i + 1] == '>')) in_def =
+                true else if (!in_def and (c == ':' or c == '?'))
+            {
                 const nx = if (c == '?') skipWs(s, i + 1) else i;
                 if (nx < close_p and s[nx] == ':') {
                     const te = @min(scanType(s, nx + 1, ",=)", false), close_p);
@@ -128,7 +180,9 @@ pub const NodeModuleExtraTs = struct {
         j = skipWs(s, j);
         if (j < s.len and s[j] == '<') j = skipWs(s, skipBal(s, j, '<', '>'));
         const e = if (is_iface) blk: {
-            while (j < s.len and s[j] != '{') j = if (skipTrivia(s, j)) |t| t else j + 1;
+            while (j < s.len and s[j] != '{') {
+                j = if (skipTrivia(s, j)) |t| t else j + 1;
+            }
             break :blk if (j < s.len) skipBal(s, j, '{', '}') else return null;
         } else blk: {
             if (j >= s.len or s[j] != '=') return null;
@@ -142,15 +196,27 @@ pub const NodeModuleExtraTs = struct {
     pub fn scanStmtEnd(s: []const u8, from: usize, stop_brace: bool) usize {
         var e = from;
         while (e < s.len and s[e] != ';' and s[e] != '\n') {
-            if (skipTrivia(s, e)) |t| e = t else if (s[e] == '{') {
+            if (skipTrivia(s, e)) |t| {
+                e = t;
+            } else if (s[e] == '{') {
                 e = skipBal(s, e, '{', '}');
                 if (stop_brace) return e;
             } else e += 1;
         }
-        return if (e < s.len and s[e] == ';') e + 1 else e;
+        if (e < s.len and s[e] == ';') {
+            return e + 1;
+        }
+        return e;
     }
 
-    pub fn stripImportExport(s: []const u8, out: []u8, i: usize, w_end: usize, is_exp: bool, prev_ch: *u8) ?usize {
+    pub fn stripImportExport(
+        s: []const u8,
+        out: []u8,
+        i: usize,
+        w_end: usize,
+        is_exp: bool,
+        prev_ch: *u8,
+    ) ?usize {
         const nx = skipWs(s, w_end);
         if (nx < s.len and s[nx] == '*') return scanStmtEnd(s, nx + 1, false);
         if (kwAt(s, nx, "type")) {
@@ -186,7 +252,11 @@ pub const NodeModuleExtraTs = struct {
                     var en = af;
                     while (en < cb and s[en] != ',' and s[en] != '}') en += 1;
                     const hc = en < cb and s[en] == ',';
-                    blankRange(out, if (hc) st else (prev_c orelse st), if (hc) en + 1 else en);
+                    blankRange(
+                        out,
+                        if (hc) st else (prev_c orelse st),
+                        if (hc) en + 1 else en,
+                    );
                     p = if (hc) en + 1 else en;
                     continue;
                 }
@@ -218,10 +288,21 @@ pub const NodeModuleExtraTs = struct {
 
         if (eq(u8, w, "const") or eq(u8, w, "let") or eq(u8, w, "var")) {
             var j = skipWs(s, w_end);
-            if (j < s.len and (s[j] == '{' or s[j] == '[')) j = skipBal(s, j, s[j], if (s[j] == '{') '}' else ']') else while (j < s.len and isId(s[j])) j += 1;
+            if (j < s.len and (s[j] == '{' or s[j] == '[')) j =
+                skipBal(
+                    s,
+                    j,
+                    s[j],
+                    if (s[j] == '{') '}' else ']',
+                ) else while (j < s.len and isId(s[j])) j += 1;
             j = skipWs(s, j);
             if (j < s.len and (s[j] == ':' or (s[j] == '!' and j + 1 < s.len and s[j + 1] == ':'))) {
-                const te = scanType(s, (if (s[j] == '!') j + 1 else j) + 1, "=;,\n", false);
+                const te = scanType(
+                    s,
+                    (if (s[j] == '!') j + 1 else j) + 1,
+                    "=;,\n",
+                    false,
+                );
                 blankRange(out, j, te);
                 return te;
             }
@@ -239,14 +320,18 @@ pub const NodeModuleExtraTs = struct {
                     return j;
                 }
             }
-            if (eq(u8, w, "class")) while (j < s.len and s[j] != '{') : (j += 1) if (s[j] == '<') {
-                const ge = skipBal(s, j, '<', '>');
-                blankRange(out, j, ge);
-                j = ge - 1;
-            } else if (kwAt(s, j, "implements") and !isId(s[j - 1])) {
-                blankRange(out, j, std.mem.indexOfScalarPos(u8, s, j, '{') orelse s.len);
-                break;
-            };
+            if (eq(u8, w, "class")) {
+                while (j < s.len and s[j] != '{') : (j += 1) {
+                    if (s[j] == '<') {
+                        const ge = skipBal(s, j, '<', '>');
+                        blankRange(out, j, ge);
+                        j = ge - 1;
+                    } else if (kwAt(s, j, "implements") and !isId(s[j - 1])) {
+                        blankRange(out, j, std.mem.indexOfScalarPos(u8, s, j, '{') orelse s.len);
+                        break;
+                    }
+                }
+            }
         } else if (!at_stmt and (eq(u8, w, "as") or eq(u8, w, "satisfies"))) {
             const a = skipWs(s, w_end);
             if (a < s.len and std.mem.indexOfScalar(u8, ":,});=", s[a]) == null) {
@@ -263,25 +348,47 @@ pub const NodeModuleExtraTs = struct {
         defer Builtins.release(args);
         const code_v = Builtins.arg(args, 0);
         if (!code_v.isStr()) {
-            return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"code\" argument must be of type string");
+            return throwErr(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"code\" argument must be of type string",
+            );
         }
         var source_url: ?[]const u8 = null;
         const opt = Builtins.arg(args, 1);
         if (!opt.isUndef()) {
             if (!opt.isCol() or opt.asCol().kind != .object) {
-                return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                return throwErr(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                );
             }
             if (opt.asCol().lookup("mode")) |ms| {
-                if (!ms.isUndef() and (!ms.isStr() or (!eq(u8, ms.asStr().bytes, "strip") and !eq(u8, ms.asStr().bytes, "transform")))) {
-                    return throwErr("TypeError", "ERR_INVALID_ARG_VALUE", "The \"options.mode\" property must be 'strip' or 'transform'");
+                if (!ms.isUndef() and (!ms.isStr() or (!eq(u8, ms.asStr().bytes, "strip") and !eq(
+                    u8,
+                    ms.asStr().bytes,
+                    "transform",
+                )))) {
+                    return throwErr(
+                        "TypeError",
+                        "ERR_INVALID_ARG_VALUE",
+                        "The \"options.mode\" property must be 'strip' or 'transform'",
+                    );
                 }
             }
-            if (opt.asCol().lookup("sourceUrl")) |us| if (!us.isUndef()) {
-                if (!us.isStr()) {
-                    return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.sourceUrl\" property must be of type string");
+            if (opt.asCol().lookup("sourceUrl")) |us| {
+                if (!us.isUndef()) {
+                    if (!us.isStr()) {
+                        return throwErr(
+                            "TypeError",
+                            "ERR_INVALID_ARG_TYPE",
+                            "The \"options.sourceUrl\" property must be of type string",
+                        );
+                    }
+                    source_url = us.asStr().bytes;
                 }
-                source_url = us.asStr().bytes;
-            };
+            }
         }
         const s = code_v.asStr().bytes;
         const out = allocator.dupe(u8, s) catch @panic("out of memory");
@@ -292,7 +399,12 @@ pub const NodeModuleExtraTs = struct {
         var tern: usize = 0;
 
         while (i < s.len) {
-            if ((out[i] == ' ' and s[i] != ' ') or s[i] == ' ' or s[i] == '\t' or s[i] == '\r' or s[i] == '\n') {
+            if ((out[i] == ' ' and s[i] != ' ') or
+                s[i] == ' ' or
+                s[i] == '\t' or
+                s[i] == '\r' or
+                s[i] == '\n')
+            {
                 if (s[i] == '\n') at_stmt = true;
                 i += 1;
                 continue;
@@ -321,7 +433,13 @@ pub const NodeModuleExtraTs = struct {
                 const ag = skipWs(s, ge);
                 if (ag < s.len and s[ag] == '(') {
                     const af = skipWs(s, skipBal(s, ag, '(', ')'));
-                    const te = if (af < s.len and s[af] == ':') scanType(s, af + 1, "{;)\n", true) else af;
+                    const te = b370: {
+                        if (af < s.len and s[af] == ':') {
+                            break :b370 scanType(s, af + 1, "{;)\n", true);
+                        } else {
+                            break :b370 af;
+                        }
+                    };
                     if (te + 1 < s.len and s[te] == '=' and s[te + 1] == '>') {
                         blankRange(out, i, ge);
                         i = ag;
@@ -333,10 +451,16 @@ pub const NodeModuleExtraTs = struct {
             if (c == '(') {
                 const cp = skipBal(s, i, '(', ')');
                 const af = skipWs(s, cp);
-                const ctrl = eq(u8, last_w, "if") or eq(u8, last_w, "while") or eq(u8, last_w, "for") or eq(u8, last_w, "switch") or eq(u8, last_w, "catch") or eq(u8, last_w, "with");
-                if (af + 1 < s.len and s[af] == '=' and s[af + 1] == '>') stripParams(s, out, i, cp) else if (af < s.len and s[af] == ':') {
+                const ctrl = eq(u8, last_w, "if") or eq(u8, last_w, "while") or eq(u8, last_w, "for") or
+                    eq(u8, last_w, "switch") or eq(u8, last_w, "catch") or eq(u8, last_w, "with");
+                if (af + 1 < s.len and s[af] == '=' and s[af + 1] == '>') {
+                    stripParams(s, out, i, cp);
+                } else if (af < s.len and s[af] == ':') {
                     const te = scanType(s, af + 1, "{;)\n", true);
-                    if (te < s.len and (s[te] == '{' or (te + 1 < s.len and s[te] == '=' and s[te + 1] == '>')) and (tern == 0 or (te + 1 < s.len and s[te] == '='))) {
+                    if (te < s.len and
+                        (s[te] == '{' or (te + 1 < s.len and s[te] == '=' and s[te + 1] == '>')) and
+                        (tern == 0 or (te + 1 < s.len and s[te] == '=')))
+                    {
                         stripParams(s, out, i, cp);
                         blankRange(out, af, te);
                     }
@@ -349,7 +473,9 @@ pub const NodeModuleExtraTs = struct {
                 continue;
             }
 
-            if (c == '?' and !(i + 1 < s.len and (s[i + 1] == '.' or s[i + 1] == '?'))) tern += 1 else if (c == ':' and tern > 0) tern -= 1;
+            if (c == '?' and !(i + 1 < s.len and (s[i + 1] == '.' or s[i + 1] == '?'))) {
+                tern += 1;
+            } else if (c == ':' and tern > 0) tern -= 1;
             at_stmt = (c == ';' or c == '{' or c == '}');
             prev_ch = c;
             i += 1;
@@ -357,7 +483,11 @@ pub const NodeModuleExtraTs = struct {
 
         if (source_url) |su| {
             defer allocator.free(out);
-            return String.adopt(std.mem.concat(allocator, u8, &.{ out, "\n//# sourceURL=", su }) catch @panic("out of memory"));
+            return String.adopt(std.mem.concat(
+                allocator,
+                u8,
+                &.{ out, "\n//# sourceURL=", su },
+            ) catch @panic("out of memory"));
         }
 
         return String.adopt(out);

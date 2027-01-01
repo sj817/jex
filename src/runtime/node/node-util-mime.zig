@@ -117,7 +117,11 @@ pub const MimeParamsObj = struct {
 
     fn setParam(self: *MimeParamsObj, key_raw: []const u8, val_raw: []const u8) V {
         if (!isHttpToken(key_raw) or !isHttpQuotedStringToken(val_raw)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Invalid MIME parameter name or value");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "Invalid MIME parameter name or value",
+            );
         }
         const key_low = lowerDupe(key_raw);
         for (self.entries.items) |*row| {
@@ -127,7 +131,11 @@ pub const MimeParamsObj = struct {
                 return .undef;
             }
         }
-        self.entries.append(allocator, .{ .key = key_low, .value = RtHelpers.dupeBytes(allocator, val_raw) }) catch @panic("out of memory");
+        self.entries.append(
+            allocator,
+            .{ .key = key_low, .value = RtHelpers.dupeBytes(allocator, val_raw) },
+        ) catch
+            @panic("out of memory");
         return .undef;
     }
 
@@ -138,7 +146,10 @@ pub const MimeParamsObj = struct {
             pack.add(switch (mode) {
                 .keys => RtHelpers.makeStr(row.key),
                 .values => RtHelpers.makeStr(row.value),
-                .entries => Collection.make(true, &.{ RtHelpers.makeStr(row.key), RtHelpers.makeStr(row.value) }),
+                .entries => Collection.make(
+                    true,
+                    &.{ RtHelpers.makeStr(row.key), RtHelpers.makeStr(row.value) },
+                ),
             });
         }
         const arr = Collection.make(true, pack.values.items);
@@ -154,7 +165,11 @@ pub const MimeParamsObj = struct {
         if (comptime eq(u8, name, "entries")) return self.makeIter(.entries);
         if (comptime eq(u8, name, "get") or eq(u8, name, "has") or eq(u8, name, "delete")) {
             if (args.len < 1) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"name\" argument must be specified");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_MISSING_ARGS",
+                    "The \"name\" argument must be specified",
+                );
             }
             const key = WebGlobals.toStringOwned(args[0]);
             defer allocator.free(key);
@@ -179,7 +194,11 @@ pub const MimeParamsObj = struct {
         if (comptime eq(u8, name, "set")) {
             if (!use_arc) fail("MIMEParams mutation requires ARC");
             if (args.len < 2) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"name\" and \"value\" arguments must be specified");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_MISSING_ARGS",
+                    "The \"name\" and \"value\" arguments must be specified",
+                );
             }
             const k = WebGlobals.toStringOwned(args[0]);
             defer allocator.free(k);
@@ -214,7 +233,11 @@ pub const MimeTypeObj = struct {
         copy.* = .{
             .mime_type = RtHelpers.dupeBytes(allocator, self.mime_type),
             .subtype = RtHelpers.dupeBytes(allocator, self.subtype),
-            .params_col = Collection.makePtr(.mime_params, "mime_params", self.params_col.data.mime_params.?.clone()).asCol(),
+            .params_col = Collection.makePtr(
+                .mime_params,
+                "mime_params",
+                self.params_col.data.mime_params.?.clone(),
+            ).asCol(),
         };
         return copy;
     }
@@ -268,10 +291,19 @@ pub const MimeTypeObj = struct {
             else blk: {
                 const vstart = pos;
                 while (pos < s.len and s[pos] != ';') pos += 1;
-                break :blk allocator.dupe(u8, std.mem.trimEnd(u8, s[vstart..pos], " \t\r\n")) catch @panic("out of memory");
+                break :blk allocator.dupe(u8, std.mem.trimEnd(u8, s[vstart..pos], " \t\r\n")) catch
+                    @panic("out of memory");
             };
-            if ((is_quoted or val_owned.len > 0) and MimeParamsObj.isHttpToken(raw_name) and MimeParamsObj.isHttpQuotedStringToken(val_owned) and !params.hasKey(raw_name)) {
-                params.entries.append(allocator, .{ .key = MimeParamsObj.lowerDupe(raw_name), .value = val_owned }) catch @panic("out of memory");
+            if ((is_quoted or val_owned.len > 0) and
+                MimeParamsObj.isHttpToken(raw_name) and
+                MimeParamsObj.isHttpQuotedStringToken(val_owned) and
+                !params.hasKey(raw_name))
+            {
+                params.entries.append(
+                    allocator,
+                    .{ .key = MimeParamsObj.lowerDupe(raw_name), .value = val_owned },
+                ) catch
+                    @panic("out of memory");
             } else allocator.free(val_owned);
         }
     }
@@ -301,22 +333,29 @@ pub const MimeTypeObj = struct {
         const ps = self.params_col.data.mime_params.?.serialize();
         defer allocator.free(ps);
         if (ps.len == 0) {
-            return std.mem.concat(allocator, u8, &.{ self.mime_type, "/", self.subtype }) catch @panic("out of memory");
+            return std.mem.concat(allocator, u8, &.{ self.mime_type, "/", self.subtype }) catch
+                @panic("out of memory");
         }
-        return std.mem.concat(allocator, u8, &.{ self.mime_type, "/", self.subtype, ";", ps }) catch @panic("out of memory");
+        return std.mem.concat(allocator, u8, &.{ self.mime_type, "/", self.subtype, ";", ps }) catch
+            @panic("out of memory");
     }
 
     fn create(args: []const V) V {
         defer Builtins.release(args);
         if (args.len == 0) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"input\" argument must be specified");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_MISSING_ARGS",
+                "The \"input\" argument must be specified",
+            );
         }
         const raw: []u8 = if (args[0].isCol() and args[0].asCol().kind == .mime_type)
             args[0].asCol().data.mime_type.?.formatFull()
         else
             WebGlobals.toStringOwned(args[0]);
         defer allocator.free(raw);
-        const obj = parseInput(raw) orelse return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_MIME_SYNTAX", "Invalid MIME type");
+        const obj = parseInput(raw) orelse
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_MIME_SYNTAX", "Invalid MIME type");
         return Collection.makePtr(.mime_type, "mime_type", obj);
     }
 
@@ -324,7 +363,8 @@ pub const MimeTypeObj = struct {
         if (eq(u8, name, "type")) return RtHelpers.makeStr(self.mime_type);
         if (eq(u8, name, "subtype")) return RtHelpers.makeStr(self.subtype);
         if (eq(u8, name, "essence")) {
-            return String.adopt(std.mem.concat(allocator, u8, &.{ self.mime_type, "/", self.subtype }) catch @panic("out of memory"));
+            const parts = &.{ self.mime_type, "/", self.subtype };
+            return String.adopt(std.mem.concat(allocator, u8, parts) catch @panic("out of memory"));
         }
         if (eq(u8, name, "params")) return self.params_col.read();
         if (eq(u8, name, "toString") or eq(u8, name, "toJSON")) {
@@ -338,11 +378,19 @@ pub const MimeTypeObj = struct {
         const raw = WebGlobals.toStringOwned(value);
         defer allocator.free(raw);
         if (!MimeParamsObj.isHttpToken(raw)) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Invalid MIME type or subtype");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "Invalid MIME type or subtype",
+            );
             return;
         }
         const lowered = MimeParamsObj.lowerDupe(raw);
-        if (eq(u8, name, "type")) RtHelpers.adoptStr(&self.mime_type, lowered) else RtHelpers.adoptStr(&self.subtype, lowered);
+        if (eq(u8, name, "type")) {
+            RtHelpers.adoptStr(&self.mime_type, lowered);
+        } else {
+            RtHelpers.adoptStr(&self.subtype, lowered);
+        }
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {

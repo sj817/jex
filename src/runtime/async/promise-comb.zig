@@ -37,7 +37,11 @@ pub const PromiseComb = struct {
         defer Builtins.release(args);
         const p = Collection.makePromise();
         const pair = PromiseBuiltin.makeResolvers(p.asCol());
-        return Collection.make(false, &.{ str("promise"), p, str("resolve"), pair.resolve, str("reject"), pair.reject });
+        return Collection.make(false, &.{
+            str("promise"), p,
+            str("resolve"), pair.resolve,
+            str("reject"),  pair.reject,
+        });
     }
 
     fn tryCall(args: []const V) V {
@@ -45,7 +49,8 @@ pub const PromiseComb = struct {
         const p = Collection.makePromise();
         if (args.len == 0 or !args[0].isCall()) {
             Builtins.release(args);
-            PromiseBuiltin.rejectPromise(p.asCol(), Flow.makeNamedError("TypeError", str("Promise.try requires a function")));
+            const err = Flow.makeNamedError("TypeError", str("Promise.try requires a function"));
+            PromiseBuiltin.rejectPromise(p.asCol(), err);
             return p;
         }
 
@@ -76,7 +81,8 @@ pub const PromiseComb = struct {
         const src = Builtins.arg(args, 0);
         if (!Iterator.canIterate(src)) {
             const p = Collection.makePromise();
-            PromiseBuiltin.rejectPromise(p.asCol(), Flow.makeNamedError("TypeError", str("Promise combinator argument is not iterable")));
+            const err = Flow.makeNamedError("TypeError", str("Promise combinator argument is not iterable"));
+            PromiseBuiltin.rejectPromise(p.asCol(), err);
             return p;
         }
 

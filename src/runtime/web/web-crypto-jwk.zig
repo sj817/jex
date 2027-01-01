@@ -57,7 +57,10 @@ pub const WebCryptoJwk = struct {
         } else if (len < 0x100) {
             out.appendSlice(allocator, &.{ 0x81, @intCast(len) }) catch @panic("out of memory");
         } else {
-            out.appendSlice(allocator, &.{ 0x82, @intCast((len >> 8) & 0xff), @intCast(len & 0xff) }) catch @panic("out of memory");
+            out.appendSlice(
+                allocator,
+                &.{ 0x82, @intCast((len >> 8) & 0xff), @intCast(len & 0xff) },
+            ) catch @panic("out of memory");
         }
     }
 
@@ -109,10 +112,16 @@ pub const WebCryptoJwk = struct {
 
     fn rsaUsagesValid(rk: RsaKind, is_priv: bool, usages: u16) bool {
         if (rk == .oaep) {
-            return if (is_priv) usages != 0 and (usages & ~(K.USE_DECRYPT | K.USE_UNWRAP_KEY)) == 0 else (usages & ~(K.USE_ENCRYPT | K.USE_WRAP_KEY)) == 0;
+            return if (is_priv)
+                usages != 0 and (usages & ~(K.USE_DECRYPT | K.USE_UNWRAP_KEY)) == 0
+            else
+                (usages & ~(K.USE_ENCRYPT | K.USE_WRAP_KEY)) == 0;
         }
 
-        return if (is_priv) usages != 0 and (usages & ~K.USE_SIGN) == 0 else (usages & ~K.USE_VERIFY) == 0;
+        return if (is_priv)
+            usages != 0 and (usages & ~K.USE_SIGN) == 0
+        else
+            (usages & ~K.USE_VERIFY) == 0;
     }
 
     fn decodeJwkUInt(jwk: V, field: []const u8) ?[]u8 {
@@ -170,7 +179,9 @@ pub const WebCryptoJwk = struct {
     }
 
     fn rsaImportJwk(jwk: V, rk: RsaKind, h: CryptoHasher.Algo, ext: bool, usages: u16) V {
-        if (comptime !feat.mbedtls) return Sub.rejectDom("NotSupportedError", "RSA requires mbedtls support") else {
+        if (comptime !feat.mbedtls)
+            return Sub.rejectDom("NotSupportedError", "RSA requires mbedtls support")
+        else {
             if (NodeCryptoEc.checkJwkMeta(jwk, ext, usages)) |err_p| return err_p;
             const kty = K.objField(jwk, "kty");
             if (!kty.isStr() or !eq(u8, kty.asStr().bytes, "RSA")) {
@@ -197,24 +208,36 @@ pub const WebCryptoJwk = struct {
                 return Sub.rejectDom("SyntaxError", "Invalid key usages for RSA JWK");
             }
 
-            const der = encodeJwkRsaDer(jwk, is_priv) orelse return Sub.rejectDom("DataError", "Invalid RSA JWK parameters");
+            const der = encodeJwkRsaDer(jwk, is_priv) orelse return Sub.rejectDom(
+                "DataError",
+                "Invalid RSA JWK parameters",
+            );
             defer {
                 if (is_priv) std.crypto.secureZero(u8, der);
                 allocator.free(der);
             }
 
-            const parsed = NodeCryptoRsa.parseDerRaw(der, is_priv) orelse return Sub.rejectDom("DataError", "Invalid RSA JWK key");
+            const parsed = NodeCryptoRsa.parseDerRaw(der, is_priv) orelse return Sub.rejectDom(
+                "DataError",
+                "Invalid RSA JWK key",
+            );
             defer {
                 if (is_priv) std.crypto.secureZero(u8, parsed.der);
                 allocator.free(parsed.der);
             }
 
-            return Sub.resolveProm(makeWebRsaKey(if (is_priv) .private else .public, rk, h, parsed.bits, parsed.exp, ext, usages, parsed.der));
+            return Sub.resolveProm(makeWebRsaKey(if (is_priv)
+                .private
+            else
+                .public, rk, h, parsed.bits, parsed.exp, ext, usages, parsed.der));
         }
     }
 
     fn rsaImportKey(fmt: []const u8, data_v: V, alg_v: V, rk: RsaKind, ext: bool, usages: u16) V {
-        const h = K.parseWebHash(K.objField(alg_v, "hash")) orelse return Sub.rejectDom("NotSupportedError", "Invalid RSA hash");
+        const h = K.parseWebHash(K.objField(alg_v, "hash")) orelse return Sub.rejectDom(
+            "NotSupportedError",
+            "Invalid RSA hash",
+        );
         if (eq(u8, fmt, "jwk")) return rsaImportJwk(data_v, rk, h, ext, usages);
         const is_spki = eq(u8, fmt, "spki");
         const is_pkcs8 = eq(u8, fmt, "pkcs8");
@@ -222,44 +245,73 @@ pub const WebCryptoJwk = struct {
             return Sub.rejectDom("NotSupportedError", "Unsupported key format for RSA");
         }
 
-        if (comptime !feat.mbedtls) return Sub.rejectDom("NotSupportedError", "RSA requires mbedtls support") else {
-            const bytes = BinaryViews.extractBytes(data_v) orelse return Sub.rejectType("keyData must be a BufferSource");
+        if (comptime !feat.mbedtls)
+            return Sub.rejectDom("NotSupportedError", "RSA requires mbedtls support")
+        else {
+            const bytes = BinaryViews.extractBytes(data_v) orelse
+                return Sub.rejectType("keyData must be a BufferSource");
             if (!rsaUsagesValid(rk, is_pkcs8, usages)) {
                 return Sub.rejectDom("SyntaxError", "Invalid key usages for RSA");
             }
 
-            const env_ok = if (is_pkcs8) isPkcs8Envelope(bytes) else isSpkiEnvelope(bytes);
+            const env_ok = if (is_pkcs8)
+                isPkcs8Envelope(bytes)
+            else
+                isSpkiEnvelope(bytes);
             if (!env_ok) {
-                return Sub.rejectDom("DataError", if (is_pkcs8) "Invalid RSA pkcs8 key" else "Invalid RSA spki key");
+                return Sub.rejectDom("DataError", if (is_pkcs8)
+                    "Invalid RSA pkcs8 key"
+                else
+                    "Invalid RSA spki key");
             }
 
             const parsed = NodeCryptoRsa.parseDerRaw(bytes, is_pkcs8) orelse
-                return Sub.rejectDom("DataError", if (is_pkcs8) "Invalid RSA pkcs8 key" else "Invalid RSA spki key");
+                return Sub.rejectDom("DataError", if (is_pkcs8)
+                    "Invalid RSA pkcs8 key"
+                else
+                    "Invalid RSA spki key");
             defer {
                 if (is_pkcs8) std.crypto.secureZero(u8, parsed.der);
                 allocator.free(parsed.der);
             }
 
-            return Sub.resolveProm(makeWebRsaKey(if (is_pkcs8) .private else .public, rk, h, parsed.bits, parsed.exp, ext, usages, parsed.der));
+            return Sub.resolveProm(makeWebRsaKey(if (is_pkcs8)
+                .private
+            else
+                .public, rk, h, parsed.bits, parsed.exp, ext, usages, parsed.der));
         }
     }
 
     fn rsaExportJwk(k: *const K, rk: RsaKind) V {
-        if (comptime !feat.mbedtls) return Sub.rejectDom("NotSupportedError", "RSA requires mbedtls support") else {
-            const alg_s = rsaJwkAlg(rk, k.hash_algo orelse .sha256) orelse return Sub.rejectDom("NotSupportedError", "Unsupported RSA hash");
+        if (comptime !feat.mbedtls)
+            return Sub.rejectDom("NotSupportedError", "RSA requires mbedtls support")
+        else {
+            const alg_s = rsaJwkAlg(rk, k.hash_algo orelse .sha256) orelse return Sub.rejectDom(
+                "NotSupportedError",
+                "Unsupported RSA hash",
+            );
             const is_priv = k.key_type == .private;
-            const pk1 = NodeCryptoRsa.exportPkcs1Raw(k.raw, is_priv) orelse return Sub.rejectDom("OperationError", "RSA JWK export failed");
+            const pk1 = NodeCryptoRsa.exportPkcs1Raw(k.raw, is_priv) orelse return Sub.rejectDom(
+                "OperationError",
+                "RSA JWK export failed",
+            );
             defer {
                 if (is_priv) std.crypto.secureZero(u8, pk1);
                 allocator.free(pk1);
             }
 
-            const seq = NodeCryptoEc.expectTag(pk1, 0x30) orelse return Sub.rejectDom("OperationError", "RSA JWK export failed");
+            const seq = NodeCryptoEc.expectTag(pk1, 0x30) orelse return Sub.rejectDom(
+                "OperationError",
+                "RSA JWK export failed",
+            );
             var cur = seq.val;
             const count: usize = if (is_priv) 9 else 2;
             var ints: [9][]const u8 = undefined;
             for (0..count) |i| {
-                const it = readDerUInt(cur) orelse return Sub.rejectDom("OperationError", "RSA JWK export failed");
+                const it = readDerUInt(cur) orelse return Sub.rejectDom(
+                    "OperationError",
+                    "RSA JWK export failed",
+                );
                 ints[i] = it.bytes;
                 cur = it.rest;
             }
@@ -305,7 +357,10 @@ pub const WebCryptoJwk = struct {
                 return Sub.rejectDom("InvalidAccessError", "spki requires a public key");
             }
 
-            return Sub.resolveProm(Sub.makeArrayBuffer(allocator.dupe(u8, k.raw) catch @panic("out of memory")));
+            return Sub.resolveProm(Sub.makeArrayBuffer(allocator.dupe(
+                u8,
+                k.raw,
+            ) catch @panic("out of memory")));
         }
 
         if (eq(u8, fmt, "pkcs8")) {
@@ -313,7 +368,10 @@ pub const WebCryptoJwk = struct {
                 return Sub.rejectDom("InvalidAccessError", "pkcs8 requires a private key");
             }
 
-            return Sub.resolveProm(Sub.makeArrayBuffer(allocator.dupe(u8, k.raw) catch @panic("out of memory")));
+            return Sub.resolveProm(Sub.makeArrayBuffer(allocator.dupe(
+                u8,
+                k.raw,
+            ) catch @panic("out of memory")));
         }
 
         return Sub.rejectDom("NotSupportedError", "Unsupported key export format");

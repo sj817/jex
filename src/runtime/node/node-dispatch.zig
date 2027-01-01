@@ -32,25 +32,38 @@ const fail = _zls.fail;
 
 pub const NodeDispatch = struct {
     const eq = std.mem.eql;
+
     const callProcessOs = NodeDispatchCore.callProcessOs;
+
     const callPathMode = NodeDispatchCore.callPathMode;
+
     const callFsExtended = NodeDispatchCore.callFsExtended;
+
     const callFs = NodeDispatchCore.callFs;
+
     const callUrlCrypto = NodeDispatchWeb.callUrlCrypto;
+
     const callHttp = NodeDispatchWeb.callHttp;
+
     const callEventsGlobals = NodeDispatchWeb.callEventsGlobals;
 
     fn callUtilAssert(comptime name: []const u8, args: []const V) ?V {
         if (comptime !feat.util_web) return null;
+
         if (comptime eq(u8, name, "util_format")) return NodeUtil.format(args);
+
         if (comptime eq(u8, name, "util_inspect")) return NodeUtil.inspect(args);
+
         if (comptime eq(u8, name, "util_isDeepStrictEqual")) {
             return NodeUtil.isDeepStrictEqual(args);
         }
+
         if (comptime eq(u8, name, "util_stripVT")) return NodeUtil.stripVT(args);
+
         if (comptime eq(u8, name, "util_styleText")) return NodeUtilExtra.styleText(args);
 
         if (comptime eq(u8, name, "util_deprecate")) return NodeUtilExtra.deprecate(args);
+
         if (comptime eq(u8, name, "util_debuglog")) return NodeUtilMore.debuglog(args);
         if (comptime eq(u8, name, "util_getSystemErrorName")) {
             return NodeUtilExtra.getSystemErrorName(args);
@@ -163,8 +176,13 @@ pub const NodeDispatch = struct {
                 copy.data = .{ .abort_signal = self.data.abort_signal.?.clone() };
                 break :blk V.makeCol(copy);
             } else unreachable,
-            .http_server, .http_incoming, .http_server_res, .http_client_req => fail("node:http requires ARC"),
-            .event_emitter, .event_target, .abort_controller => fail("events and AbortController require ARC"),
+            .http_server,
+            .http_incoming,
+            .http_server_res,
+            .http_client_req,
+            => fail("node:http requires ARC"),
+            .event_emitter, .event_target, .abort_controller => fail("events and AbortController" ++
+                " require ARC"),
             else => NodeDispatchExtra.readExtended(self),
         };
     }
@@ -237,56 +255,195 @@ pub const NodeDispatch = struct {
 
     fn getExtendedProperty(self: *Collection, name: []const u8) ?V {
         return switch (self.kind) {
-            .headers => if (comptime feat.http_web) HeadersBuiltin.getProperty(self.data.headers.?, name) else unreachable,
-            .http_request => if (comptime feat.http_web) RequestBuiltin.getProperty(self.data.http_request.?, name) else unreachable,
-            .http_response => if (comptime feat.http_web) ResponseBuiltin.getProperty(self.data.http_response.?, name) else unreachable,
-            .http_server => if (comptime feat.http_node) NodeHttpServer.serverGetProperty(self.data.http_server.?, name) else unreachable,
-            .http_incoming => if (comptime feat.http_node) NodeHttpServer.incomingGetProperty(self.data.http_incoming.?, name) else unreachable,
-            .http_server_res => if (comptime feat.http_node) NodeHttpServer.resGetProperty(self.data.http_server_res.?, name) else unreachable,
-            .http_client_req => if (comptime feat.http_node) NodeHttpClient.reqGetProperty(self.data.http_client_req.?, name) else unreachable,
-            .event_emitter => if (comptime feat.events) NodeEvents.emitterGetProperty(self.data.event_emitter.?, name) else unreachable,
-            .web_event => if (comptime feat.events) WebEventsBuiltin.eventGetProperty(self.data.web_event.?, name) else unreachable,
-            .event_target => if (comptime feat.events) WebEventsBuiltin.targetGetProperty(self.data.event_target.?, name) else unreachable,
-            .abort_signal => if (comptime feat.events) AbortBuiltin.signalGetProperty(self.data.abort_signal.?, name) else unreachable,
-            .abort_controller => if (comptime feat.events) AbortBuiltin.controllerGetProperty(self.data.abort_controller.?, name) else unreachable,
+            .headers => if (comptime feat.http_web) HeadersBuiltin.getProperty(
+                self.data.headers.?,
+                name,
+            ) else unreachable,
+            .http_request => if (comptime feat.http_web) RequestBuiltin.getProperty(
+                self.data.http_request.?,
+                name,
+            ) else unreachable,
+            .http_response => if (comptime feat.http_web) ResponseBuiltin.getProperty(
+                self.data.http_response.?,
+                name,
+            ) else unreachable,
+            .http_server => if (comptime feat.http_node) NodeHttpServer.serverGetProperty(
+                self.data.http_server.?,
+                name,
+            ) else unreachable,
+            .http_incoming => if (comptime feat.http_node) NodeHttpServer.incomingGetProperty(
+                self.data.http_incoming.?,
+                name,
+            ) else unreachable,
+            .http_server_res => if (comptime feat.http_node) NodeHttpServer.resGetProperty(
+                self.data.http_server_res.?,
+                name,
+            ) else unreachable,
+            .http_client_req => if (comptime feat.http_node) NodeHttpClient.reqGetProperty(
+                self.data.http_client_req.?,
+                name,
+            ) else unreachable,
+            .event_emitter => if (comptime feat.events) NodeEvents.emitterGetProperty(
+                self.data.event_emitter.?,
+                name,
+            ) else unreachable,
+            .web_event => if (comptime feat.events) WebEventsBuiltin.eventGetProperty(
+                self.data.web_event.?,
+                name,
+            ) else unreachable,
+            .event_target => if (comptime feat.events) WebEventsBuiltin.targetGetProperty(
+                self.data.event_target.?,
+                name,
+            ) else unreachable,
+            .abort_signal => if (comptime feat.events) AbortBuiltin.signalGetProperty(
+                self.data.abort_signal.?,
+                name,
+            ) else unreachable,
+            .abort_controller => if (comptime feat.events) AbortBuiltin.controllerGetProperty(
+                self.data.abort_controller.?,
+                name,
+            ) else unreachable,
             else => NodeDispatchExtra.getExtendedProperty(self, name),
         };
     }
 
     fn reachesExtended(self: *Collection, target: *Collection) bool {
         return switch (self.kind) {
-            .http_request => if (comptime feat.http_web) (if (self.data.http_request) |r| r.reaches(target) else false) else false,
-            .http_response => if (comptime feat.http_web) (if (self.data.http_response) |r| r.reaches(target) else false) else false,
-            .http_server => if (comptime feat.http_node) (if (self.data.http_server) |s| s.reaches(target) else false) else false,
-            .http_incoming => if (comptime feat.http_node) (if (self.data.http_incoming) |inc| inc.reaches(target) else false) else false,
-            .http_client_req => if (comptime feat.http_node) (if (self.data.http_client_req) |req| req.reaches(target) else false) else false,
-            .event_emitter => if (comptime feat.events) (if (self.data.event_emitter) |e| e.reaches(target) else false) else false,
-            .web_event => if (comptime feat.events) (if (self.data.web_event) |ev| ev.reaches(target) else false) else false,
-            .event_target => if (comptime feat.events) (if (self.data.event_target) |t| t.reaches(target) else false) else false,
-            .abort_signal => if (comptime feat.events) (if (self.data.abort_signal) |s| s.reaches(target) else false) else false,
-            .abort_controller => if (comptime feat.events) (if (self.data.abort_controller) |c| c.reaches(target) else false) else false,
+            .http_request => if (comptime feat.http_web)
+                (if (self.data.http_request) |r| r.reaches(target) else false)
+            else
+                false,
+            .http_response => if (comptime feat.http_web)
+                (if (self.data.http_response) |r| r.reaches(target) else false)
+            else
+                false,
+            .http_server => if (comptime feat.http_node)
+                (if (self.data.http_server) |s| s.reaches(target) else false)
+            else
+                false,
+            .http_incoming => if (comptime feat.http_node)
+                (if (self.data.http_incoming) |inc| inc.reaches(target) else false)
+            else
+                false,
+            .http_client_req => if (comptime feat.http_node)
+                (if (self.data.http_client_req) |req| req.reaches(target) else false)
+            else
+                false,
+            .event_emitter => if (comptime feat.events)
+                (if (self.data.event_emitter) |e| e.reaches(target) else false)
+            else
+                false,
+            .web_event => if (comptime feat.events)
+                (if (self.data.web_event) |ev| ev.reaches(target) else false)
+            else
+                false,
+            .event_target => if (comptime feat.events)
+                (if (self.data.event_target) |t| t.reaches(target) else false)
+            else
+                false,
+            .abort_signal => if (comptime feat.events)
+                (if (self.data.abort_signal) |s| s.reaches(target) else false)
+            else
+                false,
+            .abort_controller => if (comptime feat.events)
+                (if (self.data.abort_controller) |c| c.reaches(target) else false)
+            else
+                false,
             else => NodeDispatchExtra.reachesExtended(self, target),
         };
     }
 
     const node_methods = .{
-        .{ .headers, feat.http_web, HeadersBuiltin, "method", "|append|delete|entries|forEach|get|getSetCookie|has|keys|set|values|" },
-        .{ .http_request, feat.http_web, RequestBuiltin, "method", "|arrayBuffer|blob|bytes|clone|formData|json|text|" },
-        .{ .http_response, feat.http_web, ResponseBuiltin, "method", "|arrayBuffer|blob|bytes|clone|formData|json|text|" },
-        .{ .http_server, feat.http_node, NodeHttpServer, "serverMethod", "|addListener|address|close|listen|off|on|once|removeListener|" },
-        .{ .http_incoming, feat.http_node, NodeHttpServer, "incomingMethod", "|addListener|destroy|emit|listenerCount|listeners|off|on|once|pause|pipe|prependListener|prependOnceListener|removeAllListeners|removeListener|resume|setEncoding|unpipe|" },
-        .{ .http_server_res, feat.http_node, NodeHttpServer, "resMethod", "|addListener|destroy|emit|end|flushHeaders|getHeader|getHeaderNames|getHeaders|hasHeader|listenerCount|listeners|off|on|once|prependListener|prependOnceListener|removeAllListeners|removeHeader|removeListener|setHeader|write|writeHead|" },
-        .{ .http_client_req, feat.http_node, NodeHttpClient, "reqMethod", "|abort|addListener|destroy|emit|end|flushHeaders|getHeader|getHeaders|hasHeader|off|on|once|removeAllListeners|removeHeader|removeListener|setHeader|write|" },
-        .{ .event_emitter, feat.events, NodeEvents, "emitterMethod", "|addListener|emit|eventNames|getMaxListeners|listenerCount|listeners|off|on|once|prependListener|prependOnceListener|rawListeners|removeAllListeners|removeListener|setMaxListeners|" },
-        .{ .web_event, feat.events, WebEventsBuiltin, "eventMethod", "|preventDefault|stopImmediatePropagation|stopPropagation|" },
-        .{ .event_target, feat.events, WebEventsBuiltin, "targetMethod", "|addEventListener|dispatchEvent|removeEventListener|" },
-        .{ .abort_signal, feat.events, AbortBuiltin, "signalMethod", "|addEventListener|removeEventListener|throwIfAborted|" },
+        .{
+            .headers,
+            feat.http_web,
+            HeadersBuiltin,
+            "method",
+            "|append|delete|entries|forEach|get|getSetCookie|has|keys|set|values|",
+        },
+        .{
+            .http_request,
+            feat.http_web,
+            RequestBuiltin,
+            "method",
+            "|arrayBuffer|blob|bytes|clone|formData|json|text|",
+        },
+        .{
+            .http_response,
+            feat.http_web,
+            ResponseBuiltin,
+            "method",
+            "|arrayBuffer|blob|bytes|clone|formData|json|text|",
+        },
+        .{
+            .http_server,
+            feat.http_node,
+            NodeHttpServer,
+            "serverMethod",
+            "|addListener|address|close|listen|off|on|once|removeListener|",
+        },
+        .{
+            .http_incoming,
+            feat.http_node,
+            NodeHttpServer,
+            "incomingMethod",
+            "|addListener|destroy|emit|listenerCount|listeners|off|on|once|pause|pipe|prependList" ++
+                "ener|prependOnceListener|removeAllListeners|removeListener|resume|setEncoding|unpipe|",
+        },
+        .{
+            .http_server_res,
+            feat.http_node,
+            NodeHttpServer,
+            "resMethod",
+            "|addListener|destroy|emit|end|flushHeaders|getHeader|getHeaderNames|getHeaders|hasHe" ++
+                "ader|listenerCount|listeners|off|on|once|prependListener|prependOnceListener|removeAllListeners|removeHeader|removeListener|setHeader|write|writeHead|",
+        },
+        .{
+            .http_client_req,
+            feat.http_node,
+            NodeHttpClient,
+            "reqMethod",
+            "|abort|addListener|destroy|emit|end|flushHeaders|getHeader|getHeaders|hasHeader|off|" ++
+                "on|once|removeAllListeners|removeHeader|removeListener|setHeader|write|",
+        },
+        .{
+            .event_emitter,
+            feat.events,
+            NodeEvents,
+            "emitterMethod",
+            "|addListener|emit|eventNames|getMaxListeners|listenerCount|listeners|off|on|once|pre" ++
+                "pendListener|prependOnceListener|rawListeners|removeAllListeners|removeListener|setMaxListeners|",
+        },
+        .{
+            .web_event,
+            feat.events,
+            WebEventsBuiltin,
+            "eventMethod",
+            "|preventDefault|stopImmediatePropagation|stopPropagation|",
+        },
+        .{
+            .event_target,
+            feat.events,
+            WebEventsBuiltin,
+            "targetMethod",
+            "|addEventListener|dispatchEvent|removeEventListener|",
+        },
+        .{
+            .abort_signal,
+            feat.events,
+            AbortBuiltin,
+            "signalMethod",
+            "|addEventListener|removeEventListener|throwIfAborted|",
+        },
         .{ .abort_controller, feat.events, AbortBuiltin, "controllerMethod", "|abort|" },
     };
 
     fn hasExtendedMethod(comptime name: []const u8) bool {
         inline for (node_methods) |sp| if (comptime sp[1] and Builtins.inList(sp[4], name)) return true;
-        return comptime if (@hasDecl(NodeDispatchExtra, "hasExtendedMethod")) NodeDispatchExtra.hasExtendedMethod(name) else false;
+        if (comptime @hasDecl(NodeDispatchExtra, "hasExtendedMethod")) {
+            return comptime NodeDispatchExtra.hasExtendedMethod(name);
+        }
+        return false;
     }
 
     fn extendedMethod(comptime name: []const u8, base: V, args: []const V) V {
@@ -296,7 +453,11 @@ pub const NodeDispatch = struct {
                 if (k == sp[0]) return @field(sp[2], sp[3])(name, base, args);
             }
         }
-        if (comptime if (@hasDecl(NodeDispatchExtra, "hasExtendedMethod")) NodeDispatchExtra.hasExtendedMethod(name) else false) {
+        const has_ext = comptime if (@hasDecl(NodeDispatchExtra, "hasExtendedMethod"))
+            NodeDispatchExtra.hasExtendedMethod(name)
+        else
+            false;
+        if (has_ext) {
             return NodeDispatchExtra.extendedMethod(name, base, args);
         }
         Builtins.failMethod();

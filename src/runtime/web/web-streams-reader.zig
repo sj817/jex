@@ -35,7 +35,10 @@ pub const WebStreamReader = struct {
             if (opt.asCol().lookup("mode")) |sl| {
                 if (!sl.*.isUndef()) {
                     if (sl.*.isStr() and std.mem.eql(u8, sl.asStr().bytes, "byob")) {
-                        if (!st.r_is_bytes) return Flow.throwError("TypeError", "Cannot use a BYOB reader with a non-byte ReadableStream");
+                        if (!st.r_is_bytes) return Flow.throwError(
+                            "TypeError",
+                            "Cannot use a BYOB reader with a non-byte ReadableStream",
+                        );
                         is_byob = true;
                     } else return Flow.throwError("TypeError", "Invalid reader mode");
                 }
@@ -56,7 +59,11 @@ pub const WebStreamReader = struct {
             const state = if (comptime is_w) st.w_state else st.r_state;
             const err_v = if (comptime is_w) st.w_error else st.r_error;
             const st_slot = if (comptime is_w) &st.w_closed_p else &st.r_closed_p;
-            if (state == .closed) PromiseBuiltin.resolvePromise(p.asCol(), .undef) else if (state == .errored) WebStreams.rejectHandled(p.asCol(), err_v.read()) else {
+            if (state == .closed)
+                PromiseBuiltin.resolvePromise(p.asCol(), .undef)
+            else if (state == .errored)
+                WebStreams.rejectHandled(p.asCol(), err_v.read())
+            else {
                 if (st_slot.*) |old| old.drop();
                 st_slot.* = p.read().asCol();
             }
@@ -68,7 +75,10 @@ pub const WebStreamReader = struct {
             } else if (state == .errored) {
                 WebStreams.rejectHandled(p.asCol(), err_v.read());
             } else {
-                WebStreams.rejectHandled(p.asCol(), Flow.makeNamedError("TypeError", str(if (comptime is_w) "Writer lock was released" else "Reader lock was released")));
+                WebStreams.rejectHandled(p.asCol(), Flow.makeNamedError("TypeError", str(if (comptime is_w)
+                    "Writer lock was released"
+                else
+                    "Reader lock was released")));
             }
         }
 
@@ -80,12 +90,18 @@ pub const WebStreamReader = struct {
         const st = col.data.web_stream.?;
         const expected: WebStreamObj.Kind = if (is_writer) .writable else .readable;
         if (st.kind != expected) {
-            fail(if (is_writer) "getWriter requires WritableStream" else "getReader requires ReadableStream");
+            fail(if (is_writer)
+                "getWriter requires WritableStream"
+            else
+                "getReader requires ReadableStream");
         }
 
         const locked_ptr = if (is_writer) &st.w_locked else &st.r_locked;
         if (locked_ptr.*) {
-            return Flow.throwError("TypeError", if (is_writer) "WritableStream is locked to a writer" else "ReadableStream is locked to a reader");
+            return Flow.throwError("TypeError", if (is_writer)
+                "WritableStream is locked to a writer"
+            else
+                "ReadableStream is locked to a reader");
         }
 
         locked_ptr.* = true;
@@ -98,7 +114,8 @@ pub const WebStreamReader = struct {
         const handle = WebStreamObj.create(if (is_writer) .writer else .reader);
         handle.owner = col.read().asCol();
         if (is_writer) {
-            st.w_backpressure = !st.w_closing and st.w_state == .readable and StreamBp.writableDesiredSizeNum(st) <= 0.0;
+            st.w_backpressure = !st.w_closing and st.w_state == .readable and
+                StreamBp.writableDesiredSizeNum(st) <= 0.0;
         }
 
         return Collection.makeWebStream(handle);
@@ -112,7 +129,10 @@ pub const WebStreamReader = struct {
         const owner_col = handle.owner orelse return .undef;
         const st = owner_col.data.web_stream.?;
         const is_w = handle.kind == .writer;
-        const err = Flow.makeNamedError("TypeError", str(if (is_w) "Writer lock was released" else "Reader lock was released"));
+        const err = Flow.makeNamedError("TypeError", str(if (is_w)
+            "Writer lock was released"
+        else
+            "Reader lock was released"));
         defer err.drop();
         if (is_w) {
             st.w_locked = false;
@@ -133,7 +153,11 @@ pub const WebStreamReader = struct {
             cp.drop();
         }
 
-        if (if (is_w) handle.w_closed_p else handle.r_closed_p) |cp| {
+        const closed_opt = if (is_w)
+            handle.w_closed_p
+        else
+            handle.r_closed_p;
+        if (closed_opt) |cp| {
             if (cp.data.promise.?.status == .pending) WebStreams.rejectHandled(cp, err.read());
         }
 
@@ -175,7 +199,10 @@ pub const WebStreamReader = struct {
         }
 
         if (ws.kind == .reader) {
-            return cancelReadableInternal(ws.owner orelse return WebStreams.rejectType("Reader lock was released"), reason);
+            return cancelReadableInternal(
+                ws.owner orelse return WebStreams.rejectType("Reader lock was released"),
+                reason,
+            );
         }
 
         fail("unsupported WebStream cancel target");
@@ -189,7 +216,12 @@ pub const WebStreamReader = struct {
 
         const rs_col = ws.owner orelse return Flow.throwError("TypeError", "BYOB request is detached");
         const rs = rs_col.data.web_stream.?;
-        const n: usize = if (comptime with_new_view) (WebStreams.viewMutSlice(arg) orelse return Flow.throwError("TypeError", "view must be an ArrayBufferView")).len else blk: {
+        const n: usize = if (comptime with_new_view)
+            (WebStreams.viewMutSlice(arg) orelse return Flow.throwError(
+                "TypeError",
+                "view must be an ArrayBufferView",
+            )).len
+        else blk: {
             const raw = NumberBuiltin.toNumber(arg);
             if (!std.math.isFinite(raw) or raw < 0.0 or @trunc(raw) != raw) {
                 return Flow.throwError("RangeError", "bytesWritten must be a non-negative integer");
@@ -216,11 +248,20 @@ pub const WebStreamReader = struct {
             if (!rs.r_close_requested) {
                 return Flow.throwError("TypeError", "Response byteLength must be greater than 0");
             }
-        } else if (n > WebStreams.viewMutSlice(head.view).?.len or (!with_new_view and n % WebStreams.viewElemSize(head.view) != 0)) return Flow.throwError("RangeError", "Response byteLength is out of range or misaligned");
+        } else if (n > WebStreams.viewMutSlice(head.view).?.len or (!with_new_view and
+            n % WebStreams.viewElemSize(head.view) != 0)) return Flow.throwError(
+            "RangeError",
+            "Response byteLength is out of range or misaligned",
+        );
         const req = rs.r_byob_reqs.orderedRemove(0);
         ws.byob_responded = true;
         ws.byob_view.replace(.undef);
-        const out_v = if (n == 0 and req.is_auto) V.undef else if (comptime with_new_view) arg.read() else WebStreams.makeSubView(req.view, n);
+        const out_v = if (n == 0 and req.is_auto)
+            V.undef
+        else if (comptime with_new_view)
+            arg.read()
+        else
+            WebStreams.makeSubView(req.view, n);
         PromiseBuiltin.resolvePromise(req.promise, WebStreams.makeReadResult(out_v, n == 0));
         req.view.drop();
         req.promise.drop();
@@ -232,7 +273,8 @@ pub const WebStreamReader = struct {
 
     fn byobRead(reader: *WebStreamObj, view_arg: V) V {
         const rs_col = reader.owner orelse return WebStreams.rejectType("Reader lock was released");
-        const dst = WebStreams.viewMutSlice(view_arg) orelse return WebStreams.rejectType("view must be an ArrayBufferView");
+        const dst = WebStreams.viewMutSlice(view_arg) orelse
+            return WebStreams.rejectType("view must be an ArrayBufferView");
         if (dst.len == 0) return WebStreams.rejectType("view must have a non-zero byteLength");
         const rs = rs_col.data.web_stream.?;
         if (rs.r_state == .errored) return WebStreams.rejectedPromise(rs.r_error.read());
@@ -263,7 +305,10 @@ pub const WebStreamReader = struct {
         }
 
         const p = Collection.makePromise();
-        rs.r_byob_reqs.append(allocator, .{ .view = view_arg.read(), .promise = p.read().asCol() }) catch @panic("out of memory");
+        rs.r_byob_reqs.append(
+            allocator,
+            .{ .view = view_arg.read(), .promise = p.read().asCol() },
+        ) catch @panic("out of memory");
         WebStreams.callPullIfNeeded(rs_col);
         return p;
     }
@@ -283,7 +328,10 @@ pub const WebStreamReader = struct {
         const p = Collection.makePromise();
         if (rs.r_is_bytes and rs.r_auto_alloc > 0) {
             const auto_v = BufferBuiltin.uint8New(&.{num(@floatFromInt(rs.r_auto_alloc))});
-            rs.r_byob_reqs.append(allocator, .{ .view = auto_v, .promise = p.read().asCol(), .is_auto = true }) catch @panic("out of memory");
+            rs.r_byob_reqs.append(
+                allocator,
+                .{ .view = auto_v, .promise = p.read().asCol(), .is_auto = true },
+            ) catch @panic("out of memory");
         } else rs.r_read_reqs.append(allocator, p.read().asCol()) catch @panic("out of memory");
         WebStreams.callPullIfNeeded(rs_col);
         return p;

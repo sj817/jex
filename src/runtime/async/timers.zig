@@ -156,7 +156,10 @@ pub const EventLoop = struct {
             const l = i * 2 + 1;
             if (l >= n) break;
             const r = l + 1;
-            const best = if (r < n and timerLess(timers.items[r], timers.items[l])) r else l;
+            const best = if (r < n and timerLess(timers.items[r], timers.items[l]))
+                r
+            else
+                l;
             if (!timerLess(timers.items[best], timers.items[i])) break;
             heapSwap(i, best);
             i = best;
@@ -230,7 +233,10 @@ pub const EventLoop = struct {
             .repeat = repeat,
             .refed = refed,
             .can_refresh = can_refresh,
-            .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null,
+            .als_ctx = if (comptime feat.als_diag)
+                AsyncLocalRuntime.capture()
+            else
+                null,
         });
         return id;
     }
@@ -322,7 +328,8 @@ pub const EventLoop = struct {
     }
 
     fn pickDueTimer(now: i96) ?usize {
-        return if (timers.items.len > 0 and timers.items[0].due_ns <= now) 0 else null;
+        if (timers.items.len > 0 and timers.items[0].due_ns <= now) return 0;
+        return null;
     }
 
     fn finishTimerFire(timer_id: u64) void {
@@ -370,7 +377,10 @@ pub const EventLoop = struct {
             }
 
             {
-                const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(snap) else null;
+                const prev_ctx = if (comptime feat.als_diag)
+                    AsyncLocalRuntime.enter(snap)
+                else
+                    null;
                 defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
                 defer cb.drop();
                 cb.asCall().call(call_args).drop();

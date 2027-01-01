@@ -71,12 +71,22 @@ pub const NodeOsExtra = struct {
 
         extern "kernel32" fn LoadLibraryA(lpLibFileName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
         extern "kernel32" fn FreeLibrary(hLibModule: *anyopaque) callconv(.winapi) i32;
-        extern "kernel32" fn GetProcAddress(hModule: *anyopaque, lpProcName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
+        extern "kernel32" fn GetProcAddress(
+            hModule: *anyopaque,
+            lpProcName: [*:0]const u8,
+        ) callconv(.winapi) ?*anyopaque;
         extern "kernel32" fn GetCurrentProcess() callconv(.winapi) *anyopaque;
-        extern "kernel32" fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) callconv(.winapi) ?*anyopaque;
+        extern "kernel32" fn OpenProcess(
+            dwDesiredAccess: u32,
+            bInheritHandle: i32,
+            dwProcessId: u32,
+        ) callconv(.winapi) ?*anyopaque;
         extern "kernel32" fn CloseHandle(hObject: *anyopaque) callconv(.winapi) i32;
         extern "kernel32" fn GetPriorityClass(hProcess: *anyopaque) callconv(.winapi) u32;
-        extern "kernel32" fn SetPriorityClass(hProcess: *anyopaque, dwPriorityClass: u32) callconv(.winapi) i32;
+        extern "kernel32" fn SetPriorityClass(
+            hProcess: *anyopaque,
+            dwPriorityClass: u32,
+        ) callconv(.winapi) i32;
         extern "kernel32" fn GetLastError() callconv(.winapi) u32;
     } else struct {};
 
@@ -86,11 +96,20 @@ pub const NodeOsExtra = struct {
     };
 
     fn formatIpv4(bytes: [4]u8, buf: *[32]u8) []const u8 {
-        return std.fmt.bufPrint(buf, "{d}.{d}.{d}.{d}", .{ bytes[0], bytes[1], bytes[2], bytes[3] }) catch unreachable;
+        return std.fmt.bufPrint(buf, "{d}.{d}.{d}.{d}", .{ bytes[0], bytes[1], bytes[2], bytes[3] }) catch
+            unreachable;
     }
 
     fn formatIpv4Mask(prefix: u8, buf: *[32]u8) []const u8 {
-        const mask: u32 = if (prefix == 0) 0 else if (prefix >= 32) 0xFFFFFFFF else (~@as(u32, 0)) << @intCast(32 - prefix);
+        const mask: u32 = blk: {
+            if (prefix == 0) {
+                break :blk 0;
+            } else if (prefix >= 32) {
+                break :blk 0xFFFFFFFF;
+            } else {
+                break :blk (~@as(u32, 0)) << @intCast(32 - prefix);
+            }
+        };
 
         return formatIpv4(.{
             @truncate(mask >> 24),
@@ -111,6 +130,7 @@ pub const NodeOsExtra = struct {
                 cur += 1;
                 continue;
             }
+
             const start = cur;
             while (cur < 8 and groups[cur] == 0) cur += 1;
             const run = cur - start;
@@ -119,6 +139,7 @@ pub const NodeOsExtra = struct {
                 best_len = run;
             }
         }
+
         var pos: usize = 0;
         var idx: usize = 0;
         while (idx < 8) {
@@ -129,6 +150,7 @@ pub const NodeOsExtra = struct {
                 idx += best_len;
                 continue;
             }
+
             if (idx > 0 and idx != best_start + best_len) {
                 buf[pos] = ':';
                 pos += 1;
@@ -221,7 +243,14 @@ pub const NodeOsExtra = struct {
 
     fn makeLoopbackFallback() V {
         const lo4 = makeIpv4Entry(.{ 127, 0, 0, 1 }, 8, "00:00:00:00:00:00", true);
-        const lo6 = makeIpv6Entry(.{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }, 128, "00:00:00:00:00:00", true, 0);
+        const lo6 =
+            makeIpv6Entry(
+                .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
+                128,
+                "00:00:00:00:00:00",
+                true,
+                0,
+            );
         return Collection.make(false, &.{
             str("lo"), Collection.make(true, &.{ lo4, lo6 }),
         });
@@ -230,7 +259,8 @@ pub const NodeOsExtra = struct {
     fn collectWinAdapter(adapter: *const IP_ADAPTER_ADDRESSES_LH, buckets: *std.ArrayList(IfaceBucket)) void {
         if (adapter.OperStatus != 1) return;
         const name_owned: []u8 = if (adapter.FriendlyName) |wn|
-            std.unicode.wtf16LeToWtf8Alloc(allocator, std.mem.span(wn)) catch allocator.dupe(u8, "interface") catch @panic("out of memory")
+            std.unicode.wtf16LeToWtf8Alloc(allocator, std.mem.span(wn)) catch
+                allocator.dupe(u8, "interface") catch @panic("out of memory")
         else
             allocator.dupe(u8, "interface") catch @panic("out of memory");
         defer allocator.free(name_owned);
@@ -245,12 +275,20 @@ pub const NodeOsExtra = struct {
             const family = std.mem.readInt(u16, sa_ptr[0..2], .little);
             if (family == 2 and sa_len >= 8) {
                 const ip = [4]u8{ sa_ptr[4], sa_ptr[5], sa_ptr[6], sa_ptr[7] };
-                appendBucketAddr(buckets, name_owned, makeIpv4Entry(ip, uaddr.OnLinkPrefixLength, mac, internal));
+                appendBucketAddr(
+                    buckets,
+                    name_owned,
+                    makeIpv4Entry(ip, uaddr.OnLinkPrefixLength, mac, internal),
+                );
             } else if (family == 23 and sa_len >= 28) {
                 var ip6: [16]u8 = undefined;
                 @memcpy(&ip6, sa_ptr[8..24]);
                 const scope_id = std.mem.readInt(u32, sa_ptr[24..28], .little);
-                appendBucketAddr(buckets, name_owned, makeIpv6Entry(ip6, uaddr.OnLinkPrefixLength, mac, internal, scope_id));
+                appendBucketAddr(
+                    buckets,
+                    name_owned,
+                    makeIpv6Entry(ip6, uaddr.OnLinkPrefixLength, mac, internal, scope_id),
+                );
             }
         }
     }
@@ -258,7 +296,8 @@ pub const NodeOsExtra = struct {
     fn networkInterfacesWin() V {
         const lib = WinOsExtra.LoadLibraryA("iphlpapi.dll") orelse return makeLoopbackFallback();
         defer _ = WinOsExtra.FreeLibrary(lib);
-        const raw_fn = WinOsExtra.GetProcAddress(lib, "GetAdaptersAddresses") orelse return makeLoopbackFallback();
+        const raw_fn = WinOsExtra.GetProcAddress(lib, "GetAdaptersAddresses") orelse
+            return makeLoopbackFallback();
         const get_adapters: WinOsExtra.GetAdaptersFn = @ptrCast(@alignCast(raw_fn));
         var buf_len: u32 = 16384;
         var storage: []u64 = &.{};
@@ -277,7 +316,8 @@ pub const NodeOsExtra = struct {
         if (!ok or storage.len == 0) return makeLoopbackFallback();
         var buckets: std.ArrayList(IfaceBucket) = .empty;
         defer buckets.deinit(allocator);
-        var cur: ?*const IP_ADAPTER_ADDRESSES_LH = @as(*const IP_ADAPTER_ADDRESSES_LH, @ptrCast(storage.ptr));
+        var cur: ?*const IP_ADAPTER_ADDRESSES_LH =
+            @as(*const IP_ADAPTER_ADDRESSES_LH, @ptrCast(storage.ptr));
         while (cur) |adapter| : (cur = adapter.Next) collectWinAdapter(adapter, &buckets);
         if (buckets.items.len == 0) return makeLoopbackFallback();
         var pack: Pack = .{};
@@ -299,11 +339,23 @@ pub const NodeOsExtra = struct {
     fn parsePid(v: V) ?i32 {
         if (v.isUndef()) return 0;
         if (!v.isNum()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"pid\" argument must be of type number");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"pid\" argument must be of type number",
+            );
             return null;
         }
-        if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < -2_147_483_648.0 or v.asNum() > 2_147_483_647.0) {
-            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"pid\" is out of range");
+        if (!std.math.isFinite(v.asNum()) or
+            @trunc(v.asNum()) != v.asNum() or
+            v.asNum() < -2_147_483_648.0 or
+            v.asNum() > 2_147_483_647.0)
+        {
+            _ = RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"pid\" is out of range",
+            );
             return null;
         }
         return @intFromFloat(v.asNum());
@@ -311,7 +363,8 @@ pub const NodeOsExtra = struct {
 
     fn throwWinPrioErr(code: u32, op: []const u8) V {
         const err_code: []const u8 = if (code == 5) "EACCES" else "ESRCH";
-        const msg = std.fmt.allocPrint(allocator, "{s}: {s} failed", .{ err_code, op }) catch @panic("out of memory");
+        const msg = std.fmt.allocPrint(allocator, "{s}: {s} failed", .{ err_code, op }) catch
+            @panic("out of memory");
         const value = Collection.make(false, &.{
             str("name"),    str("Error"),
             str("message"), String.adopt(msg),
@@ -366,10 +419,22 @@ pub const NodeOsExtra = struct {
         const prio_v: V = if (a1.isUndef()) a0 else a1;
         const pid = parsePid(pid_v) orelse return .undef;
         if (!prio_v.isNum()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"priority\" argument must be of type number");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"priority\" argument must be of type number",
+            );
         }
-        if (!std.math.isFinite(prio_v.asNum()) or @trunc(prio_v.asNum()) != prio_v.asNum() or prio_v.asNum() < -20.0 or prio_v.asNum() > 19.0) {
-            return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"priority\" is out of range. It must be >= -20 and <= 19");
+        if (!std.math.isFinite(prio_v.asNum()) or
+            @trunc(prio_v.asNum()) != prio_v.asNum() or
+            prio_v.asNum() < -20.0 or
+            prio_v.asNum() > 19.0)
+        {
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"priority\" is out of range. It must be >= -20 and <= 19",
+            );
         }
         const prio: i32 = @intFromFloat(prio_v.asNum());
         if (builtin.os.tag == .windows) {

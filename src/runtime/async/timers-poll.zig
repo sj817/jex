@@ -99,7 +99,9 @@ pub const EventLoopPoll = struct {
             return;
         }
 
-        const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromNanoseconds(wait_ns), .clock = .awake } };
+        const timeout: std.Io.Timeout = .{
+            .duration = .{ .raw = .fromNanoseconds(wait_ns), .clock = .awake },
+        };
         global_io.futexWaitTimeout(u32, &wake_state.raw, 1, timeout) catch {};
         _ = wake_state.swap(0, .seq_cst);
     }
@@ -126,7 +128,11 @@ pub const EventLoopPoll = struct {
         }
 
         if (comptime feat.tls) {
-            if (TlsRuntime.hasActive() or (if (comptime feat.mbedtls) NodeTlsServer.hasPending() else false)) {
+            const tls_srv = if (comptime feat.mbedtls)
+                NodeTlsServer.hasPending()
+            else
+                false;
+            if (TlsRuntime.hasActive() or tls_srv) {
                 return true;
             }
         }
@@ -149,7 +155,9 @@ pub const EventLoopPoll = struct {
         }
 
         if (comptime feat.net) {
-            if (NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive() or DnsRecordRuntime.hasActive()) {
+            if (NetRuntime.hasActive() or DgramRuntime.hasActive() or
+                DnsRuntime.hasActive() or DnsRecordRuntime.hasActive())
+            {
                 return true;
             }
         }
@@ -317,18 +325,36 @@ pub const EventLoopPoll = struct {
             const ran_imms = EventLoop.runImmediatesPhase();
             if (process_exiting or pending != null) break;
             purgeCancelled();
-            if (ran_timers or ran_imms or Microtasks.hasPending() or EventLoop.immediates.items.len > 0 or RtHelpers.hasPendingCalls()) {
+            if (ran_timers or ran_imms or Microtasks.hasPending() or
+                EventLoop.immediates.items.len > 0 or RtHelpers.hasPendingCalls())
+            {
                 just_did_work = true;
                 continue;
             }
 
             if ((comptime feat.http_node) and HttpServerRuntime.hasActive()) {
                 just_did_work = false;
-                const other_io = (if (comptime feat.http_node) HttpClientRuntime.hasActive() else false) or (if (comptime feat.fetch) FetchRuntime.hasActive() else false) or hasPollingNetworkWork();
-                var cap_ms: i32 = if (HttpServerRuntime.hasPendingPipeline()) 0 else if (hasUnwakedPollWork()) 5 else if (other_io) 20 else 50;
+                const http_act = if (comptime feat.http_node)
+                    HttpClientRuntime.hasActive()
+                else
+                    false;
+                const fetch_act = if (comptime feat.fetch)
+                    FetchRuntime.hasActive()
+                else
+                    false;
+                const other_io = http_act or fetch_act or hasPollingNetworkWork();
+                var cap_ms: i32 = 50;
+                if (HttpServerRuntime.hasPendingPipeline()) {
+                    cap_ms = 0;
+                } else if (hasUnwakedPollWork()) {
+                    cap_ms = 5;
+                } else if (other_io) {
+                    cap_ms = 20;
+                }
                 if (EventLoop.nextWaitNs()) |wait_ns| {
                     if (wait_ns <= 0) cap_ms = 0 else {
-                        const t_ms: i32 = @intCast(@min(@divTrunc(wait_ns + std.time.ns_per_ms - 1, std.time.ns_per_ms), @as(i96, cap_ms)));
+                        const raw_ms = @divTrunc(wait_ns + std.time.ns_per_ms - 1, std.time.ns_per_ms);
+                        const t_ms: i32 = @intCast(@min(raw_ms, @as(i96, cap_ms)));
                         cap_ms = t_ms;
                     }
                 }
@@ -345,7 +371,12 @@ pub const EventLoopPoll = struct {
 
             const allow_spin = just_did_work and hasFastWakeIo();
             just_did_work = false;
-            const wait_cap: i96 = if (hasUnwakedPollWork()) 5 * std.time.ns_per_ms else if (hasPollingNetworkWork()) 20 * std.time.ns_per_ms else 50 * std.time.ns_per_ms;
+            const wait_cap: i96 = if (hasUnwakedPollWork())
+                5 * std.time.ns_per_ms
+            else if (hasPollingNetworkWork())
+                20 * std.time.ns_per_ms
+            else
+                50 * std.time.ns_per_ms;
             if (EventLoop.nextWaitNs()) |wait_ns| {
                 if (wait_ns > 0) waitForWork(@intCast(@min(wait_ns, wait_cap)), allow_spin);
             } else if (hasNetworkWork()) waitForWork(@intCast(wait_cap), allow_spin);
@@ -366,8 +397,21 @@ pub const EventLoopPoll = struct {
 
         const id = EventLoop.next_imm_id;
         EventLoop.next_imm_id += 1;
-        const extra = if (args.len > 1) EventLoop.copyArgs(args[1..]) else EventLoop.copyArgs(&.{});
-        EventLoop.immediates.append(allocator, .{ .id = id, .callback = cb.read(), .args = extra, .refed = refed, .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null }) catch @panic("out of memory");
+        const extra = if (args.len > 1)
+            EventLoop.copyArgs(args[1..])
+        else
+            EventLoop.copyArgs(&.{});
+        const als_ctx = if (comptime feat.als_diag)
+            AsyncLocalRuntime.capture()
+        else
+            null;
+        EventLoop.immediates.append(allocator, .{
+            .id = id,
+            .callback = cb.read(),
+            .args = extra,
+            .refed = refed,
+            .als_ctx = als_ctx,
+        }) catch @panic("out of memory");
         return id;
     }
 
@@ -435,7 +479,10 @@ pub const EventLoopPoll = struct {
             defer allocator.free(call_args);
             defer if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(snap);
             {
-                const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(snap) else null;
+                const prev_ctx = if (comptime feat.als_diag)
+                    AsyncLocalRuntime.enter(snap)
+                else
+                    null;
                 defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
                 defer cb.drop();
                 cb.asCall().call(call_args).drop();

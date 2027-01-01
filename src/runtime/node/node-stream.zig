@@ -30,7 +30,8 @@ pub const NodeStream = struct {
     const ChunkBuf = struct { val: V, enc: BufferEncoding };
 
     fn makeCodeError(name: []const u8, code: []const u8, msg: []const u8) V {
-        const value = Collection.make(false, &.{ str("name"), str(name), str("message"), str(msg), str("code"), str(code) });
+        const value =
+            Collection.make(false, &.{ str("name"), str(name), str("message"), str(msg), str("code"), str(code) });
         value.asCol().is_error = true;
 
         return value;
@@ -92,17 +93,24 @@ pub const NodeStream = struct {
             };
         }
         if (BinaryViews.extractBytes(chunk)) |raw| {
-            const enc: BufferEncoding = if (enc_arg.isUndef() or enc_arg.isNil()) .utf8 else (BufferBuiltin.parseEncoding(enc_arg) orelse {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
+            const enc: BufferEncoding = enc_blk: {
+                if (enc_arg.isUndef() or enc_arg.isNil()) break :enc_blk .utf8;
+                break :enc_blk BufferBuiltin.parseEncoding(enc_arg) orelse {
+                    _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
 
-                return null;
-            });
+                    return null;
+                };
+            };
             return .{
                 .val = BufferBuiltin.makeFromRaw(allocator.dupe(u8, raw) catch @panic("out of memory"), true),
                 .enc = enc,
             };
         }
-        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
+        _ = RtHelpers.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array",
+        );
         return null;
     }
 
@@ -164,7 +172,11 @@ pub const NodeStream = struct {
             return StreamWebInterop.readableFromAsyncOpts(src, Builtins.arg(args, 1), true);
         }
         if (!Iterator.canIterate(src)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"iterable\" argument must be an instance of Iterable");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"iterable\" argument must be an instance of Iterable",
+            );
         }
         const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
         s.* = .{ .role = .readable };
@@ -190,7 +202,14 @@ pub const NodeStream = struct {
                     return .undef;
                 };
                 item.drop();
-                if (conv.val.asCol().data.bytes.?.len == 0) conv.val.drop() else s.read_queue.append(allocator, conv.val) catch @panic("out of memory");
+                if (conv.val.asCol().data.bytes.?.len == 0) {
+                    conv.val.drop();
+                } else {
+                    s.read_queue.append(
+                        allocator,
+                        conv.val,
+                    ) catch @panic("out of memory");
+                }
             }
         }
         s.push_eof = true;
@@ -230,7 +249,12 @@ pub const NodeStream = struct {
         }
         if (snap.items.len == 0) {
             if (eq(u8, ev_name, "error")) {
-                pending = if (borrowed_args.len > 0 and !borrowed_args[0].isUndef()) borrowed_args[0].read() else Flow.makeNamedError("Error", str("Unhandled error"));
+                pending =
+                    if (borrowed_args.len > 0 and
+                    !borrowed_args[0].isUndef()) borrowed_args[0].read() else Flow.makeNamedError(
+                        "Error",
+                        str("Unhandled error"),
+                    );
             }
             return false;
         }
@@ -246,21 +270,31 @@ pub const NodeStream = struct {
         if (comptime eq(u8, name, "emit")) {
             const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
             defer allocator.free(ev_name);
-            return boolean(emitInternal(base.asCol(), ev_name, if (args.len > 1) args[1..] else &.{}));
+            return boolean(emitInternal(
+                base.asCol(),
+                ev_name,
+                if (args.len > 1) args[1..] else &.{},
+            ));
         }
         const s = base.asCol().data.node_stream.?;
-        const is_add = comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
+        const is_add = comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or
+            eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
         const is_rm = comptime eq(u8, name, "off") or eq(u8, name, "removeListener");
         if (comptime is_add or is_rm) {
             const cb = Builtins.arg(args, 1);
             if (!cb.isCall()) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"listener\" argument must be of type function",
+                );
             }
             const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
             defer allocator.free(ev_name);
             if (comptime is_add) {
                 const is_once = comptime eq(u8, name, "once") or eq(u8, name, "prependOnceListener");
-                const is_prep = comptime eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
+                const is_prep = comptime eq(u8, name, "prependListener") or
+                    eq(u8, name, "prependOnceListener");
                 s.insertListener(ev_name, cb, is_once, is_prep);
                 if (eq(u8, ev_name, "data") and s.isReadable() and !s.destroyed) {
                     s.flowing = true;
@@ -307,7 +341,11 @@ pub const NodeStream = struct {
         }
         const filter_cb = if (args.len > 1 and args[1].isCall()) args[1] else null;
         var count: usize = 0;
-        for (s.listeners.items) |item| if (eq(u8, item.ev, ev_name) and (filter_cb == null or V.same(item.cb, filter_cb.?))) {
+        for (s.listeners.items) |item| if (eq(
+            u8,
+            item.ev,
+            ev_name,
+        ) and (filter_cb == null or V.same(item.cb, filter_cb.?))) {
             count += 1;
         };
         return Builtins.size(count);

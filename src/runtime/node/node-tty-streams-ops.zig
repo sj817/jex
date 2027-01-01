@@ -42,6 +42,7 @@ pub const NodeTtyStreamsOps = struct {
         if (fd < 0) {
             return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Invalid file descriptor");
         }
+
         const mode = Builtins.arg(frame.args, 0).truthy();
         if (getBool(frame.receiver, "isTTY")) applyRawMode(fd, mode);
         setField(frame.receiver, "isRaw", boolean(mode));
@@ -53,8 +54,13 @@ pub const NodeTtyStreamsOps = struct {
             fn run(frame: Frame) V {
                 defer Builtins.release(frame.args);
                 setField(frame.receiver, "\x00paused", boolean(is_pause));
-                emitInternal(frame.receiver, if (is_pause) "pause" else "resume", null);
-                return if (pending != null) .undef else frame.receiver.read();
+                const ev_name = if (is_pause) "pause" else "resume";
+                emitInternal(frame.receiver, ev_name, null);
+                if (pending != null) {
+                    return .undef;
+                } else {
+                    return frame.receiver.read();
+                }
             }
         }.run;
     }
@@ -70,6 +76,7 @@ pub const NodeTtyStreamsOps = struct {
             applyRawMode(getFd(frame.receiver), false);
             setField(frame.receiver, "isRaw", boolean(false));
         }
+
         return destroyCommon(frame.receiver, "readable", Builtins.arg(frame.args, 0));
     }
 
@@ -91,7 +98,17 @@ pub const NodeTtyStreamsOps = struct {
     fn getColorDepthFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         const a0 = Builtins.arg(frame.args, 0);
-        const env_obj: ?*Collection = if (a0.isUndef()) null else if (a0.isCol() and a0.asCol().kind == .object) a0.asCol() else return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"env\" argument must be of type object");
+        const env_obj: ?*Collection =
+            if (a0.isUndef())
+                null
+            else if (a0.isCol() and a0.asCol().kind == .object)
+                a0.asCol()
+            else
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"env\" argument must be of type object",
+                );
         return num(@floatFromInt(colorDepth(getBool(frame.receiver, "isTTY"), env_obj)));
     }
 
@@ -105,20 +122,34 @@ pub const NodeTtyStreamsOps = struct {
             env_obj = a0.asCol();
         } else if (!a0.isUndef()) {
             if (!a0.isNum()) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"count\" argument must be of type number");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"count\" argument must be of type number",
+                );
             }
+
             if (!std.math.isFinite(a0.asNum()) or a0.asNum() < 2.0) {
-                return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"count\" is out of range");
+                return RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"count\" is out of range",
+                );
             }
             count = a0.asNum();
             if (!a1.isUndef()) {
                 if (!a1.isCol() or a1.asCol().kind != .object) {
-                    return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"env\" argument must be of type object");
+                    return RtHelpers.throwCodeError(
+                        "TypeError",
+                        "ERR_INVALID_ARG_TYPE",
+                        "The \"env\" argument must be of type object",
+                    );
                 }
                 env_obj = a1.asCol();
             }
         }
-        const max_colors: f64 = @floatFromInt(@as(u64, 1) << @as(u6, @intCast(colorDepth(getBool(frame.receiver, "isTTY"), env_obj))));
+        const max_colors: f64 =
+            @floatFromInt(@as(u64, 1) << @as(u6, @intCast(colorDepth(getBool(frame.receiver, "isTTY"), env_obj))));
         return boolean(max_colors >= count);
     }
 
@@ -136,20 +167,37 @@ pub const NodeTtyStreamsOps = struct {
 
     fn cursorToFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const x_pos = parseCoord(Builtins.arg(frame.args, 0), "The \"x\" argument must be a finite number") orelse return .undef;
+        const x_pos = parseCoord(
+            Builtins.arg(frame.args, 0),
+            "The \"x\" argument must be a finite number",
+        ) orelse
+            return .undef;
         const a1 = Builtins.arg(frame.args, 1);
         var y_opt: ?i64 = null;
         var cb: V = Builtins.arg(frame.args, 2);
-        if (a1.isCall()) cb = a1 else if (!a1.isUndef() and !a1.isNil()) y_opt = parseCoord(a1, "The \"y\" argument must be a finite number") orelse return .undef;
+        if (a1.isCall()) {
+            cb = a1;
+        } else if (!a1.isUndef() and !a1.isNil()) {
+            y_opt = parseCoord(a1, "The \"y\" argument must be a finite number") orelse
+                return .undef;
+        }
         var buf: [64]u8 = undefined;
-        const seq = if (y_opt) |y_pos| std.fmt.bufPrint(&buf, "\x1b[{d};{d}H", .{ y_pos + 1, x_pos + 1 }) catch unreachable else std.fmt.bufPrint(&buf, "\x1b[{d}G", .{x_pos + 1}) catch unreachable;
+        const seq =
+            if (y_opt) |y_pos|
+                std.fmt.bufPrint(&buf, "\x1b[{d};{d}H", .{ y_pos + 1, x_pos + 1 }) catch unreachable
+            else
+                std.fmt.bufPrint(&buf, "\x1b[{d}G", .{x_pos + 1}) catch unreachable;
         return writeAnsi(frame.receiver, seq, cb);
     }
 
     fn toDelta(v: V) i64 {
         if (v.isUndef() or v.isNil()) return 0;
         const n = NumberBuiltin.toNumber(v);
-        return if (std.math.isFinite(n)) @intFromFloat(@max(@min(@trunc(n), 2147483647.0), -2147483647.0)) else 0;
+        if (std.math.isFinite(n)) {
+            return @intFromFloat(@max(@min(@trunc(n), 2147483647.0), -2147483647.0));
+        } else {
+            return 0;
+        }
     }
 
     fn moveCursorFn(frame: Frame) V {
@@ -158,16 +206,33 @@ pub const NodeTtyStreamsOps = struct {
         const dy = toDelta(Builtins.arg(frame.args, 1));
         var buf: [64]u8 = undefined;
         var pos: usize = 0;
-        if (dx > 0) pos += (std.fmt.bufPrint(buf[pos..], "\x1b[{d}C", .{dx}) catch unreachable).len else if (dx < 0) pos += (std.fmt.bufPrint(buf[pos..], "\x1b[{d}D", .{-dx}) catch unreachable).len;
-        if (dy > 0) pos += (std.fmt.bufPrint(buf[pos..], "\x1b[{d}B", .{dy}) catch unreachable).len else if (dy < 0) pos += (std.fmt.bufPrint(buf[pos..], "\x1b[{d}A", .{-dy}) catch unreachable).len;
+        if (dx > 0) {
+            pos += (std.fmt.bufPrint(buf[pos..], "\x1b[{d}C", .{dx}) catch unreachable).len;
+        } else if (dx < 0) pos += (std.fmt.bufPrint(buf[pos..], "\x1b[{d}D", .{-dx}) catch unreachable).len;
+        if (dy > 0) {
+            pos += (std.fmt.bufPrint(buf[pos..], "\x1b[{d}B", .{dy}) catch unreachable).len;
+        } else if (dy < 0) pos += (std.fmt.bufPrint(buf[pos..], "\x1b[{d}A", .{-dy}) catch unreachable).len;
         return writeAnsi(frame.receiver, buf[0..pos], Builtins.arg(frame.args, 2));
     }
 
     fn clearLineFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         const dv = Builtins.arg(frame.args, 0);
-        const dir = if (dv.isUndef() or dv.isNil()) @as(f64, 0.0) else NumberBuiltin.toNumber(dv);
-        return writeAnsi(frame.receiver, if (dir < 0.0) "\x1b[1K" else if (dir > 0.0) "\x1b[0K" else "\x1b[2K", Builtins.arg(frame.args, 1));
+        const dir =
+            if (dv.isUndef() or dv.isNil())
+                @as(f64, 0.0)
+            else
+                NumberBuiltin.toNumber(dv);
+        return writeAnsi(
+            frame.receiver,
+            if (dir < 0.0)
+                "\x1b[1K"
+            else if (dir > 0.0)
+                "\x1b[0K"
+            else
+                "\x1b[2K",
+            Builtins.arg(frame.args, 1),
+        );
     }
 
     fn clearScreenDownFn(frame: Frame) V {
@@ -187,7 +252,8 @@ pub const NodeTtyStreamsOps = struct {
             if (chunk.isStr()) {
                 if (comptime feat.binary) {
                     if (enc_v.isStr()) {
-                        const enc = BufferBuiltin.parseEncoding(enc_v) orelse return Flow.throwError("TypeError", "Unknown encoding");
+                        const enc = BufferBuiltin.parseEncoding(enc_v) orelse
+                            return Flow.throwError("TypeError", "Unknown encoding");
                         if (enc != .utf8) {
                             owned_bytes = BufferBuiltin.encodeString(chunk.asStr().bytes, enc);
                             break :blk owned_bytes.?;
@@ -200,15 +266,24 @@ pub const NodeTtyStreamsOps = struct {
                 if (chunk.isCol() and chunk.asCol().kind == .bytes) {
                     break :blk chunk.asCol().data.bytes.?.slice();
                 }
-                if (chunk.isCol() and (chunk.asCol().kind == .typed_array or chunk.asCol().kind == .data_view)) {
+                if (chunk.isCol() and
+                    (chunk.asCol().kind == .typed_array or chunk.asCol().kind == .data_view))
+                {
                     if (BinaryViews.extractBytes(chunk)) |b| break :blk b;
                 }
             }
-            return Flow.throwError("TypeError", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
+            return Flow.throwError(
+                "TypeError",
+                "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array",
+            );
         };
         writeRawFd(getFd(frame.receiver), slice);
         if (cb.isCall()) cb.asCall().call(&.{}).drop();
-        return if (pending != null) .undef else boolean(true);
+        if (pending != null) {
+            return .undef;
+        } else {
+            return boolean(true);
+        }
     }
 
     fn statFn(code: *const fn (Frame) V, arity: u16) V {

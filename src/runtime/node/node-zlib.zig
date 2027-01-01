@@ -23,7 +23,8 @@ pub const NodeZlib = struct {
         _ = RtHelpers.throwCodeError(
             "TypeError",
             "ERR_INVALID_ARG_TYPE",
-            "The \"buffer\" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer",
+            "The \"buffer\" argument must be of type string or an instance " ++
+                "of Buffer, TypedArray, DataView, or ArrayBuffer",
         );
 
         return null;
@@ -32,7 +33,11 @@ pub const NodeZlib = struct {
     fn parseCompressOptions(opts_arg: V) ?flate.Compress.Options {
         if (opts_arg.isUndef() or opts_arg.isNil()) return .default;
         if (!opts_arg.isCol() or opts_arg.asCol().kind != .object) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
 
             return null;
         }
@@ -40,7 +45,11 @@ pub const NodeZlib = struct {
         if (slot.*.isUndef()) return .default;
 
         if (!slot.*.isNum()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.level\" property must be of type number");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.level\" property must be of type number",
+            );
             return null;
         }
         const lv = slot.asNum();
@@ -71,7 +80,11 @@ pub const NodeZlib = struct {
         return ((@as(u16, cmf) << 8) | flg) % 31 == 0;
     }
 
-    fn verifyFooter(mode: flate.Container, hasher: flate.Container.Hasher, meta: flate.Container.Metadata) bool {
+    fn verifyFooter(
+        mode: flate.Container,
+        hasher: flate.Container.Hasher,
+        meta: flate.Container.Metadata,
+    ) bool {
         return switch (mode) {
             .raw => true,
             .gzip => hasher.gzip.crc.final() == meta.gzip.crc and hasher.gzip.count == meta.gzip.count,
@@ -99,7 +112,12 @@ pub const NodeZlib = struct {
         return BufferBuiltin.makeFromRaw(bytes, true);
     }
 
-    fn decompressMember(in_reader: *std.Io.Reader, mode: flate.Container, win_buf: []u8, out: *std.ArrayList(u8)) bool {
+    fn decompressMember(
+        in_reader: *std.Io.Reader,
+        mode: flate.Container,
+        win_buf: []u8,
+        out: *std.ArrayList(u8),
+    ) bool {
         const dec = allocator.create(flate.Decompress) catch @panic("out of memory");
         defer allocator.destroy(dec);
         dec.* = flate.Decompress.init(in_reader, mode, win_buf);
@@ -160,10 +178,18 @@ pub const NodeZlib = struct {
         const val_arg = Builtins.arg(args, 1);
         if (!val_arg.isUndef()) {
             if (!val_arg.isNum())
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"value\" argument must be of type number");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"value\" argument must be of type number",
+                );
             const n = val_arg.asNum();
             if (!std.math.isFinite(n) or @trunc(n) != n or n < 0.0 or n > 4294967295.0)
-                return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"value\" is out of range");
+                return RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"value\" is out of range",
+                );
             init_val = @intFromFloat(n);
         }
         var hasher = std.hash.Crc32{ .crc = init_val ^ 0xFFFFFFFF };

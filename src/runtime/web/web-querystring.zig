@@ -32,7 +32,10 @@ pub const NodeQuerystring = struct {
             if (isUnescaped(b)) {
                 out.append(allocator, b) catch @panic("out of memory");
             } else {
-                out.appendSlice(allocator, &.{ '%', hex_upper[b >> 4], hex_upper[b & 0x0F] }) catch @panic("out of memory");
+                out.appendSlice(
+                    allocator,
+                    &.{ '%', hex_upper[b >> 4], hex_upper[b & 0x0F] },
+                ) catch @panic("out of memory");
             }
         }
     }
@@ -72,19 +75,34 @@ pub const NodeQuerystring = struct {
 
         const sep_v = Builtins.arg(args, 1);
         const eq_v = Builtins.arg(args, 2);
-        const sep: []const u8 = if (sep_v.isStr() and sep_v.asStr().bytes.len > 0) sep_v.asStr().bytes else "&";
-        const eq_s: []const u8 = if (eq_v.isStr() and eq_v.asStr().bytes.len > 0) eq_v.asStr().bytes else "=";
+        const sep: []const u8 = if (sep_v.isStr() and sep_v.asStr().bytes.len > 0)
+            sep_v.asStr().bytes
+        else
+            "&";
+        const eq_s: []const u8 = if (eq_v.isStr() and eq_v.asStr().bytes.len > 0)
+            eq_v.asStr().bytes
+        else
+            "=";
         var buckets: std.ArrayList(Bucket) = .empty;
         defer buckets.deinit(allocator);
         const s = input.asStr().bytes;
         var pos: usize = 0;
         while (pos <= s.len) {
-            const end = if (std.mem.indexOf(u8, s[pos..], sep)) |rel| pos + rel else s.len;
+            const end = if (std.mem.indexOf(u8, s[pos..], sep)) |rel|
+                pos + rel
+            else
+                s.len;
             const seg = s[pos..end];
             if (seg.len > 0) {
                 const eq_pos = std.mem.indexOf(u8, seg, eq_s);
-                const k_bytes = SearchParams.decodePercent(if (eq_pos) |idx| seg[0..idx] else seg, true);
-                const v_val = String.adopt(SearchParams.decodePercent(if (eq_pos) |idx| seg[idx + eq_s.len ..] else "", true));
+                const k_bytes = SearchParams.decodePercent(if (eq_pos) |idx|
+                    seg[0..idx]
+                else
+                    seg, true);
+                const v_val = String.adopt(SearchParams.decodePercent(if (eq_pos) |idx|
+                    seg[idx + eq_s.len ..]
+                else
+                    "", true));
                 var found: ?usize = null;
                 for (buckets.items, 0..) |b, bi| if (std.mem.eql(u8, b.key, k_bytes)) {
                     found = bi;
@@ -96,7 +114,10 @@ pub const NodeQuerystring = struct {
                 } else {
                     var list: std.ArrayList(V) = .empty;
                     list.append(allocator, v_val) catch @panic("out of memory");
-                    buckets.append(allocator, .{ .key = k_bytes, .vals = list }) catch @panic("out of memory");
+                    buckets.append(
+                        allocator,
+                        .{ .key = k_bytes, .vals = list },
+                    ) catch @panic("out of memory");
                 }
             }
 
@@ -108,14 +129,24 @@ pub const NodeQuerystring = struct {
         defer pack.free();
         for (buckets.items) |*b| {
             pack.add(String.adopt(b.key));
-            pack.add(if (b.vals.items.len == 1) b.vals.items[0] else Collection.make(true, b.vals.items));
+            pack.add(if (b.vals.items.len == 1)
+                b.vals.items[0]
+            else
+                Collection.make(true, b.vals.items));
             b.vals.deinit(allocator);
         }
 
         return Collection.make(false, pack.values.items);
     }
 
-    fn emitPair(out: *std.ArrayList(u8), emitted: *usize, sep: []const u8, eq_s: []const u8, key: []const u8, val: []const u8) void {
+    fn emitPair(
+        out: *std.ArrayList(u8),
+        emitted: *usize,
+        sep: []const u8,
+        eq_s: []const u8,
+        key: []const u8,
+        val: []const u8,
+    ) void {
         if (emitted.* > 0) out.appendSlice(allocator, sep) catch @panic("out of memory");
         appendEscaped(out, key);
         out.appendSlice(allocator, eq_s) catch @panic("out of memory");
@@ -132,8 +163,14 @@ pub const NodeQuerystring = struct {
 
         const sep_v = Builtins.arg(args, 1);
         const eq_v = Builtins.arg(args, 2);
-        const sep: []const u8 = if (sep_v.isStr() and sep_v.asStr().bytes.len > 0) sep_v.asStr().bytes else "&";
-        const eq_s: []const u8 = if (eq_v.isStr() and eq_v.asStr().bytes.len > 0) eq_v.asStr().bytes else "=";
+        const sep: []const u8 = if (sep_v.isStr() and sep_v.asStr().bytes.len > 0)
+            sep_v.asStr().bytes
+        else
+            "&";
+        const eq_s: []const u8 = if (eq_v.isStr() and eq_v.asStr().bytes.len > 0)
+            eq_v.asStr().bytes
+        else
+            "=";
         const col = obj.asCol();
         var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
         const pairs: []const V = if (col.isDense()) blk: {
@@ -156,7 +193,14 @@ pub const NodeQuerystring = struct {
             const key = pairs[pos].asStr().bytes;
             const val = pairs[pos + 1];
             if (val.isCol() and val.asCol().kind == .array) {
-                for (val.asCol().items) |elem| emitPair(&out, &emitted, sep, eq_s, key, stringifyPrimitive(elem, &buf));
+                for (val.asCol().items) |elem| emitPair(
+                    &out,
+                    &emitted,
+                    sep,
+                    eq_s,
+                    key,
+                    stringifyPrimitive(elem, &buf),
+                );
             } else emitPair(&out, &emitted, sep, eq_s, key, stringifyPrimitive(val, &buf));
         }
 

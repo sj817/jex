@@ -39,16 +39,24 @@ pub const NodeCryptoAsymOps = struct {
     pub fn signOneShot(args: []const V) V {
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
-        const data = extractDataBytes(Builtins.arg(args, 1), "The \"data\" argument must be a string, Buffer, TypedArray, DataView, or ArrayBuffer") orelse return .undef;
+        const data = extractDataBytes(
+            Builtins.arg(args, 1),
+            "The \"data\" argument must be a string, Buffer, TypedArray, DataView, or ArrayBuffer",
+        ) orelse return .undef;
         const key_v = Builtins.arg(args, 2);
         const ieee = parseDsaEncoding(key_v) orelse return .undef;
         const dec = resolvePrivateKey(key_v) orelse return .undef;
         defer allocator.free(dec.raw);
         if (dec.algo == .ed25519) {
             if (!alg_v.isNil() and !alg_v.isUndef()) {
-                return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Ed25519 sign requires null or undefined algorithm");
+                return NodeCrypto.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_VALUE",
+                    "Ed25519 sign requires null or undefined algorithm",
+                );
             }
-            const sig = ed25519Sign(dec.raw[0..64].*, data) orelse return Flow.throwError("Error", "Ed25519 signing failed");
+            const sig = ed25519Sign(dec.raw[0..64].*, data) orelse
+                return Flow.throwError("Error", "Ed25519 signing failed");
             return BufferBuiltin.makeFromRaw(allocator.dupe(u8, &sig) catch @panic("out of memory"), true);
         }
 
@@ -58,10 +66,27 @@ pub const NodeCryptoAsymOps = struct {
             }
         }
         if (dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Key does not support signing");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE",
+                "Key does not support signing",
+            );
         }
-        const hash_algo = (if (alg_v.isStr()) CryptoHasher.parseAlgo(alg_v.asStr().bytes) else null) orelse return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "ECDSA sign requires a digest algorithm");
-        const sig = NodeCryptoEc.signEc(dec.algo, hash_algo, dec.raw, data, ieee) orelse return Flow.throwError("Error", "ECDSA signing failed");
+        const hash_algo = (if (alg_v.isStr())
+            CryptoHasher.parseAlgo(alg_v.asStr().bytes)
+        else
+            null) orelse return NodeCrypto.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_VALUE",
+            "ECDSA sign requires a digest algorithm",
+        );
+        const sig = NodeCryptoEc.signEc(
+            dec.algo,
+            hash_algo,
+            dec.raw,
+            data,
+            ieee,
+        ) orelse return Flow.throwError("Error", "ECDSA signing failed");
 
         return BufferBuiltin.makeFromRaw(sig, true);
     }
@@ -69,17 +94,30 @@ pub const NodeCryptoAsymOps = struct {
     pub fn verifyOneShot(args: []const V) V {
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
-        const data = extractDataBytes(Builtins.arg(args, 1), "The \"data\" argument must be a string, Buffer, TypedArray, DataView, or ArrayBuffer") orelse return .undef;
+        const data = extractDataBytes(
+            Builtins.arg(args, 1),
+            "The \"data\" argument must be a string, Buffer, TypedArray, DataView, or ArrayBuffer",
+        ) orelse return .undef;
         const key_v = Builtins.arg(args, 2);
         const ieee = parseDsaEncoding(key_v) orelse return .undef;
         const dec = resolvePublicKey(key_v) orelse return .undef;
         defer allocator.free(dec.raw);
         const sig_bytes = BinaryViews.extractBytes(Builtins.arg(args, 3)) orelse
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"signature\" argument must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                ("The \"signature\" argument must be an instance of " ++
+                    // keep wrap
+                    "Buffer, TypedArray, DataView, or ArrayBuffer"),
+            );
 
         if (dec.algo == .ed25519) {
             if (!alg_v.isNil() and !alg_v.isUndef()) {
-                return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Ed25519 verify requires null or undefined algorithm");
+                return NodeCrypto.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_VALUE",
+                    "Ed25519 verify requires null or undefined algorithm",
+                );
             }
             return boolean(ed25519Verify(dec.raw[0..32].*, sig_bytes, data));
         }
@@ -90,9 +128,20 @@ pub const NodeCryptoAsymOps = struct {
         }
 
         if (dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Key does not support verification");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE",
+                "Key does not support verification",
+            );
         }
-        const hash_algo = (if (alg_v.isStr()) CryptoHasher.parseAlgo(alg_v.asStr().bytes) else null) orelse return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "ECDSA verify requires a digest algorithm");
+        const hash_algo = (if (alg_v.isStr())
+            CryptoHasher.parseAlgo(alg_v.asStr().bytes)
+        else
+            null) orelse return NodeCrypto.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_VALUE",
+            "ECDSA verify requires a digest algorithm",
+        );
         return boolean(NodeCryptoEc.verifyEc(dec.algo, hash_algo, dec.raw, sig_bytes, data, ieee));
     }
 
@@ -129,9 +178,18 @@ pub const NodeCryptoAsymOps = struct {
                 str("hash"),   Collection.make(false, &.{ str("name"), str(webHashName(k.hash_algo.?)) }),
                 str("length"), num(@floatFromInt(k.raw.len * 8)),
             }),
-            .aes_gcm => Collection.make(false, &.{ str("name"), str("AES-GCM"), str("length"), num(@floatFromInt(k.aes_bits)) }),
-            .aes_cbc => Collection.make(false, &.{ str("name"), str("AES-CBC"), str("length"), num(@floatFromInt(k.aes_bits)) }),
-            .aes_ctr => Collection.make(false, &.{ str("name"), str("AES-CTR"), str("length"), num(@floatFromInt(k.aes_bits)) }),
+            .aes_gcm => Collection.make(
+                false,
+                &.{ str("name"), str("AES-GCM"), str("length"), num(@floatFromInt(k.aes_bits)) },
+            ),
+            .aes_cbc => Collection.make(
+                false,
+                &.{ str("name"), str("AES-CBC"), str("length"), num(@floatFromInt(k.aes_bits)) },
+            ),
+            .aes_ctr => Collection.make(
+                false,
+                &.{ str("name"), str("AES-CTR"), str("length"), num(@floatFromInt(k.aes_bits)) },
+            ),
             .ed25519 => Collection.make(false, &.{ str("name"), str("Ed25519") }),
             .ecdsa_p256, .ecdsa_p384, .ecdh_p256, .ecdh_p384, .x25519 => NodeCryptoEc.webAlgorithm(k),
             .hkdf => Collection.make(false, &.{ str("name"), str("HKDF") }),
@@ -151,16 +209,34 @@ pub const NodeCryptoAsymOps = struct {
         };
         if (eq(u8, name, "type")) return str(type_name);
         if (!k.is_web_key) {
-            if (eq(u8, name, "asymmetricKeyType")) return if (k.algo == .rsa) str("rsa") else if (k.algo == .rsa_pss) str("rsa-pss") else if (NodeCryptoEc.nodeAsymKeyType(k.algo)) |t| str(t) else .undef;
+            if (eq(u8, name, "asymmetricKeyType")) {
+                if (k.algo == .rsa) {
+                    return str("rsa");
+                } else if (k.algo == .rsa_pss) {
+                    return str("rsa-pss");
+                } else if (NodeCryptoEc.nodeAsymKeyType(k.algo)) |t| {
+                    return str(t);
+                } else {
+                    return .undef;
+                }
+            }
             if (eq(u8, name, "asymmetricKeyDetails")) {
                 if (comptime feat.mbedtls) {
                     if (k.algo == .rsa or k.algo == .rsa_pss) {
                         return NodeCryptoRsa.keyDetails(k);
                     }
                 }
-                return if (k.key_type != .secret) NodeCryptoEc.nodeAsymKeyDetails(k) else .undef;
+                if (k.key_type != .secret) {
+                    return NodeCryptoEc.nodeAsymKeyDetails(k);
+                }
+                return .undef;
             }
-            if (eq(u8, name, "symmetricKeySize")) return if (k.key_type == .secret) Builtins.size(k.raw.len) else .undef;
+            if (eq(u8, name, "symmetricKeySize")) {
+                if (k.key_type == .secret) {
+                    return Builtins.size(k.raw.len);
+                }
+                return .undef;
+            }
             if (eq(u8, name, "export")) {
                 return V.makeCall(.{ .code = keyExportFn, .arity = 0, .named = 0, .env = null });
             }
@@ -205,18 +281,24 @@ pub const NodeCryptoAsymOps = struct {
             if (k.is_web_key) {
                 return Flow.throwError("TypeError", "CryptoKey does not support export()");
             }
+
             if (k.key_type == .secret)
-                return BufferBuiltin.makeFromRaw(allocator.dupe(u8, k.raw) catch @panic("out of memory"), true);
+                return BufferBuiltin.makeFromRaw(
+                    allocator.dupe(u8, k.raw) catch @panic("out of memory"),
+                    true,
+                );
             const is_priv = k.key_type == .private;
             if (comptime feat.mbedtls) {
                 if (k.algo == .rsa or k.algo == .rsa_pss) {
                     return NodeCryptoRsa.exportKeyObject(k, Builtins.arg(args, 0));
                 }
             }
+
             const fmt = parseExportOpt(Builtins.arg(args, 0), is_priv) orelse return .undef;
             if (NodeCryptoEc.isEcOrX25519(k.algo)) {
                 return NodeCryptoEc.encodeKey(k.algo, k.raw, is_priv, fmt);
             }
+
             return encodeEd25519Key(k.raw, is_priv, fmt);
         }
         fail("unsupported CryptoKey method");

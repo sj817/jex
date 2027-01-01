@@ -37,7 +37,10 @@ pub const WebCompression = struct {
         defer Builtins.release(frame.args);
         const chunk = Builtins.arg(frame.args, 0);
         const bytes = BinaryViews.extractBytes(chunk) orelse
-            return Flow.throwError("TypeError", "The provided value is not of type '(ArrayBuffer or ArrayBufferView)'");
+            return Flow.throwError(
+                "TypeError",
+                "The provided value is not of type '(ArrayBuffer or ArrayBufferView)'",
+            );
         if (bytes.len == 0) return .undef;
         const copy = allocator.dupe(u8, bytes) catch @panic("out of memory");
         const buf_v = BufferBuiltin.makeFromRaw(copy, false);
@@ -69,7 +72,11 @@ pub const WebCompression = struct {
         if (comptime is_decompress) {
             if (combined.asCol().data.bytes.?.len == 0) {
                 combined.drop();
-                return RtHelpers.throwCodeError("TypeError", "Z_BUF_ERROR", "Unexpected end of compressed data");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "Z_BUF_ERROR",
+                    "Unexpected end of compressed data",
+                );
             }
         }
 
@@ -112,7 +119,11 @@ pub const WebCompression = struct {
         if (!use_arc) fail("Web Streams require ARC");
         defer Builtins.release(args);
         const container = parseFormat(Builtins.arg(args, 0)) orelse
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Unsupported compression format");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "Unsupported compression format",
+            );
         const rs = WebStreamObj.create(.readable);
         rs.r_started = true;
         const rs_v = Collection.makeWebStream(rs);
@@ -131,7 +142,10 @@ pub const WebCompression = struct {
         const flush_fn = Callable.make(flush_cb, 1, 0, &.{chunks.read()});
         defer flush_fn.drop();
         WebStreamOps.attachTransformHooks(ws, rs_v.asCol(), xform_fn, flush_fn);
-        const ts = WebStreamObj.create(if (is_decompress) .decompression else .compression);
+        const ts = WebStreamObj.create(if (is_decompress)
+            .decompression
+        else
+            .compression);
         ts.t_readable = rs_v.asCol();
         ts.t_writable = ws_v.asCol();
         return Collection.makeWebStream(ts);

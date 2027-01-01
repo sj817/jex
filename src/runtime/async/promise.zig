@@ -32,7 +32,10 @@ pub const ResolverPool = struct {
     fn alloc(p: *Collection) [2]V {
         const gen = next_gen;
         next_gen = if (next_gen == no_slot) 1 else next_gen + 1;
-        const i = if (free_head != no_slot) free_head else @as(u32, @intCast(slots.items.len));
+        const i = if (free_head != no_slot)
+            free_head
+        else
+            @as(u32, @intCast(slots.items.len));
         if (free_head != no_slot) {
             free_head = slots.items[i].next;
         } else {
@@ -45,7 +48,8 @@ pub const ResolverPool = struct {
     }
 
     fn take(i: u32, gen: u32) ?*Collection {
-        const p = if (i < slots.items.len and slots.items[i].gen == gen) slots.items[i].p orelse return null else return null;
+        if (i >= slots.items.len or slots.items[i].gen != gen) return null;
+        const p = slots.items[i].p orelse return null;
         slots.items[i] = .{ .next = free_head };
         free_head = i;
         p.data.promise.?.resolver_slot = no_slot;
@@ -73,13 +77,18 @@ pub const PromiseBuiltin = struct {
 
     fn makeResolvers(p: *Collection) struct { resolve: V, reject: V } {
         const env = ResolverPool.alloc(p);
-        return .{ .resolve = Callable.make(resolveFn, 1, 0, &env), .reject = Callable.make(rejectFn, 1, 0, &env) };
+        return .{
+            .resolve = Callable.make(resolveFn, 1, 0, &env),
+            .reject = Callable.make(rejectFn, 1, 0, &env),
+        };
     }
 
     fn settleFn(frame: Frame, comptime is_reject: bool) V {
         defer frame.releaseExtra(1);
         const val = Builtins.arg(frame.args, 0);
-        const p = ResolverPool.take(@intFromFloat(frame.env[0].asNum()), @intFromFloat(frame.env[1].asNum())) orelse {
+        const slot_idx: u32 = @intFromFloat(frame.env[0].asNum());
+        const slot_gen: u32 = @intFromFloat(frame.env[1].asNum());
+        const p = ResolverPool.take(slot_idx, slot_gen) orelse {
             val.drop();
             return .undef;
         };
@@ -113,7 +122,11 @@ pub const PromiseBuiltin = struct {
     }
 
     fn dispatchReactions(ps: *PromiseState, is_reject: bool) void {
-        for (ps.reactions.items) |r| Microtasks.enqueue(.{ .reaction = .{ .reaction = r, .value = ps.value.read(), .is_reject = is_reject } });
+        for (ps.reactions.items) |r| {
+            Microtasks.enqueue(.{
+                .reaction = .{ .reaction = r, .value = ps.value.read(), .is_reject = is_reject },
+            });
+        }
         ps.reactions.clearRetainingCapacity();
     }
 
@@ -122,7 +135,9 @@ pub const PromiseBuiltin = struct {
         checkCycle(p, val);
         ps.status = if (is_reject) .rejected else .fulfilled;
         ps.value = val;
-        if (is_reject and ps.reactions.items.len == 0) Microtasks.trackUnhandled(p) else {
+        if (is_reject and ps.reactions.items.len == 0) {
+            Microtasks.trackUnhandled(p);
+        } else {
             if (is_reject) ps.handled = true;
             dispatchReactions(ps, is_reject);
         }
@@ -137,7 +152,8 @@ pub const PromiseBuiltin = struct {
             Collection.epoch += 1;
             if (val.asCol().id == p.id or p.reaches(val.asCol())) {
                 val.drop();
-                return rejectPromise(p, Flow.makeNamedError("TypeError", str("Chaining cycle detected for promise")));
+                const err = Flow.makeNamedError("TypeError", str("Chaining cycle detected for promise"));
+                return rejectPromise(p, err);
             }
 
             Microtasks.enqueue(.{ .adopt = .{ .source = val.asCol(), .target = p.read().asCol() } });
@@ -187,7 +203,9 @@ pub const PromiseBuiltin = struct {
         }
 
         if (ps.status == .rejected) Microtasks.markHandled(p);
-        Microtasks.enqueue(.{ .reaction = .{ .reaction = r, .value = ps.value.read(), .is_reject = ps.status == .rejected } });
+        Microtasks.enqueue(.{
+            .reaction = .{ .reaction = r, .value = ps.value.read(), .is_reject = ps.status == .rejected },
+        });
     }
 
     fn resolveValue(val: V) V {
@@ -227,7 +245,13 @@ pub const PromiseBuiltin = struct {
         const on_f = Builtins.arg(args, 0);
         const on_r = Builtins.arg(args, 1);
         const child = makePromise();
-        attachReaction(base.asCol(), .{ .on_fulfilled = if (on_f.isCall()) on_f.read() else null, .on_rejected = if (on_r.isCall()) on_r.read() else null, .child = child.read().asCol() });
+        const on_ful: ?V = if (on_f.isCall()) on_f.read() else null;
+        const on_rej: ?V = if (on_r.isCall()) on_r.read() else null;
+        attachReaction(base.asCol(), .{
+            .on_fulfilled = on_ful,
+            .on_rejected = on_rej,
+            .child = child.read().asCol(),
+        });
         return child;
     }
 

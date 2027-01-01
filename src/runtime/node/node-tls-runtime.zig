@@ -59,7 +59,11 @@ pub const TlsRuntime = struct {
             const elem = std.crypto.Certificate.der.Element.parse(bundle.bytes.items, idx) catch continue;
 
             if (elem.slice.end > bundle.bytes.items.len or elem.slice.end <= idx) continue;
-            cached_roots.append(allocator, NodeCryptoAsym.encodePem("CERTIFICATE", bundle.bytes.items[idx..elem.slice.end])) catch @panic("out of memory");
+            cached_roots.append(
+                allocator,
+                NodeCryptoAsym.encodePem("CERTIFICATE", bundle.bytes.items[idx..elem.slice.end]),
+            ) catch
+                @panic("out of memory");
         }
     }
 
@@ -71,7 +75,11 @@ pub const TlsRuntime = struct {
             sock.pending_err = .undef;
             sock.f.had_err = true;
 
-            if (pending != null) ev.drop() else if (sock.listeners[4].items.items.len == 0) pending = ev else {
+            if (pending != null) {
+                ev.drop();
+            } else if (sock.listeners[4].items.items.len == 0) {
+                pending = ev;
+            } else {
                 defer ev.drop();
                 sock.listeners[4].emit(&.{ev});
             }
@@ -97,6 +105,7 @@ pub const TlsRuntime = struct {
             if (pending == null and !sock.f.destroyed) sock.listeners[0].emit(&.{});
             did = true;
         }
+
         sock.ev_mutex.lockUncancelable(global_io);
         var chunks = sock.in_chunks;
         sock.in_chunks = .empty;
@@ -106,7 +115,8 @@ pub const TlsRuntime = struct {
             defer work_alloc.free(c);
             if (pending == null and !sock.f.destroyed) {
                 sock.bytes_read += c.len;
-                sock.buffered_in.append(allocator, allocator.dupe(u8, c) catch @panic("out of memory")) catch @panic("out of memory");
+                sock.buffered_in.append(allocator, allocator.dupe(u8, c) catch @panic("out of memory")) catch
+                    @panic("out of memory");
                 sock.flushBuffered();
                 did = true;
             }
@@ -117,6 +127,7 @@ pub const TlsRuntime = struct {
             if (sock.err_is_auth and sock.auth_err.len == 0) {
                 sock.auth_err = RtHelpers.dupeBytes(allocator, code);
             }
+
             if (pending == null and sock.pending_err.isUndef()) {
                 sock.pending_err = makeNetErr(code, sock.err_syscall, sock.err_msg);
             }
@@ -128,10 +139,12 @@ pub const TlsRuntime = struct {
                 if (pending == null) sock.listeners[2].emit(&.{});
                 did = true;
             }
+
             if (sock.tls) |ts| {
                 if (!sock.f.write_ended) ts.endWrite();
             }
         }
+
         finishSocketClose(sock_col, sock);
         return true;
     }
@@ -182,10 +195,15 @@ pub const NodeTls = struct {
     };
 
     fn appendCaItem(out: *std.ArrayList(u8), v: V) bool {
-        const bytes: []const u8 = if (v.isStr()) v.asStr().bytes else BinaryViews.extractBytes(v) orelse {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.ca\" property must be a string, Buffer, TypedArray, or Array");
-            return false;
-        };
+        const bytes: []const u8 =
+            if (v.isStr()) v.asStr().bytes else BinaryViews.extractBytes(v) orelse {
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options.ca\" property must be a string, Buffer, TypedArray, or Array",
+                );
+                return false;
+            };
         if (out.items.len > 0) {
             out.append(TlsSocketObj.work_alloc, '\n') catch @panic("out of memory");
         }
@@ -194,18 +212,26 @@ pub const NodeTls = struct {
     }
 
     fn parseOptionsObj(spec: *ConnectSpec, obj: *Collection) bool {
-        if (obj.lookup("port")) |ps| if (!ps.*.isUndef() and !ps.*.isNil()) {
-            spec.port = RtHelpers.parsePortOrThrow(ps.*) orelse return false;
-        };
-        if (obj.lookup("host")) |hs| if (hs.*.isStr() and hs.asStr().bytes.len > 0) {
-            spec.host = hs.asStr().bytes;
-        };
-        if (obj.lookup("servername")) |ss| if (ss.*.isStr()) {
-            spec.servername = ss.asStr().bytes;
-        };
-        if (obj.lookup("rejectUnauthorized")) |rs| if (!rs.*.isUndef()) {
-            spec.reject_unauth = rs.truthy();
-        };
+        if (obj.lookup("port")) |ps| {
+            if (!ps.*.isUndef() and !ps.*.isNil()) {
+                spec.port = RtHelpers.parsePortOrThrow(ps.*) orelse return false;
+            }
+        }
+        if (obj.lookup("host")) |hs| {
+            if (hs.*.isStr() and hs.asStr().bytes.len > 0) {
+                spec.host = hs.asStr().bytes;
+            }
+        }
+        if (obj.lookup("servername")) |ss| {
+            if (ss.*.isStr()) {
+                spec.servername = ss.asStr().bytes;
+            }
+        }
+        if (obj.lookup("rejectUnauthorized")) |rs| {
+            if (!rs.*.isUndef()) {
+                spec.reject_unauth = rs.truthy();
+            }
+        }
         const cs = obj.lookup("ca") orelse return true;
         if (cs.*.isUndef() or cs.*.isNil()) return true;
         var out: std.ArrayList(u8) = .empty;
@@ -217,7 +243,12 @@ pub const NodeTls = struct {
         } else if (!appendCaItem(&out, cs.*)) return false;
         RtHelpers.freeBytes(TlsSocketObj.work_alloc, spec.ca_pem);
         spec.has_ca = true;
-        spec.ca_pem = if (out.items.len == 0) &.{} else out.toOwnedSlice(TlsSocketObj.work_alloc) catch @panic("out of memory");
+        spec.ca_pem =
+            if (out.items.len == 0)
+                &.{}
+            else
+                out.toOwnedSlice(TlsSocketObj.work_alloc) catch
+                    @panic("out of memory");
         return true;
     }
 
@@ -242,7 +273,11 @@ pub const NodeTls = struct {
         if (ok and spec.port != null) return spec;
         RtHelpers.freeBytes(TlsSocketObj.work_alloc, spec.ca_pem);
         if (ok) {
-            _ = RtHelpers.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
+            _ = RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_SOCKET_BAD_PORT",
+                "Port should be >= 0 and < 65536",
+            );
         }
         return null;
     }
@@ -251,7 +286,8 @@ pub const NodeTls = struct {
         if (!use_arc) fail("node:tls requires ARC");
         defer Builtins.release(args);
         const spec = parseConnectArgs(args) orelse return .undef;
-        const sni = spec.servername orelse if (!isIPv4Str(spec.host) and !isIPv6Str(spec.host)) spec.host else "";
+        const sni = spec.servername orelse
+            if (!isIPv4Str(spec.host) and !isIPv6Str(spec.host)) spec.host else "";
         const sock = allocator.create(TlsSocketObj) catch @panic("out of memory");
         sock.* = .{
             .f = .{ .reject_unauth = spec.reject_unauth, .has_ca = spec.has_ca, .connecting = true },
@@ -264,7 +300,8 @@ pub const NodeTls = struct {
         if (spec.cb) |f| sock.listeners[0].add(f, true);
         const sock_v = Collection.makeTlsSocket(sock);
         TlsRuntime.addActive(sock_v.asCol());
-        sock.worker_thread = std.Thread.spawn(.{}, TlsSocketObj.workerRun, .{sock}) catch @panic("thread spawn failed");
+        sock.worker_thread = std.Thread.spawn(.{}, TlsSocketObj.workerRun, .{sock}) catch
+            @panic("thread spawn failed");
         return sock_v;
     }
 
@@ -292,14 +329,29 @@ pub const NodeTls = struct {
         const ok = !sock.f.connecting;
         if (eq(u8, name, "encrypted")) return boolean(true);
         if (eq(u8, name, "authorized")) return boolean(sock.f.authorized);
-        if (eq(u8, name, "authorizationError")) return if (sock.auth_err.len > 0) RtHelpers.makeStr(sock.auth_err) else .nil;
+        if (eq(u8, name, "authorizationError")) {
+            if (sock.auth_err.len > 0) return RtHelpers.makeStr(sock.auth_err);
+            return .nil;
+        }
         if (eq(u8, name, "readyState")) return str(sock.readyStateStr());
-        if (eq(u8, name, "remoteAddress")) return if (ok and sock.remote_addr != null) RtHelpers.makeStr(formatIp(sock.remote_addr.?, &buf)) else .undef;
-        if (eq(u8, name, "remotePort")) return if (ok and sock.remote_addr != null) num(@floatFromInt(addrPort(sock.remote_addr.?))) else .undef;
+        if (eq(u8, name, "remoteAddress")) {
+            if (ok and sock.remote_addr != null) return RtHelpers.makeStr(formatIp(sock.remote_addr.?, &buf));
+            return .undef;
+        }
+        if (eq(u8, name, "remotePort")) {
+            if (ok and sock.remote_addr != null) return num(@floatFromInt(addrPort(sock.remote_addr.?)));
+            return .undef;
+        }
         if (eq(u8, name, "destroyed")) return boolean(sock.f.destroyed);
         if (eq(u8, name, "bytesRead")) return num(@floatFromInt(sock.bytes_read));
         if (eq(u8, name, "bytesWritten")) return num(@floatFromInt(sock.bytes_written));
-        for ([_][]const u8{ "write", "end", "destroy", "setEncoding", "getProtocol", "on", "once", "off", "addListener", "removeListener", "removeAllListeners" }) |m| {
+        const methods = [_][]const u8{
+            "write",          "end",                "destroy",
+            "setEncoding",    "getProtocol",        "on",
+            "once",           "off",                "addListener",
+            "removeListener", "removeAllListeners",
+        };
+        for (methods) |m| {
             if (eq(u8, name, m)) fail("tls.TLSSocket methods require direct calls");
         }
         return .undef;
@@ -307,11 +359,15 @@ pub const NodeTls = struct {
 
     fn socketWriteEnd(base: V, args: []const V, comptime is_end: bool) V {
         const sock = base.asCol().data.tls_socket.?;
-        if (sock.f.write_ended or sock.f.destroyed) return if (is_end) base.read() else RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
+        if (sock.f.write_ended or sock.f.destroyed) {
+            if (is_end) return base.read();
+            return RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
+        }
         const w = RtHelpers.parseWriteArgs(args, is_end);
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(allocator);
-        if (BinaryViews.extractBytes(w.chunk)) |raw| buf.appendSlice(allocator, raw) catch @panic("out of memory") else if (!RtHelpers.appendChunk(&buf, w.chunk, w.enc)) return .undef;
+        if (BinaryViews.extractBytes(w.chunk)) |raw| buf.appendSlice(allocator, raw) catch
+            @panic("out of memory") else if (!RtHelpers.appendChunk(&buf, w.chunk, w.enc)) return .undef;
         sock.bytes_written += buf.items.len;
         if (is_end) {
             sock.f.write_ended = true;
@@ -334,7 +390,11 @@ pub const NodeTls = struct {
         }
         sock.io_mutex.unlock(global_io);
         if (w.cb) |cb| RtHelpers.scheduleCallback(cb, null);
-        return if (is_end) base.read() else boolean(true);
+        if (is_end) {
+            return base.read();
+        } else {
+            return boolean(true);
+        }
     }
 
     fn socketMethod(comptime name: []const u8, base: V, args: []const V) V {
@@ -353,19 +413,43 @@ pub const NodeTls = struct {
         }
         if (comptime eq(u8, name, "setEncoding")) {
             const a0 = Builtins.arg(args, 0);
-            sock.encoding = if (a0.isUndef() or a0.isNil()) null else BufferBuiltin.parseEncoding(a0) orelse return Flow.throwError("TypeError", "Unknown encoding");
+            sock.encoding =
+                if (a0.isUndef() or a0.isNil())
+                    null
+                else
+                    BufferBuiltin.parseEncoding(a0) orelse
+                        return Flow.throwError("TypeError", "Unknown encoding");
             return base.read();
         }
-        if (comptime eq(u8, name, "getProtocol")) return if (!sock.f.destroyed and sock.protocol_name != null) str(sock.protocol_name.?) else .nil;
+        if (comptime eq(u8, name, "getProtocol")) {
+            if (!sock.f.destroyed and sock.protocol_name != null) return str(sock.protocol_name.?);
+            return .nil;
+        }
         if (comptime eq(u8, name, "removeAllListeners")) {
             const a0 = Builtins.arg(args, 0);
-            if (a0.isUndef() or a0.isNil()) NetEventList.clearAll(&sock.listeners) else if (a0.isStr()) for (TlsSocketObj.ev_names, 0..) |nm, i| if (eq(u8, a0.asStr().bytes, nm)) sock.listeners[i].clear();
+            if (a0.isUndef() or
+                a0.isNil())
+            {
+                NetEventList.clearAll(&sock.listeners);
+            } else if (a0.isStr()) {
+                for (TlsSocketObj.ev_names, 0..) |nm, i| {
+                    if (eq(u8, a0.asStr().bytes, nm)) sock.listeners[i].clear();
+                }
+            }
             return base.read();
         }
-        if (comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "off") or eq(u8, name, "removeListener")) {
+        if (comptime eq(u8, name, "on") or
+            eq(u8, name, "addListener") or
+            eq(u8, name, "once") or
+            eq(u8, name, "off") or
+            eq(u8, name, "removeListener"))
+        {
             const op = comptime if (eq(u8, name, "addListener")) "on" else name;
             const out = NetEventList.applyMethod(op, base, args, &TlsSocketObj.ev_names, &sock.listeners);
-            if (pending == null and (comptime eq(u8, op, "on") or eq(u8, op, "once")) and eq(u8, args[0].asStr().bytes, "data")) {
+            if (pending == null and
+                (comptime eq(u8, op, "on") or eq(u8, op, "once")) and
+                eq(u8, args[0].asStr().bytes, "data"))
+            {
                 sock.flushBuffered();
             }
             return out;

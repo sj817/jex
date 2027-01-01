@@ -49,7 +49,9 @@ pub const NodeFs = struct {
             error.AccessDenied, error.PermissionDenied => "permission denied, ",
             else => "",
         };
-        const resolved: ?[]u8 = if (comptime builtin.os.tag == .windows and @hasDecl(NodePath, "isAbsSlice") and @hasDecl(NodePath, "resolveSlice")) blk: {
+        const resolved: ?[]u8 = if (comptime builtin.os.tag == .windows and
+            @hasDecl(NodePath, "isAbsSlice") and @hasDecl(NodePath, "resolveSlice"))
+        blk: {
             if (path.len > 0 and !NodePath.isAbsSlice(path, true)) {
                 break :blk NodePath.resolveSlice(&.{path}, true);
             }
@@ -58,7 +60,11 @@ pub const NodeFs = struct {
 
         defer if (resolved) |res| allocator.free(res);
         const display_path = resolved orelse path;
-        const msg = std.fmt.allocPrint(allocator, "{s}: {s}{s} '{s}'", .{ code, desc, op, display_path }) catch @panic("out of memory");
+        const msg = std.fmt.allocPrint(
+            allocator,
+            "{s}: {s}{s} '{s}'",
+            .{ code, desc, op, display_path },
+        ) catch @panic("out of memory");
         const value = Collection.make(false, &.{
             str("name"),    str("Error"),
             str("message"), String.adopt(msg),
@@ -110,7 +116,8 @@ pub const NodeFs = struct {
     }
 
     pub fn boolMethod(v: bool) V {
-        return V.makeCall(.{ .code = if (v) retTrue else retFalse, .arity = 0, .named = 0, .env = null });
+        const code: *const fn (Frame) V = if (v) retTrue else retFalse;
+        return V.makeCall(.{ .code = code, .arity = 0, .named = 0, .env = null });
     }
 
     fn boolThunk(frame: Frame) V {
@@ -135,15 +142,23 @@ pub const NodeFs = struct {
         var res: StatOpts = .{};
         if (opt.isUndef() or opt.isNil()) return res;
         if (!opt.isCol() or opt.asCol().kind != .object) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
             return null;
         }
-        if (opt.asCol().lookup("throwIfNoEntry")) |sl| if (!sl.*.isUndef()) {
-            res.throw_if_no_entry = sl.truthy();
-        };
-        if (opt.asCol().lookup("bigint")) |sl| if (!sl.*.isUndef()) {
-            res.want_bigint = sl.truthy();
-        };
+        if (opt.asCol().lookup("throwIfNoEntry")) |sl| {
+            if (!sl.*.isUndef()) {
+                res.throw_if_no_entry = sl.truthy();
+            }
+        }
+        if (opt.asCol().lookup("bigint")) |sl| {
+            if (!sl.*.isUndef()) {
+                res.want_bigint = sl.truthy();
+            }
+        }
         return res;
     }
 
@@ -163,7 +178,11 @@ pub const NodeFs = struct {
 
     fn readFileUtf8Fast(path: []const u8) V {
         if (comptime use_arc) {
-            const file = std.Io.Dir.cwd().openFile(global_io, path, .{}) catch |err| return throwFsError(err, "open", path);
+            const file = std.Io.Dir.cwd().openFile(
+                global_io,
+                path,
+                .{},
+            ) catch |err| return throwFsError(err, "open", path);
             defer file.close(global_io);
             const st = file.stat(global_io) catch |err| return throwFsError(err, "fstat", path);
             if (st.kind == .directory) return throwFsError(error.IsDir, "read", path);
@@ -185,10 +204,18 @@ pub const NodeFs = struct {
                 return out;
             }
         }
-        const bytes = std.Io.Dir.cwd().readFileAlloc(global_io, path, allocator, .limited(max_file_bytes)) catch |err| return throwFsError(err, "open", path);
+        const bytes = std.Io.Dir.cwd().readFileAlloc(
+            global_io,
+            path,
+            allocator,
+            .limited(max_file_bytes),
+        ) catch |err| return throwFsError(err, "open", path);
 
         defer allocator.free(bytes);
-        return if (bytes.len == 0) str("") else BufferBuiltin.decodeBytes(bytes, .utf8);
+        if (bytes.len == 0) {
+            return str("");
+        }
+        return BufferBuiltin.decodeBytes(bytes, .utf8);
     }
 
     fn readFileSync(args: []const V) V {
@@ -205,11 +232,21 @@ pub const NodeFs = struct {
         }
         if (enc) |e| {
             if (e == .utf8) return readFileUtf8Fast(path);
-            const bytes = std.Io.Dir.cwd().readFileAlloc(global_io, path, allocator, .limited(max_file_bytes)) catch |err| return throwFsError(err, "open", path);
+            const bytes = std.Io.Dir.cwd().readFileAlloc(
+                global_io,
+                path,
+                allocator,
+                .limited(max_file_bytes),
+            ) catch |err| return throwFsError(err, "open", path);
             defer allocator.free(bytes);
             return BufferBuiltin.decodeBytes(bytes, e);
         }
-        const bytes = std.Io.Dir.cwd().readFileAlloc(global_io, path, allocator, .limited(max_file_bytes)) catch |err| return throwFsError(err, "open", path);
+        const bytes = std.Io.Dir.cwd().readFileAlloc(
+            global_io,
+            path,
+            allocator,
+            .limited(max_file_bytes),
+        ) catch |err| return throwFsError(err, "open", path);
         return BufferBuiltin.makeFromRaw(bytes, true);
     }
 
@@ -224,19 +261,36 @@ pub const NodeFs = struct {
             break :blk if (sl.*.isStr()) sl.asStr().bytes else "w";
         } else "w";
         const excl_w = eq(u8, flag, "wx") or eq(u8, flag, "wx+") or eq(u8, flag, "xw") or eq(u8, flag, "xw+");
-        if (excl_w or eq(u8, flag, "ax") or eq(u8, flag, "ax+") or eq(u8, flag, "xa") or eq(u8, flag, "xa+")) {
-            const file = std.Io.Dir.cwd().createFile(global_io, path, .{ .exclusive = true, .truncate = excl_w }) catch |err| return throwFsError(err, "open", path);
+        if (excl_w or eq(u8, flag, "ax") or eq(u8, flag, "ax+") or
+            eq(u8, flag, "xa") or eq(u8, flag, "xa+"))
+        {
+            const file = std.Io.Dir.cwd().createFile(
+                global_io,
+                path,
+                .{ .exclusive = true, .truncate = excl_w },
+            ) catch |err| return throwFsError(err, "open", path);
             defer file.close(global_io);
-            file.writePositionalAll(global_io, enc_in.bytes, 0) catch |err| return throwFsError(err, "write", path);
+            file.writePositionalAll(
+                global_io,
+                enc_in.bytes,
+                0,
+            ) catch |err| return throwFsError(err, "write", path);
             return .undef;
         }
         if (eq(u8, flag, "a") or eq(u8, flag, "a+")) return appendBytes(path, enc_in.bytes);
-        std.Io.Dir.cwd().writeFile(global_io, .{ .sub_path = path, .data = enc_in.bytes }) catch |err| return throwFsError(err, "open", path);
+        std.Io.Dir.cwd().writeFile(
+            global_io,
+            .{ .sub_path = path, .data = enc_in.bytes },
+        ) catch |err| return throwFsError(err, "open", path);
         return .undef;
     }
 
     fn appendBytes(path: []const u8, data: []const u8) V {
-        const file = std.Io.Dir.cwd().createFile(global_io, path, .{ .read = true, .truncate = false }) catch |err| return throwFsError(err, "open", path);
+        const file = std.Io.Dir.cwd().createFile(
+            global_io,
+            path,
+            .{ .read = true, .truncate = false },
+        ) catch |err| return throwFsError(err, "open", path);
         defer file.close(global_io);
         const len = file.length(global_io) catch |err| return throwFsError(err, "stat", path);
         file.writePositionalAll(global_io, data, len) catch |err| return throwFsError(err, "write", path);

@@ -144,26 +144,33 @@ pub const NodeTest = struct {
         const a0 = Builtins.arg(args, 0);
         const a1 = Builtins.arg(args, 1);
         var opts: ?*Collection = null;
-        if (a0.isCall()) spec.fn_val = a0 else if (a0.isCol() and a0.asCol().kind == .object) {
+        if (a0.isCall()) {
+            spec.fn_val = a0;
+        } else if (a0.isCol() and a0.asCol().kind == .object) {
             opts = a0.asCol();
             if (a1.isCall()) spec.fn_val = a1;
         } else if (a0.isStr()) {
             spec.name = a0.asStr().bytes;
-            if (a1.isCall()) spec.fn_val = a1 else if (a1.isCol() and a1.asCol().kind == .object) {
+            if (a1.isCall()) {
+                spec.fn_val = a1;
+            } else if (a1.isCol() and a1.asCol().kind == .object) {
                 opts = a1.asCol();
                 if (Builtins.arg(args, 2).isCall()) spec.fn_val = args[2];
             }
         }
-        if (opts) |o| inline for (.{ .{ "skip", TestNode.SkipMode.skip }, .{ "todo", TestNode.SkipMode.todo } }) |p| {
-            if (spec.skip_mode == .none) {
-                if (o.lookup(p[0])) |s| {
-                    if (s.isStr()) spec.skip_msg = s.asStr().bytes;
-                    if (s.isStr() or (!s.isUndef() and !s.isNil() and s.truthy())) {
-                        spec.skip_mode = p[1];
+        if (opts) |o| {
+            const modes = .{ .{ "skip", TestNode.SkipMode.skip }, .{ "todo", TestNode.SkipMode.todo } };
+            inline for (modes) |p| {
+                if (spec.skip_mode == .none) {
+                    if (o.lookup(p[0])) |s| {
+                        if (s.isStr()) spec.skip_msg = s.asStr().bytes;
+                        if (s.isStr() or (!s.isUndef() and !s.isNil() and s.truthy())) {
+                            spec.skip_mode = p[1];
+                        }
                     }
                 }
             }
-        };
+        }
         spec.is_only = NodeTestPro.parseOptFlag(opts, "only");
         spec.expect_failure = NodeTestPro.parseOptFlag(opts, "expectFailure");
         spec.concurrency = NodeTestPro.parseConcurrency(opts);
@@ -174,7 +181,14 @@ pub const NodeTest = struct {
         return spec;
     }
 
-    fn enqueueNode(kind: TestNode.Kind, args: []const V, default_mode: TestNode.SkipMode, explicit_parent: ?*TestNode, force_only: bool, force_ef: bool) V {
+    fn enqueueNode(
+        kind: TestNode.Kind,
+        args: []const V,
+        default_mode: TestNode.SkipMode,
+        explicit_parent: ?*TestNode,
+        force_only: bool,
+        force_ef: bool,
+    ) V {
         const spec = parseArgs(args, default_mode);
         if (pending != null) return .undef;
         const p_v = Collection.makePromise();
@@ -183,8 +197,15 @@ pub const NodeTest = struct {
         TestRuntime.next_id += 1;
         if (force_only or spec.is_only) NodeTestPro.markOnly(id);
         if (force_ef or spec.expect_failure) NodeTestPro.markExpectFailure(id);
-        const parent: ?*TestNode = explicit_parent orelse if (TestRuntime.register_stack.items.len > 0) TestRuntime.register_stack.items[TestRuntime.register_stack.items.len - 1] else null;
-        const conc: usize = spec.concurrency orelse if (parent) |par| par.concurrency else 1;
+        const parent: ?*TestNode = explicit_parent orelse
+            if (TestRuntime.register_stack.items.len > 0)
+                TestRuntime.register_stack.items[TestRuntime.register_stack.items.len - 1]
+            else
+                null;
+        const conc: usize = spec.concurrency orelse blk: {
+            if (parent) |par| break :blk par.concurrency;
+            break :blk 1;
+        };
         node.* = .{
             .id = id,
             .kind = kind,
@@ -211,11 +232,21 @@ pub const NodeTest = struct {
                 node.markFailed(msg);
             }
         }
-        if (parent) |par| par.children.append(allocator, node) catch @panic("out of memory") else TestRuntime.top_queue.append(allocator, node) catch @panic("out of memory");
+        if (parent) |par| {
+            par.children.append(allocator, node) catch @panic("out of memory");
+        } else {
+            TestRuntime.top_queue.append(allocator, node) catch @panic("out of memory");
+        }
         return p_v;
     }
 
-    fn registerTestEx(args: []const V, kind: TestNode.Kind, mode: TestNode.SkipMode, force_only: bool, force_ef: bool) V {
+    fn registerTestEx(
+        args: []const V,
+        kind: TestNode.Kind,
+        mode: TestNode.SkipMode,
+        force_only: bool,
+        force_ef: bool,
+    ) V {
         if (!use_arc) fail("node:test requires ARC");
         defer Builtins.release(args);
         return enqueueNode(kind, args, mode, null, force_only, force_ef);
@@ -256,7 +287,11 @@ pub const NodeTest = struct {
         if (!cb.isCall()) {
             return Flow.throwError("TypeError", "Hook callback must be a function");
         }
-        const target = if (TestRuntime.register_stack.items.len > 0) &TestRuntime.register_stack.items[TestRuntime.register_stack.items.len - 1].hooks[slot] else &TestRuntime.root_hooks[slot];
+        const target =
+            if (TestRuntime.register_stack.items.len > 0)
+                &TestRuntime.register_stack.items[TestRuntime.register_stack.items.len - 1].hooks[slot]
+            else
+                &TestRuntime.root_hooks[slot];
         target.append(allocator, cb.read()) catch @panic("out of memory");
         return .undef;
     }
@@ -289,7 +324,10 @@ pub const NodeTest = struct {
 
     fn rejectClosedSubtest() V {
         const p = Collection.makePromise();
-        PromiseBuiltin.rejectPromise(p.asCol(), Flow.makeNamedError("Error", str("Cannot create subtest after parent test has completed")));
+        PromiseBuiltin.rejectPromise(
+            p.asCol(),
+            Flow.makeNamedError("Error", str("Cannot create subtest after parent test has completed")),
+        );
         return p;
     }
 
@@ -309,9 +347,17 @@ pub const NodeTest = struct {
         if (comptime eq(u8, name, "skip") or eq(u8, name, "todo")) {
             if (tc.owner) |owner| {
                 const a0 = Builtins.arg(args, 0);
-                const msg: ?[]u8 = if (!a0.isUndef() and !a0.isNil()) RtHelpers.toWebString(a0) else null;
+                const msg: ?[]u8 =
+                    if (!a0.isUndef() and !a0.isNil())
+                        RtHelpers.toWebString(a0)
+                    else
+                        null;
                 defer if (msg) |m| allocator.free(m);
-                owner.skip_mode = if (comptime eq(u8, name, "skip")) .skip else .todo;
+                owner.skip_mode =
+                    if (comptime eq(u8, name, "skip"))
+                        .skip
+                    else
+                        .todo;
                 RtHelpers.replaceStr(&owner.skip_msg, msg orelse "");
             }
             return .undef;

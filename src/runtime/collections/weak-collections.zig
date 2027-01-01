@@ -125,7 +125,9 @@ pub const WeakTable = struct {
             .object => {
                 const step: usize = if (node.isDense()) 1 else 2;
                 var i: usize = if (node.isDense()) 0 else 1;
-                while (i < node.items.len) : (i += step) total += countRefsInVal(node.items[i], target, epoch);
+                while (i < node.items.len) : (i += step) {
+                    total += countRefsInVal(node.items[i], target, epoch);
+                }
             },
             .map, .set => if (node.data.table) |tbl| {
                 for (tbl.entries.items) |row| if (row.active) {

@@ -45,9 +45,14 @@ pub const NodeFs37Ops = struct {
         const has_opts = !a1.isCall();
         const listener_v = if (has_opts) Builtins.arg(args, 2) else a1;
         if (!listener_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"listener\" argument must be of type function",
+            );
         }
-        const interval_ms = parseWatchInterval(if (has_opts) a1 else .undef) orelse return .undef;
+        const opt_arg = if (has_opts) a1 else .undef;
+        const interval_ms = parseWatchInterval(opt_arg) orelse return .undef;
 
         if (findWatcherByPath(path)) |idx| {
             const existing = NodeFs37.watchers.items[idx].asCol();
@@ -79,7 +84,11 @@ pub const NodeFs37Ops = struct {
         const path = NodeFs.requirePath(args, 0) orelse return .undef;
         const listener_v = Builtins.arg(args, 1);
         if (!listener_v.isUndef() and !listener_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"listener\" argument must be of type function",
+            );
         }
         var i = NodeFs37.watchers.items.len;
         while (i > 0) {
@@ -137,7 +146,9 @@ pub const NodeFs37Ops = struct {
         defer p.drop();
 
         if (done.fs_err) |err| {
-            if ((done.kind == .fs_stat or done.kind == .fs_lstat) and !throw_missing and (err == error.FileNotFound or err == error.NotDir)) {
+            if ((done.kind == .fs_stat or done.kind == .fs_lstat) and
+                !throw_missing and (err == error.FileNotFound or err == error.NotDir))
+            {
                 PromiseBuiltin.resolvePromise(p.asCol(), .undef);
                 return;
             }
@@ -150,7 +161,10 @@ pub const NodeFs37Ops = struct {
             .fs_read_file => {
                 const raw = done.bytes orelse &.{};
                 const val = if (enc) |e|
-                    (if (e == .utf8) decodeFspUtf8Fast(raw) else BufferBuiltin.decodeBytes(raw, e))
+                    (if (e == .utf8)
+                        decodeFspUtf8Fast(raw)
+                    else
+                        BufferBuiltin.decodeBytes(raw, e))
                 else
                     BufferBuiltin.makeFromRaw(allocator.dupe(u8, raw) catch @panic("out of memory"), true);
                 PromiseBuiltin.resolvePromise(p.asCol(), val);
@@ -198,7 +212,10 @@ pub const NodeFs37Ops = struct {
         defer Builtins.release(args);
         const path = NodeFs.requirePath(args, 0) orelse return NodeFs.wrapAsync(.undef);
         const opt = Builtins.arg(args, 2);
-        const enc_in = NodeFs.encodeInput(Builtins.arg(args, 1), opt) orelse return NodeFs.wrapAsync(.undef);
+        const enc_in = NodeFs.encodeInput(
+            Builtins.arg(args, 1),
+            opt,
+        ) orelse return NodeFs.wrapAsync(.undef);
         defer if (enc_in.owned) |o| allocator.free(o);
         const flag: []const u8 = if (opt.isCol() and opt.asCol().kind == .object) blk: {
             const sl = opt.asCol().lookup("flag") orelse break :blk "w";
@@ -232,7 +249,11 @@ pub const NodeFs37Ops = struct {
         const opts = NodeFs.parseStatOpts(Builtins.arg(args, 1)) orelse return NodeFs.wrapAsync(.undef);
         const p = Collection.makePromise();
         const ctx = IoPool.work_alloc.create(FspCtx) catch @panic("out of memory");
-        ctx.* = .{ .promise = p.read(), .throw_if_no_entry = opts.throw_if_no_entry, .want_bigint = opts.want_bigint };
+        ctx.* = .{
+            .promise = p.read(),
+            .throw_if_no_entry = opts.throw_if_no_entry,
+            .want_bigint = opts.want_bigint,
+        };
         IoPool.submit(.{
             .kind = if (follow) .fs_stat else .fs_lstat,
             .path = IoPool.dupeBytes(path),

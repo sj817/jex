@@ -1,4 +1,4 @@
-// Native node:perf_hooks (performance.timeOrigin), Timeout/Immediate handles, and node:timers/promises runtime.
+// Native node:perf_hooks, Timeout/Immediate handles, and node:timers/promises runtime.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;

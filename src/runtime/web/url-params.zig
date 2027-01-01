@@ -105,7 +105,11 @@ pub const UrlParamsBuiltin = struct {
     fn initFromTuple(sp: *SearchParams, item: V) bool {
         if (item.isCol() and item.asCol().kind == .array) {
             if (item.asCol().items.len != 2) {
-                _ = throwCodeError("TypeError", "ERR_INVALID_TUPLE", "Each query pair must be an iterable [name, value] tuple");
+                _ = throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_TUPLE",
+                    "Each query pair must be an iterable [name, value] tuple",
+                );
                 return false;
             }
 
@@ -117,7 +121,11 @@ pub const UrlParamsBuiltin = struct {
         }
 
         if (!Iterator.canIterate(item) or item.isStr()) {
-            _ = throwCodeError("TypeError", "ERR_INVALID_TUPLE", "Each query pair must be an iterable [name, value] tuple");
+            _ = throwCodeError(
+                "TypeError",
+                "ERR_INVALID_TUPLE",
+                "Each query pair must be an iterable [name, value] tuple",
+            );
             return false;
         }
 
@@ -138,11 +146,18 @@ pub const UrlParamsBuiltin = struct {
 
         defer for (vals[0..@min(count, 2)]) |v| v.drop();
         if (count != 2) {
-            _ = throwCodeError("TypeError", "ERR_INVALID_TUPLE", "Each query pair must be an iterable [name, value] tuple");
+            _ = throwCodeError(
+                "TypeError",
+                "ERR_INVALID_TUPLE",
+                "Each query pair must be an iterable [name, value] tuple",
+            );
             return false;
         }
 
-        sp.entries.append(allocator, .{ .key = toWebString(vals[0]), .value = toWebString(vals[1]) }) catch @panic("out of memory");
+        sp.entries.append(
+            allocator,
+            .{ .key = toWebString(vals[0]), .value = toWebString(vals[1]) },
+        ) catch @panic("out of memory");
         return true;
     }
 
@@ -180,7 +195,10 @@ pub const UrlParamsBuiltin = struct {
                     defer allocator.free(order);
                     for (order) |pos| {
                         const k = allocator.dupe(u8, pairs[pos].asStr().bytes) catch @panic("out of memory");
-                        sp.entries.append(allocator, .{ .key = k, .value = toWebString(pairs[pos + 1]) }) catch @panic("out of memory");
+                        sp.entries.append(
+                            allocator,
+                            .{ .key = k, .value = toWebString(pairs[pos + 1]) },
+                        ) catch @panic("out of memory");
                     }
                 }
 
@@ -226,7 +244,10 @@ pub const UrlParamsBuiltin = struct {
         if (!use_arc) fail("URLSearchParams mutation requires ARC");
         const key = toWebString(args[0]);
         defer allocator.free(key);
-        const val_filter: ?[]u8 = if (args.len > 1 and !args[1].isUndef()) toWebString(args[1]) else null;
+        const val_filter: ?[]u8 = if (args.len > 1 and !args[1].isUndef())
+            toWebString(args[1])
+        else
+            null;
         defer if (val_filter) |vf| allocator.free(vf);
         var write: usize = 0;
         for (sp.entries.items) |pair| {
@@ -248,7 +269,11 @@ pub const UrlParamsBuiltin = struct {
 
     fn setEntry(sp: *SearchParams, args: []const V) V {
         if (args.len < 2) {
-            return throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"name\" and \"value\" arguments must be specified");
+            return throwCodeError(
+                "TypeError",
+                "ERR_MISSING_ARGS",
+                "The \"name\" and \"value\" arguments must be specified",
+            );
         }
 
         if (!use_arc) fail("URLSearchParams mutation requires ARC");
@@ -296,7 +321,10 @@ pub const UrlParamsBuiltin = struct {
         while (i < sp.entries.items.len) : (i += 1) {
             const k = String.adopt(allocator.dupe(u8, sp.entries.items[i].key) catch @panic("out of memory"));
             defer k.drop();
-            const v = String.adopt(allocator.dupe(u8, sp.entries.items[i].value) catch @panic("out of memory"));
+            const v = String.adopt(allocator.dupe(
+                u8,
+                sp.entries.items[i].value,
+            ) catch @panic("out of memory"));
             defer v.drop();
             const res = fn_val.callback(&.{ v, k, base });
             res.drop();
@@ -310,11 +338,18 @@ pub const UrlParamsBuiltin = struct {
         const sp = base.asCol().data.search_params.?;
         if (comptime eq(u8, name, "append")) {
             if (args.len < 2) {
-                return throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"name\" and \"value\" arguments must be specified");
+                return throwCodeError(
+                    "TypeError",
+                    "ERR_MISSING_ARGS",
+                    "The \"name\" and \"value\" arguments must be specified",
+                );
             }
 
             if (!use_arc) fail("URLSearchParams mutation requires ARC");
-            sp.entries.append(allocator, .{ .key = toWebString(args[0]), .value = toWebString(args[1]) }) catch @panic("out of memory");
+            sp.entries.append(
+                allocator,
+                .{ .key = toWebString(args[0]), .value = toWebString(args[1]) },
+            ) catch @panic("out of memory");
             sp.syncOwner();
             return .undef;
         }
@@ -322,7 +357,11 @@ pub const UrlParamsBuiltin = struct {
         if (comptime eq(u8, name, "delete")) return deleteEntries(sp, args);
         if (comptime eq(u8, name, "get")) {
             if (args.len < 1) {
-                return throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"name\" argument must be specified");
+                return throwCodeError(
+                    "TypeError",
+                    "ERR_MISSING_ARGS",
+                    "The \"name\" argument must be specified",
+                );
             }
 
             const key = toWebString(args[0]);
@@ -338,7 +377,11 @@ pub const UrlParamsBuiltin = struct {
 
         if (comptime eq(u8, name, "getAll")) {
             if (args.len < 1) {
-                return throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"name\" argument must be specified");
+                return throwCodeError(
+                    "TypeError",
+                    "ERR_MISSING_ARGS",
+                    "The \"name\" argument must be specified",
+                );
             }
 
             const key = toWebString(args[0]);
@@ -347,7 +390,10 @@ pub const UrlParamsBuiltin = struct {
             defer out.deinit(allocator);
             for (sp.entries.items) |pair| {
                 if (eq(u8, pair.key, key)) {
-                    out.append(allocator, String.adopt(allocator.dupe(u8, pair.value) catch @panic("out of memory"))) catch @panic("out of memory");
+                    out.append(
+                        allocator,
+                        String.adopt(allocator.dupe(u8, pair.value) catch @panic("out of memory")),
+                    ) catch @panic("out of memory");
                 }
             }
 
@@ -356,12 +402,19 @@ pub const UrlParamsBuiltin = struct {
 
         if (comptime eq(u8, name, "has")) {
             if (args.len < 1) {
-                return throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"name\" argument must be specified");
+                return throwCodeError(
+                    "TypeError",
+                    "ERR_MISSING_ARGS",
+                    "The \"name\" argument must be specified",
+                );
             }
 
             const key = toWebString(args[0]);
             defer allocator.free(key);
-            const val_filter: ?[]u8 = if (args.len > 1 and !args[1].isUndef()) toWebString(args[1]) else null;
+            const val_filter: ?[]u8 = if (args.len > 1 and !args[1].isUndef())
+                toWebString(args[1])
+            else
+                null;
             defer if (val_filter) |vf| allocator.free(vf);
             for (sp.entries.items) |pair| {
                 if (eq(u8, pair.key, key) and (val_filter == null or eq(u8, pair.value, val_filter.?))) {

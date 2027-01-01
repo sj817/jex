@@ -7,6 +7,8 @@ const use_arc = _zls.use_arc;
 const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
 const Flow = _zls.Flow;
+const MessageChannelObj = _zls.MessageChannelObj;
+const MessagePortObj = _zls.MessagePortObj;
 const Microtasks = _zls.Microtasks;
 const NetEventList = _zls.NetEventList;
 const NodeEvents = _zls.NodeEvents;
@@ -22,120 +24,6 @@ const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;
 // @jex-zls:end
-pub const MessagePortObj = struct {
-    const ev_names = [_][]const u8{ "message", "messageerror", "close" };
-
-    const QueuedMsg = struct {
-        data: V,
-        ports: V = .undef,
-
-        fn drop(self: QueuedMsg) void {
-            self.data.drop();
-            self.ports.drop();
-        }
-    };
-
-    peer: ?*MessagePortObj = null,
-    self_col: ?*Collection = null,
-    ipc_bridge: ?*anyopaque = null,
-    closed: bool = false,
-    started: bool = false,
-    refed: bool = true,
-    queue: std.ArrayList(QueuedMsg) = .empty,
-    onmessage: V = .nil,
-    onmessageerror: V = .nil,
-    listeners: [3]NetEventList = @splat(.{}),
-    ee_listeners: [3]NetEventList = @splat(.{}),
-
-    fn create() *MessagePortObj {
-        const self = allocator.create(MessagePortObj) catch @panic("out of memory");
-        self.* = .{};
-        MessageChannelRuntime.all_ports.append(allocator, self) catch @panic("out of memory");
-        return self;
-    }
-
-    fn hasMessageListener(self: *const MessagePortObj) bool {
-        return self.onmessage.isCall() or self.listeners[0].items.items.len > 0 or self.ee_listeners[0].items.items.len > 0;
-    }
-
-    fn clearListeners(self: *MessagePortObj) void {
-        const on_msg = self.onmessage;
-        const on_err = self.onmessageerror;
-        var saved_q = self.queue;
-        var saved_l = self.listeners;
-        var saved_ee = self.ee_listeners;
-        self.onmessage = .nil;
-        self.onmessageerror = .nil;
-        self.queue = .empty;
-        self.listeners = @splat(.{});
-        self.ee_listeners = @splat(.{});
-        on_msg.drop();
-        on_err.drop();
-        NetEventList.clearAll(&saved_l);
-        NetEventList.clearAll(&saved_ee);
-        for (saved_q.items) |item| item.drop();
-        saved_q.deinit(allocator);
-    }
-
-    fn deinit(self: *MessagePortObj) void {
-        self.self_col = null;
-        if (self.ipc_bridge) |br| {
-            self.ipc_bridge = null;
-            WorkerPortBridge.onLocalPortDeinit(br);
-        }
-
-        if (self.peer) |p| {
-            if (p.peer == self) p.peer = null;
-            self.peer = null;
-        }
-
-        if (std.mem.indexOfScalar(*MessagePortObj, MessageChannelRuntime.all_ports.items, self)) |i| {
-            _ = MessageChannelRuntime.all_ports.swapRemove(i);
-        }
-
-        self.clearListeners();
-        allocator.destroy(self);
-    }
-
-    fn reaches(self: *const MessagePortObj, target: *Collection) bool {
-        if (self.onmessage.storage()) |n| {
-            if (n.reaches(target)) return true;
-        }
-
-        if (self.onmessageerror.storage()) |n| {
-            if (n.reaches(target)) return true;
-        }
-
-        if (NetEventList.reachesAll(&self.listeners, target)) return true;
-        if (NetEventList.reachesAll(&self.ee_listeners, target)) return true;
-        for (self.queue.items) |item| {
-            if (item.data.storage()) |n| {
-                if (n.reaches(target)) return true;
-            }
-
-            if (item.ports.storage()) |n| {
-                if (n.reaches(target)) return true;
-            }
-        }
-
-        return false;
-    }
-};
-
-pub const MessageChannelObj = struct {
-    port1: *Collection,
-    port2: *Collection,
-
-    fn deinit(self: *MessageChannelObj) void {
-        self.port1.drop();
-        self.port2.drop();
-        allocator.destroy(self);
-    }
-
-    fn reaches(self: *const MessageChannelObj, target: *Collection) bool {
-        return self.port1.reaches(target) or self.port2.reaches(target);
-    }
-};
 
 pub const MessageChannelRuntime = struct {
     var all_ports: std.ArrayList(*MessagePortObj) = .empty;
@@ -165,7 +53,10 @@ pub const MessageChannelRuntime = struct {
             did = true;
             const qmsg = mp.queue.orderedRemove(0);
             defer qmsg.drop();
-            const ports_v = if (qmsg.ports.isUndef()) Collection.make(true, &.{}) else qmsg.ports.read();
+            const ports_v = if (qmsg.ports.isUndef())
+                Collection.make(true, &.{})
+            else
+                qmsg.ports.read();
             const ev_v = Collection.make(false, &.{
                 str("type"),  str("message"),
                 str("data"),  qmsg.data.read(),
@@ -251,7 +142,24 @@ pub const MessageChannelBuiltin = struct {
     fn portGetProperty(mp: *const MessagePortObj, name: []const u8) V {
         if (eq(u8, name, "onmessage")) return mp.onmessage.read();
         if (eq(u8, name, "onmessageerror")) return mp.onmessageerror.read();
-        const methods = [_][]const u8{ "postMessage", "start", "close", "addEventListener", "removeEventListener", "dispatchEvent", "on", "addListener", "once", "off", "removeListener", "removeAllListeners", "listenerCount", "ref", "unref" };
+        const methods =
+            [_][]const u8{
+                "postMessage",
+                "start",
+                "close",
+                "addEventListener",
+                "removeEventListener",
+                "dispatchEvent",
+                "on",
+                "addListener",
+                "once",
+                "off",
+                "removeListener",
+                "removeAllListeners",
+                "listenerCount",
+                "ref",
+                "unref",
+            };
         for (methods) |m| if (eq(u8, name, m)) fail("MessagePort methods require direct calls");
         return .undef;
     }
@@ -307,7 +215,12 @@ pub const MessageChannelBuiltin = struct {
         if (mp.ipc_bridge != null) return WorkerPortBridge.postBridgeMessage(mp, args);
         var out_ports: std.ArrayList(*Collection) = .empty;
         defer out_ports.deinit(allocator);
-        const cloned = NodeWorkerWire.cloneWithTransferForPort(Builtins.arg(args, 0), Builtins.arg(args, 1), mp, &out_ports);
+        const cloned = NodeWorkerWire.cloneWithTransferForPort(
+            Builtins.arg(args, 0),
+            Builtins.arg(args, 1),
+            mp,
+            &out_ports,
+        );
         if (pending != null or mp.closed or mp.peer == null or mp.peer.?.closed) {
             cloned.drop();
             for (out_ports.items) |p| p.drop();
@@ -385,7 +298,12 @@ pub const MessageChannelBuiltin = struct {
         ev.beginDispatch(base);
         defer ev.endDispatch(ev_col, base.asCol());
         const idx = evIndex(ev.ev_type) orelse return boolean(!ev.default_prevented);
-        const handler = if (idx == 0) mp.onmessage else if (idx == 1) mp.onmessageerror else V.nil;
+        const handler = if (idx == 0)
+            mp.onmessage
+        else if (idx == 1)
+            mp.onmessageerror
+        else
+            V.nil;
         if (pending == null and !ev.stop_imm and handler.isCall()) {
             const h = handler.read();
             defer h.drop();
@@ -407,7 +325,10 @@ pub const MessageChannelBuiltin = struct {
             }
         }
 
-        for (snap.items) |cb| if (pending == null and !ev.stop_imm) NodeEvents.callBorrowed(cb.asCall(), &.{args[0]}).drop();
+        for (snap.items) |cb| if (pending == null and !ev.stop_imm) NodeEvents.callBorrowed(
+            cb.asCall(),
+            &.{args[0]},
+        ).drop();
         return boolean(!ev.default_prevented);
     }
 
@@ -458,10 +379,32 @@ pub const MessageChannelBuiltin = struct {
             return num(0);
         }
 
-        if (comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "off") or eq(u8, name, "removeListener")) {
+        if (comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(
+            u8,
+            name,
+            "once",
+        ) or eq(u8, name, "off") or eq(
+            u8,
+            name,
+            "removeListener",
+        )) {
             const op_name = comptime if (eq(u8, name, "addListener")) "on" else name;
-            const out = NetEventList.applyMethod(op_name, base, args, &MessagePortObj.ev_names, &mp.ee_listeners);
-            if (pending == null and (comptime eq(u8, op_name, "on") or eq(u8, op_name, "once")) and args.len >= 1 and args[0].isStr() and eq(u8, args[0].asStr().bytes, "message")) {
+            const out = NetEventList.applyMethod(
+                op_name,
+                base,
+                args,
+                &MessagePortObj.ev_names,
+                &mp.ee_listeners,
+            );
+            if (pending == null and (comptime eq(u8, op_name, "on") or eq(
+                u8,
+                op_name,
+                "once",
+            )) and args.len >= 1 and args[0].isStr() and eq(
+                u8,
+                args[0].asStr().bytes,
+                "message",
+            )) {
                 mp.started = true;
                 if (!mp.closed and mp.queue.items.len > 0) {
                     MessageChannelRuntime.markPending(base.asCol());

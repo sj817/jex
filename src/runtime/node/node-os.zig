@@ -106,7 +106,9 @@ pub const NodeOs = struct {
         if (builtin.os.tag == .windows) {
             const raw = ProcessBuiltin.envMap().get("TEMP") orelse
                 ProcessBuiltin.envMap().get("TMP") orelse blk: {
-                if (ProcessBuiltin.envMap().get("SystemRoot") orelse ProcessBuiltin.envMap().get("windir")) |root| {
+                const win_root = ProcessBuiltin.envMap().get("SystemRoot") orelse
+                    ProcessBuiltin.envMap().get("windir");
+                if (win_root) |root| {
                     return String.concat(trimTrailingSep(root), "\\temp");
                 }
                 break :blk "C:\\Windows\\Temp";
@@ -188,15 +190,48 @@ pub const NodeOs = struct {
         return info;
     }
 
+    fn readMeminfoBytes(key: []const u8) u64 {
+        var buf: [2048]u8 = undefined;
+        const data = std.Io.Dir.cwd().readFile(global_io, "/proc/meminfo", &buf) catch return 0;
+        var it = std.mem.splitScalar(u8, data, '\n');
+        while (it.next()) |line| {
+            if (!std.mem.startsWith(u8, line, key)) continue;
+            const rest = std.mem.trimStart(u8, line[key.len..], " \t");
+            var end: usize = 0;
+            while (end < rest.len and std.ascii.isDigit(rest[end])) : (end += 1) {}
+            if (end == 0) return 0;
+            const kb = std.fmt.parseInt(u64, rest[0..end], 10) catch return 0;
+            return kb * 1024;
+        }
+        return 0;
+    }
+
+    fn queryLinuxSysinfo() struct { total: u64, free: u64 } {
+        var si: std.os.linux.Sysinfo = undefined;
+        if (std.os.linux.syscall1(.sysinfo, @intFromPtr(&si)) != 0) return .{ .total = 0, .free = 0 };
+        const unit: u64 = if (si.mem_unit > 0) @intCast(si.mem_unit) else 1;
+        return .{ .total = @as(u64, si.totalram) * unit, .free = @as(u64, si.freeram) * unit };
+    }
+
     fn totalmem(args: []const V) V {
         defer Builtins.release(args);
         if (builtin.os.tag == .windows) return num(@floatFromInt(queryWinMem().ullTotalPhys));
+        if (comptime builtin.os.tag == .linux) {
+            const t = queryLinuxSysinfo().total;
+            if (t > 0) return num(@floatFromInt(t));
+            return num(@floatFromInt(readMeminfoBytes("MemTotal:")));
+        }
         return num(0);
     }
 
     fn freemem(args: []const V) V {
         defer Builtins.release(args);
         if (builtin.os.tag == .windows) return num(@floatFromInt(queryWinMem().ullAvailPhys));
+        if (comptime builtin.os.tag == .linux) {
+            const avail = readMeminfoBytes("MemAvailable:");
+            if (avail > 0) return num(@floatFromInt(avail));
+            return num(@floatFromInt(queryLinuxSysinfo().free));
+        }
         return num(0);
     }
 
@@ -232,7 +267,8 @@ pub const NodeOs = struct {
         if (builtin.os.tag == .windows) {
             const info = queryWinVer();
             if (info.dwMajorVersion == 10) {
-                return str(if (info.dwBuildNumber >= 22000) "Windows 11" else "Windows 10");
+                if (info.dwBuildNumber >= 22000) return str("Windows 11");
+                return str("Windows 10");
             }
             const out = std.fmt.allocPrint(allocator, "Windows NT {d}.{d}", .{
                 info.dwMajorVersion,

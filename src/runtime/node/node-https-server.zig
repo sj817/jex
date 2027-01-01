@@ -49,7 +49,9 @@ pub const NodeHttpsServer = struct {
         fn recvCb(ctx: ?*anyopaque, buf: [*]u8, len: usize) callconv(.c) c_int {
             const self: *StreamBio = @ptrCast(@alignCast(ctx orelse return -1));
             if (len == 0) return 0;
-            const avail = self.sr.interface.peekGreedy(1) catch |err| return if (err == error.EndOfStream) 0 else -1;
+            const avail = self.sr.interface.peekGreedy(1) catch |err| {
+                return if (err == error.EndOfStream) 0 else -1;
+            };
             const take = @min(@min(avail.len, len), 65536);
             @memcpy(buf[0..take], avail[0..take]);
             self.sr.interface.toss(take);
@@ -136,7 +138,10 @@ pub const NodeHttpsServer = struct {
             };
             slot.* = .{ .stream = stream };
             srv.queue_mutex.lockUncancelable(global_io);
-            const spawned = if (!srv.stopping.load(.acquire)) std.Thread.spawn(.{}, connWorker, .{ srv, slot, stream }) catch null else null;
+            const spawned = blk: {
+                if (srv.stopping.load(.acquire)) break :blk null;
+                break :blk std.Thread.spawn(.{}, connWorker, .{ srv, slot, stream }) catch null;
+            };
             if (spawned) |t| {
                 slot.thread = t;
                 srv.conn_slots.append(work_alloc, slot) catch @panic("out of memory");
@@ -173,12 +178,15 @@ pub const NodeHttpsServer = struct {
             }
             const raw_line = buf.items[pos..line_end.?];
             const semi = std.mem.indexOfScalar(u8, raw_line, ';') orelse raw_line.len;
-            const chunk_len = std.fmt.parseInt(usize, std.mem.trim(u8, raw_line[0..semi], " \t"), 16) catch return false;
+            const len_str = std.mem.trim(u8, raw_line[0..semi], " \t");
+            const chunk_len = std.fmt.parseInt(usize, len_str, 16) catch return false;
             pos = line_end.? + 2;
             if (chunk_len == 0) {
                 while (buf.items.len < pos + 2) if (!readMoreTls(ssl, &buf, pos + max_header_bytes)) break;
                 if (buf.items.len >= pos + 2 and !(buf.items[pos] == '\r' and buf.items[pos + 1] == '\n')) {
-                    while (std.mem.indexOfPos(u8, buf.items, pos, "\r\n\r\n") == null) if (!readMoreTls(ssl, &buf, pos + max_header_bytes)) break;
+                    while (std.mem.indexOfPos(u8, buf.items, pos, "\r\n\r\n") == null) {
+                        if (!readMoreTls(ssl, &buf, pos + max_header_bytes)) break;
+                    }
                 }
                 break;
             }
@@ -198,7 +206,11 @@ pub const NodeHttpsServer = struct {
             }
         }
         ok = true;
-        body_out.* = if (body.items.len == 0) &.{} else body.toOwnedSlice(work_alloc) catch @panic("out of memory");
+        if (body.items.len == 0) {
+            body_out.* = &.{};
+        } else {
+            body_out.* = body.toOwnedSlice(work_alloc) catch @panic("out of memory");
+        }
 
         return true;
     }
@@ -237,7 +249,11 @@ pub const NodeHttpsServer = struct {
         const sp2 = std.mem.indexOfScalarPos(u8, req_line, sp1 + 1, ' ') orelse return false;
         ex.method = RtHelpers.dupeBytes(work_alloc, req_line[0..sp1]);
         ex.url = RtHelpers.dupeBytes(work_alloc, req_line[sp1 + 1 .. sp2]);
-        ex.http_version = RtHelpers.dupeBytes(work_alloc, if (eq(u8, req_line[sp2 + 1 ..], "HTTP/1.0")) "1.0" else "1.1");
+        const ver: []const u8 = blk: {
+            if (eq(u8, req_line[sp2 + 1 ..], "HTTP/1.0")) break :blk "1.0";
+            break :blk "1.1";
+        };
+        ex.http_version = RtHelpers.dupeBytes(work_alloc, ver);
         var content_len: ?usize = null;
         var is_chunked = false;
         var has_expect = false;
@@ -249,7 +265,10 @@ pub const NodeHttpsServer = struct {
                 const name = std.mem.trim(u8, line[0..colon], " \t");
                 const val = std.mem.trim(u8, line[colon + 1 ..], " \t");
                 if (name.len == 0) continue;
-                ex.req_headers.append(work_alloc, .{ .name = RtHelpers.dupeBytes(work_alloc, name), .value = RtHelpers.dupeBytes(work_alloc, val) }) catch @panic("out of memory");
+                ex.req_headers.append(work_alloc, .{
+                    .name = RtHelpers.dupeBytes(work_alloc, name),
+                    .value = RtHelpers.dupeBytes(work_alloc, val),
+                }) catch @panic("out of memory");
                 if (std.ascii.eqlIgnoreCase(name, "content-length")) {
                     content_len = std.fmt.parseInt(usize, val, 10) catch return false;
                 } else if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) {
@@ -278,19 +297,34 @@ pub const NodeHttpsServer = struct {
     fn writeHttpResponse(ssl: *anyopaque, ex: *const PendingExchange, is_head: bool) void {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(work_alloc);
-        const phrase = if (ex.status_message.len > 0) ex.status_message else NodeHttpServer.statusPhrase(ex.status_code);
+        const phrase = blk: {
+            if (ex.status_message.len > 0) break :blk ex.status_message;
+            break :blk NodeHttpServer.statusPhrase(ex.status_code);
+        };
         var line_buf: [64]u8 = undefined;
-        out.appendSlice(work_alloc, std.fmt.bufPrint(&line_buf, "HTTP/1.1 {d} ", .{ex.status_code}) catch return) catch return;
+        const sl = std.fmt.bufPrint(&line_buf, "HTTP/1.1 {d} ", .{ex.status_code}) catch return;
+        out.appendSlice(work_alloc, sl) catch return;
         out.appendSlice(work_alloc, phrase) catch return;
         out.appendSlice(work_alloc, "\r\n") catch return;
         var flags: [3]bool = .{ false, false, false };
         for (ex.res_headers.items) |h| {
-            inline for (.{ "content-length", "transfer-encoding", "connection" }, 0..) |nm, k| flags[k] = flags[k] or std.ascii.eqlIgnoreCase(h.name, nm);
-            inline for (.{ h.name, ": ", h.value, "\r\n" }) |part| out.appendSlice(work_alloc, part) catch return;
+            const hdr_keys = .{ "content-length", "transfer-encoding", "connection" };
+            inline for (hdr_keys, 0..) |nm, k| {
+                flags[k] = flags[k] or std.ascii.eqlIgnoreCase(h.name, nm);
+            }
+            inline for (.{ h.name, ": ", h.value, "\r\n" }) |part| {
+                out.appendSlice(work_alloc, part) catch return;
+            }
         }
-        const no_body = (ex.status_code >= 100 and ex.status_code < 200) or ex.status_code == 204 or ex.status_code == 304;
+        const no_body = (ex.status_code >= 100 and ex.status_code < 200) or
+            ex.status_code == 204 or ex.status_code == 304;
         if (!flags[0] and !flags[1] and !no_body) {
-            out.appendSlice(work_alloc, std.fmt.bufPrint(&line_buf, "Content-Length: {d}\r\n", .{ex.res_body.len}) catch return) catch return;
+            const cl = std.fmt.bufPrint(
+                &line_buf,
+                "Content-Length: {d}\r\n",
+                .{ex.res_body.len},
+            ) catch return;
+            out.appendSlice(work_alloc, cl) catch return;
         }
         if (!flags[2]) out.appendSlice(work_alloc, "Connection: close\r\n") catch return;
         out.appendSlice(work_alloc, "\r\n") catch return;
@@ -311,7 +345,13 @@ pub const NodeHttpsServer = struct {
         }
         var bio: StreamBio = undefined;
         bio.initInPlace(stream);
-        const ssl = MbedTlsBio.jex_tls_conn_new(srv.cfg, null, StreamBio.sendCb, StreamBio.recvCb, &bio) orelse return;
+        const ssl = MbedTlsBio.jex_tls_conn_new(
+            srv.cfg,
+            null,
+            StreamBio.sendCb,
+            StreamBio.recvCb,
+            &bio,
+        ) orelse return;
 
         defer MbedTlsBio.jex_tls_conn_free(ssl);
         if (MbedTlsBio.jex_tls_conn_handshake(ssl) != 0) {
@@ -353,7 +393,9 @@ pub const NodeHttpsServer = struct {
     }
 
     fn findServer(frame: Frame) ?*HttpsServer {
-        const id = MbedTlsBio.receiverId(frame, "HttpsServer") orelse return MbedTlsBio.failNull(*HttpsServer, Flow.throwError("TypeError", "Illegal invocation"));
+        const id = MbedTlsBio.receiverId(frame, "HttpsServer") orelse {
+            return MbedTlsBio.failNull(*HttpsServer, Flow.throwError("TypeError", "Illegal invocation"));
+        };
         for (servers.items) |srv| if (srv.id == id) return srv;
         return MbedTlsBio.failNull(*HttpsServer, Flow.throwError("Error", "HTTPS server is closed"));
     }
@@ -406,7 +448,10 @@ pub const NodeHttpsServer = struct {
             _ = srv.reapConns(false);
             const hs_errs = srv.hs_errors.swap(0, .acq_rel);
             if (hs_errs > 0 and srv.listeners[4].items.items.len > 0) {
-                const ev = Collection.make(false, &.{ str("name"), str("Error"), str("message"), str("TLS handshake failed") });
+                const ev = Collection.make(false, &.{
+                    str("name"),    str("Error"),
+                    str("message"), str("TLS handshake failed"),
+                });
                 ev.asCol().is_error = true;
                 defer ev.drop();
                 for (0..hs_errs) |_| {
@@ -438,7 +483,11 @@ pub const NodeHttpsServer = struct {
 
     fn hasPending() bool {
         for (servers.items) |srv| {
-            if ((srv.f.listening and srv.f.refed) or srv.f.emit_listening or (srv.f.closed and !srv.f.close_emitted) or srv.hs_errors.load(.acquire) > 0) {
+            const active = (srv.f.listening and srv.f.refed) or
+                srv.f.emit_listening or
+                (srv.f.closed and !srv.f.close_emitted) or
+                srv.hs_errors.load(.acquire) > 0;
+            if (active) {
                 return true;
             }
             srv.queue_mutex.lockUncancelable(global_io);

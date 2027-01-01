@@ -6,8 +6,8 @@ const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
 const Collection = _zls.Collection;
 const NodeFs = _zls.NodeFs;
+const NodeFsHighGlob = _zls.NodeFsHighGlob;
 const NodePath = _zls.NodePath;
-const Pack = _zls.Pack;
 const RtHelpers = _zls.RtHelpers;
 const V = _zls.V;
 const num = _zls.num;
@@ -24,9 +24,24 @@ pub const NodeFsHigh = struct {
 
     const WinFsHigh = if (builtin.os.tag == .windows) struct {
         extern "kernel32" fn GetLastError() callconv(.winapi) u32;
-        extern "kernel32" fn CreateHardLinkW(lpFileName: [*:0]const u16, lpExistingFileName: [*:0]const u16, lpSecurityAttributes: ?*anyopaque) callconv(.winapi) i32;
-        extern "kernel32" fn GetDiskFreeSpaceExW(lpDirectoryName: [*:0]const u16, lpFreeBytesAvailableToCaller: *u64, lpTotalNumberOfBytes: *u64, lpTotalNumberOfFreeBytes: *u64) callconv(.winapi) i32;
-        extern "kernel32" fn GetDiskFreeSpaceW(lpRootPathName: [*:0]const u16, lpSectorsPerCluster: *u32, lpBytesPerSector: *u32, lpNumberOfFreeClusters: *u32, lpTotalNumberOfClusters: *u32) callconv(.winapi) i32;
+        extern "kernel32" fn CreateHardLinkW(
+            lpFileName: [*:0]const u16,
+            lpExistingFileName: [*:0]const u16,
+            lpSecurityAttributes: ?*anyopaque,
+        ) callconv(.winapi) i32;
+        extern "kernel32" fn GetDiskFreeSpaceExW(
+            lpDirectoryName: [*:0]const u16,
+            lpFreeBytesAvailableToCaller: *u64,
+            lpTotalNumberOfBytes: *u64,
+            lpTotalNumberOfFreeBytes: *u64,
+        ) callconv(.winapi) i32;
+        extern "kernel32" fn GetDiskFreeSpaceW(
+            lpRootPathName: [*:0]const u16,
+            lpSectorsPerCluster: *u32,
+            lpBytesPerSector: *u32,
+            lpNumberOfFreeClusters: *u32,
+            lpTotalNumberOfClusters: *u32,
+        ) callconv(.winapi) i32;
 
         fn mapWinErr(code: u32) anyerror {
             return switch (code) {
@@ -53,28 +68,48 @@ pub const NodeFsHigh = struct {
 
     fn parseCpOpts(opt: V) ?CpOpts {
         var res: CpOpts = .{};
+
         if (opt.isUndef() or opt.isNil()) return res;
+
         if (!opt.isCol() or opt.asCol().kind != .object) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
+
             return null;
         }
+
         const obj = opt.asCol();
-        if (obj.lookup("recursive")) |s| if (!s.*.isUndef()) {
-            res.recursive = s.truthy();
-        };
-        if (obj.lookup("force")) |s| if (!s.*.isUndef()) {
-            res.force = s.truthy();
-        };
-        if (obj.lookup("errorOnExist")) |s| if (!s.*.isUndef()) {
-            res.error_on_exist = s.truthy();
-        };
-        if (obj.lookup("filter")) |s| if (!s.*.isUndef() and !s.*.isNil()) {
-            if (!s.*.isCall()) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.filter\" property must be of type function");
-                return null;
+        if (obj.lookup("recursive")) |s| {
+            if (!s.*.isUndef()) {
+                res.recursive = s.truthy();
             }
-            res.filter = s.asCall();
-        };
+        }
+        if (obj.lookup("force")) |s| {
+            if (!s.*.isUndef()) {
+                res.force = s.truthy();
+            }
+        }
+        if (obj.lookup("errorOnExist")) |s| {
+            if (!s.*.isUndef()) {
+                res.error_on_exist = s.truthy();
+            }
+        }
+        if (obj.lookup("filter")) |s| {
+            if (!s.*.isUndef() and !s.*.isNil()) {
+                if (!s.*.isCall()) {
+                    _ = RtHelpers.throwCodeError(
+                        "TypeError",
+                        "ERR_INVALID_ARG_TYPE",
+                        "The \"options.filter\" property must be of type function",
+                    );
+                    return null;
+                }
+                res.filter = s.asCall();
+            }
+        }
         return res;
     }
 
@@ -97,7 +132,10 @@ pub const NodeFsHigh = struct {
         defer allocator.free(rd);
         if (NodePath.segEql(rs, rd, NodePath.native_win)) return true;
         if (rd.len > rs.len and NodePath.segEql(rd[0..rs.len], rs, NodePath.native_win)) {
-            return NodePath.isSep(rd[rs.len], NodePath.native_win) or NodePath.isSep(rs[rs.len - 1], NodePath.native_win);
+            return NodePath.isSep(rd[rs.len], NodePath.native_win) or NodePath.isSep(
+                rs[rs.len - 1],
+                NodePath.native_win,
+            );
         }
         return false;
     }
@@ -128,7 +166,11 @@ pub const NodeFsHigh = struct {
             if (dst_st.kind != .directory) {
                 if (!opts.force) {
                     if (opts.error_on_exist) {
-                        _ = RtHelpers.throwCodeError("Error", "ERR_FS_CP_EEXIST", "Destination already exists");
+                        _ = RtHelpers.throwCodeError(
+                            "Error",
+                            "ERR_FS_CP_EEXIST",
+                            "Destination already exists",
+                        );
                         return false;
                     }
                     return true;
@@ -160,7 +202,10 @@ pub const NodeFsHigh = struct {
                 _ = NodeFs.throwFsError(err, "scandir", src);
                 return false;
             }) |item| {
-                names.append(allocator, allocator.dupe(u8, item.name) catch @panic("out of memory")) catch @panic("out of memory");
+                names.append(
+                    allocator,
+                    allocator.dupe(u8, item.name) catch @panic("out of memory"),
+                ) catch @panic("out of memory");
             }
         }
         const sep: u8 = if (NodePath.native_win) '\\' else '/';
@@ -208,204 +253,25 @@ pub const NodeFsHigh = struct {
             return NodeFs.throwFsError(err, "stat", src);
         if (st.kind == .directory) {
             if (!opts.recursive) {
-                return RtHelpers.throwCodeError("Error", "ERR_FS_EISDIR", "Cannot copy directory without recursive option");
+                return RtHelpers.throwCodeError(
+                    "Error",
+                    "ERR_FS_EISDIR",
+                    "Cannot copy directory without recursive option",
+                );
             }
             if (isSubPathOf(src, dest)) {
-                return RtHelpers.throwCodeError("Error", "ERR_FS_CP_EINVAL", "Cannot copy a directory into itself");
+                return RtHelpers.throwCodeError(
+                    "Error",
+                    "ERR_FS_CP_EINVAL",
+                    "Cannot copy a directory into itself",
+                );
             }
         }
         _ = cpRecursive(src, dest, opts);
         return .undef;
     }
 
-    fn normalizeGlobPattern(raw: []const u8) []u8 {
-        const slashed = NodePath.normalizeSlashes(raw);
-        var trimmed: []const u8 = slashed;
-        while (std.mem.startsWith(u8, trimmed, "./")) trimmed = trimmed[2..];
-        if (trimmed.len == slashed.len) return slashed;
-        const copy = allocator.dupe(u8, trimmed) catch @panic("out of memory");
-        allocator.free(slashed);
-        return copy;
-    }
-
-    fn parsePatternList(v: V, out: *std.ArrayList([]u8), err_msg: []const u8) bool {
-        if (v.isStr()) {
-            out.append(allocator, normalizeGlobPattern(v.asStr().bytes)) catch @panic("out of memory");
-            return true;
-        }
-        if (!v.isCol() or v.asCol().kind != .array) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", err_msg);
-            return false;
-        }
-        for (v.asCol().items) |item| {
-            if (!item.isStr()) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", err_msg);
-                return false;
-            }
-            out.append(allocator, normalizeGlobPattern(item.asStr().bytes)) catch @panic("out of memory");
-        }
-        return true;
-    }
-
-    fn parseGlobOpts(opt: V, cwd_out: *[]const u8, excl_out: *GlobExclude) bool {
-        cwd_out.* = ".";
-        excl_out.* = .none;
-        if (opt.isUndef() or opt.isNil()) return true;
-        if (!opt.isCol() or opt.asCol().kind != .object) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
-            return false;
-        }
-        const obj = opt.asCol();
-
-        if (obj.lookup("cwd")) |s| if (!s.*.isUndef() and !s.*.isNil()) {
-            if (!s.*.isStr()) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.cwd\" property must be of type string");
-                return false;
-            }
-            cwd_out.* = if (s.asStr().bytes.len > 0) s.asStr().bytes else ".";
-        };
-        if (obj.lookup("exclude")) |s| if (!s.*.isUndef() and !s.*.isNil()) {
-            if (s.*.isCall()) {
-                excl_out.* = .{ .func = s.asCall() };
-            } else if (s.*.isCol() and s.asCol().kind == .array) {
-                var list: std.ArrayList([]u8) = .empty;
-                if (!parsePatternList(s.*, &list, "The \"options.exclude\" array must contain strings")) {
-                    for (list.items) |p| allocator.free(p);
-                    list.deinit(allocator);
-                    return false;
-                }
-                excl_out.* = .{ .globs = list.toOwnedSlice(allocator) catch @panic("out of memory") };
-            } else {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.exclude\" property must be a function or string array");
-                return false;
-            }
-        };
-
-        return true;
-    }
-
-    fn isExcluded(rel_path: []const u8, excl: GlobExclude) ?bool {
-        switch (excl) {
-            .none => return false,
-            .func => |cb| {
-                const pv = RtHelpers.makeStr(rel_path);
-                defer pv.drop();
-                const res = cb.callback(&.{pv});
-                if (pending != null) {
-                    res.drop();
-                    return null;
-                }
-                return res.truth();
-            },
-            .globs => |pats| {
-                for (pats) |pat| {
-                    if (NodePath.globMatchBraces(rel_path, pat, NodePath.native_win, 0)) {
-                        return true;
-                    }
-                }
-                return false;
-            },
-        }
-    }
-
-    fn walkGlobDir(
-        fs_dir: []const u8,
-        rel_prefix: []const u8,
-        patterns: []const []u8,
-        excl: GlobExclude,
-        seen: *std.StringHashMapUnmanaged(void),
-        results: *std.ArrayList([]u8),
-    ) bool {
-        const EntryInfo = struct { name: []u8, is_dir: bool };
-        var items: std.ArrayList(EntryInfo) = .empty;
-        defer {
-            for (items.items) |it_info| allocator.free(it_info.name);
-            items.deinit(allocator);
-        }
-        {
-            var dir = std.Io.Dir.cwd().openDir(global_io, fs_dir, .{ .iterate = true }) catch return true;
-            defer dir.close(global_io);
-            var it = dir.iterate();
-            while (it.next(global_io) catch null) |item| {
-                items.append(allocator, .{
-                    .name = allocator.dupe(u8, item.name) catch @panic("out of memory"),
-                    .is_dir = item.kind == .directory,
-                }) catch @panic("out of memory");
-            }
-        }
-        const fs_sep: u8 = if (NodePath.native_win) '\\' else '/';
-        for (items.items) |info| {
-            const rel = if (rel_prefix.len == 0)
-                allocator.dupe(u8, info.name) catch @panic("out of memory")
-            else
-                std.mem.concat(allocator, u8, &.{ rel_prefix, "/", info.name }) catch @panic("out of memory");
-            defer allocator.free(rel);
-            const excluded = isExcluded(rel, excl) orelse return false;
-            if (excluded) continue;
-            for (patterns) |pat| {
-                if (NodePath.globMatchBraces(rel, pat, NodePath.native_win, 0)) {
-                    if (!seen.contains(rel)) {
-                        const owned = allocator.dupe(u8, rel) catch @panic("out of memory");
-                        results.append(allocator, owned) catch @panic("out of memory");
-                        seen.put(allocator, owned, {}) catch @panic("out of memory");
-                    }
-                    break;
-                }
-            }
-            if (info.is_dir) {
-                const child_fs = joinChildPath(fs_dir, info.name, fs_sep);
-                defer allocator.free(child_fs);
-                if (!walkGlobDir(child_fs, rel, patterns, excl, seen, results)) return false;
-            }
-        }
-        return true;
-    }
-
-    fn lessPath(_: void, a: []u8, b: []u8) bool {
-        return std.mem.order(u8, a, b) == .lt;
-    }
-
-    fn globSync(args: []const V) V {
-        defer Builtins.release(args);
-        var patterns: std.ArrayList([]u8) = .empty;
-        defer {
-            for (patterns.items) |p| allocator.free(p);
-            patterns.deinit(allocator);
-        }
-        if (!parsePatternList(Builtins.arg(args, 0), &patterns, "The \"pattern\" argument must be a string or array of strings")) {
-            return .undef;
-        }
-        var cwd_dir: []const u8 = ".";
-        var excl: GlobExclude = .none;
-
-        if (!parseGlobOpts(Builtins.arg(args, 1), &cwd_dir, &excl)) return .undef;
-        defer switch (excl) {
-            .globs => |pats| {
-                for (pats) |p| allocator.free(p);
-                allocator.free(pats);
-            },
-            else => {},
-        };
-        var results: std.ArrayList([]u8) = .empty;
-        var seen: std.StringHashMapUnmanaged(void) = .empty;
-
-        defer {
-            seen.deinit(allocator);
-            for (results.items) |r| allocator.free(r);
-            results.deinit(allocator);
-        }
-        if (patterns.items.len > 0) {
-            if (!walkGlobDir(cwd_dir, "", patterns.items, excl, &seen, &results)) {
-                return .undef;
-            }
-        }
-        std.mem.sort([]u8, results.items, {}, lessPath);
-        var pack: Pack = .{};
-
-        defer pack.free();
-        for (results.items) |r| pack.add(RtHelpers.makeStr(r));
-        return Collection.make(true, pack.values.items);
-    }
+    const globSync = NodeFsHighGlob.globSync;
 
     fn linkSync(args: []const V) V {
         defer Builtins.release(args);
@@ -419,7 +285,11 @@ pub const NodeFsHigh = struct {
                 return NodeFs.throwFsError(error.BadPathName, "link", existing_path);
             defer allocator.free(wexist);
             if (WinFsHigh.CreateHardLinkW(wnew.ptr, wexist.ptr, null) == 0) {
-                return NodeFs.throwFsError(WinFsHigh.mapWinErr(WinFsHigh.GetLastError()), "link", existing_path);
+                return NodeFs.throwFsError(
+                    WinFsHigh.mapWinErr(WinFsHigh.GetLastError()),
+                    "link",
+                    existing_path,
+                );
             }
             return .undef;
         }
@@ -433,7 +303,9 @@ pub const NodeFsHigh = struct {
         const resolved = NodePath.resolveSlice(&.{path}, true);
         defer allocator.free(resolved);
         const parts = NodePath.parseParts(resolved, true);
-        const dir_slice: []const u8 = if (is_dir) resolved else if (parts.dir.len > 0) parts.dir else parts.root;
+        const dir_slice: []const u8 = if (is_dir)
+            resolved
+        else if (parts.dir.len > 0) parts.dir else parts.root;
         const wdir = std.unicode.wtf8ToWtf16LeAllocZ(allocator, dir_slice) catch
             return NodeFs.throwFsError(error.BadPathName, "statfs", path);
         defer allocator.free(wdir);
@@ -467,33 +339,42 @@ pub const NodeFsHigh = struct {
         const bfree = total_free / bsize;
         const bavail = free_avail / bsize;
 
+        return makeStatfs(0, bsize, bsize, blocks, bfree, bavail, 0, 0);
+    }
+
+    fn makeStatfs(ty: u64, bs: u64, fr: u64, bl: u64, bf: u64, ba: u64, fi: u64, ff: u64) V {
         return Collection.make(false, &.{
-            str("type"),   num(0),
-            str("bsize"),  num(@floatFromInt(bsize)),
-            str("frsize"), num(@floatFromInt(bsize)),
-            str("blocks"), num(@floatFromInt(blocks)),
-            str("bfree"),  num(@floatFromInt(bfree)),
-            str("bavail"), num(@floatFromInt(bavail)),
-            str("files"),  num(0),
-            str("ffree"),  num(0),
+            str("type"),   num(@floatFromInt(ty)), str("bsize"),  num(@floatFromInt(bs)),
+            str("frsize"), num(@floatFromInt(fr)), str("blocks"), num(@floatFromInt(bl)),
+            str("bfree"),  num(@floatFromInt(bf)), str("bavail"), num(@floatFromInt(ba)),
+            str("files"),  num(@floatFromInt(fi)), str("ffree"),  num(@floatFromInt(ff)),
         });
     }
 
     fn statfsSync(args: []const V) V {
         defer Builtins.release(args);
         const path = NodeFs.requirePath(args, 0) orelse return .undef;
-        const st = std.Io.Dir.cwd().statFile(global_io, path, .{}) catch |err|
-            return NodeFs.throwFsError(err, "statfs", path);
+        const st = std.Io.Dir.cwd().statFile(
+            global_io,
+            path,
+            .{},
+        ) catch |err| return NodeFs.throwFsError(err, "statfs", path);
         if (builtin.os.tag == .windows) return statfsWin(path, st.kind == .directory);
-        return Collection.make(false, &.{
-            str("type"),   num(0),
-            str("bsize"),  num(4096),
-            str("frsize"), num(4096),
-            str("blocks"), num(0),
-            str("bfree"),  num(0),
-            str("bavail"), num(0),
-            str("files"),  num(0),
-            str("ffree"),  num(0),
-        });
+        if (comptime builtin.os.tag == .linux) {
+            const S = extern struct {
+                f: [11]u64,
+                ty: u32,
+                r: [5]i32,
+                extern "c" fn statvfs(p: [*:0]const u8, b: *@This()) c_int;
+            };
+            const zp = allocator.dupeZ(u8, path) catch @panic("out of memory");
+            defer allocator.free(zp);
+            var sv: S = std.mem.zeroes(S);
+            if (S.statvfs(zp.ptr, &sv) == 0) {
+                return makeStatfs(sv.ty, sv.f[0], sv.f[1], sv.f[2], sv.f[3], sv.f[4], sv.f[5], sv.f[6]);
+            }
+            return NodeFs.throwFsError(error.Unexpected, "statfs", path);
+        }
+        return makeStatfs(0, 4096, 4096, 0, 0, 0, 0, 0);
     }
 };

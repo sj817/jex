@@ -78,17 +78,30 @@ pub const NodeSqliteStmt = struct {
     fn bindOne(stmt: *Sqlite3Stmt, db: *Sqlite3, idx: c_int, val: V) bool {
         const rc: c_int = switch (val.view()) {
             .nil, .undef => sqlite3_bind_null(stmt, idx),
-            .num => |n| if (std.math.isFinite(n) and @trunc(n) == n and n >= -0x1p63 and n < 0x1p63) sqlite3_bind_int64(stmt, idx, @intFromFloat(n)) else sqlite3_bind_double(stmt, idx, n),
+            .num => |n| if (std.math.isFinite(n) and @trunc(n) == n and
+                n >= -0x1p63 and n < 0x1p63) sqlite3_bind_int64(
+                stmt,
+                idx,
+                @intFromFloat(n),
+            ) else sqlite3_bind_double(stmt, idx, n),
             .str => |s| blk: {
                 if (s.bytes.len > max_c_int) {
                     return failBool(throwRange("String value is too large to bind"));
                 }
-                break :blk sqlite3_bind_text(stmt, idx, if (s.bytes.len == 0) "".ptr else s.bytes.ptr, @intCast(s.bytes.len), SQLITE_TRANSIENT);
+
+                break :blk sqlite3_bind_text(
+                    stmt,
+                    idx,
+                    if (s.bytes.len == 0) "".ptr else s.bytes.ptr,
+                    @intCast(s.bytes.len),
+                    SQLITE_TRANSIENT,
+                );
             },
             .collection => |c| blk: {
                 if (comptime feat.bigint) {
                     if (c.kind == .bigint) {
-                        const i = c.data.bigint.?.toI64Exact() orelse return failBool(throwRange("BigInt value is too large to bind"));
+                        const i = c.data.bigint.?.toI64Exact() orelse
+                            return failBool(throwRange("BigInt value is too large to bind"));
                         break :blk sqlite3_bind_int64(stmt, idx, i);
                     }
                 }
@@ -98,7 +111,14 @@ pub const NodeSqliteStmt = struct {
                         if (bytes.len > max_c_int) {
                             return failBool(throwRange("Blob value is too large to bind"));
                         }
-                        break :blk sqlite3_bind_blob(stmt, idx, if (bytes.len == 0) "".ptr else bytes.ptr, @intCast(bytes.len), SQLITE_TRANSIENT);
+
+                        break :blk sqlite3_bind_blob(
+                            stmt,
+                            idx,
+                            if (bytes.len == 0) "".ptr else bytes.ptr,
+                            @intCast(bytes.len),
+                            SQLITE_TRANSIENT,
+                        );
                     }
                 }
 
@@ -107,16 +127,23 @@ pub const NodeSqliteStmt = struct {
             else => return failBool(throwType("Provided value cannot be bound to SQLite parameter")),
         };
 
-        return if (rc == SQLITE_OK) true else failBool(throwSqliteErr(db, rc, null));
+        if (rc == SQLITE_OK) {
+            return true;
+        }
+
+        return failBool(throwSqliteErr(db, rc, null));
     }
 
     fn bindNamedParams(st: *StmtState, db: *Sqlite3, stmt: *Sqlite3Stmt, param_count: c_int, obj_v: V) bool {
         const obj = obj_v.asCol();
+
         const keys = Objects.ownVisibleKeys(obj, false);
+
         defer {
             Builtins.release(keys);
             allocator.free(keys);
         }
+
         for (keys) |kv| {
             const key = kv.asStr().bytes;
             var exact_idx: c_int = 0;
@@ -129,10 +156,12 @@ pub const NodeSqliteStmt = struct {
                 if (pname.len == 0 or (pname[0] != ':' and pname[0] != '@' and pname[0] != '$')) {
                     continue;
                 }
+
                 if (eq(u8, pname, key)) {
                     exact_idx = i;
                     break;
                 }
+
                 if (st.allow_bare and pname.len > 1 and eq(u8, pname[1..], key)) {
                     bare_idx = i;
                     bare_name = pname;
@@ -140,12 +169,17 @@ pub const NodeSqliteStmt = struct {
                 }
             }
             if (exact_idx == 0 and bare_hits > 1) {
-                return failBool(RtHelpers.throwCodeError("Error", "ERR_INVALID_STATE", "Cannot create bare named parameter because of conflicting names"));
+                return failBool(RtHelpers.throwCodeError(
+                    "Error",
+                    "ERR_INVALID_STATE",
+                    "Cannot create bare named parameter because of conflicting names",
+                ));
             }
             const target_idx = if (exact_idx != 0) exact_idx else bare_idx;
             if (target_idx == 0) {
                 if (st.allow_unknown) continue;
-                const msg = std.mem.concat(allocator, u8, &.{ "Unknown named parameter '", key, "'" }) catch @panic("out of memory");
+                const msg = std.mem.concat(allocator, u8, &.{ "Unknown named parameter '", key, "'" }) catch
+                    @panic("out of memory");
                 defer allocator.free(msg);
 
                 return failBool(setErr(Collection.make(false, &.{
@@ -196,12 +230,18 @@ pub const NodeSqliteStmt = struct {
         return true;
     }
 
-    fn int64ToV(v: i64, as_bigint: bool) ?V {
-        if (as_bigint) return if (comptime feat.bigint) BigIntBuiltin.fromI64V(v) else num(@floatFromInt(v));
-        return if (v < -max_safe_int or v > max_safe_int) failNull(V, throwRange("Value is too large to be represented as a JavaScript number")) else num(@floatFromInt(v));
+    pub fn int64ToV(v: i64, as_bigint: bool) ?V {
+        if (as_bigint) {
+            if (comptime feat.bigint) return BigIntBuiltin.fromI64V(v);
+            return num(@floatFromInt(v));
+        }
+        if (v < -max_safe_int or v > max_safe_int) {
+            return failNull(V, throwRange("Value is too large to be represented as a JavaScript number"));
+        }
+        return num(@floatFromInt(v));
     }
 
-    fn readColValue(stmt: *Sqlite3Stmt, col: c_int, read_bigints: bool) ?V {
+    pub fn readColValue(stmt: *Sqlite3Stmt, col: c_int, read_bigints: bool) ?V {
         return switch (sqlite3_column_type(stmt, col)) {
             SQLITE_NULL => .nil,
             SQLITE_INTEGER => int64ToV(sqlite3_column_int64(stmt, col), read_bigints),
@@ -209,13 +249,18 @@ pub const NodeSqliteStmt = struct {
             SQLITE_TEXT => blk: {
                 const ptr = sqlite3_column_text(stmt, col);
                 const n = sqlite3_column_bytes(stmt, col);
-                break :blk if (ptr == null or n <= 0) str("") else RtHelpers.makeStr(ptr.?[0..@intCast(n)]);
+                if (ptr == null or n <= 0) break :blk str("");
+                break :blk RtHelpers.makeStr(ptr.?[0..@intCast(n)]);
             },
             SQLITE_BLOB => blk: {
                 const ptr = sqlite3_column_blob(stmt, col);
                 const n = sqlite3_column_bytes(stmt, col);
                 if (comptime !feat.binary) break :blk Collection.make(true, &.{});
-                const raw = if (ptr == null or n <= 0) allocator.alloc(u8, 0) catch @panic("out of memory") else allocator.dupe(u8, ptr.?[0..@intCast(n)]) catch @panic("out of memory");
+                const raw = b246: {
+                    if (ptr == null or
+                        n <= 0) break :b246 allocator.alloc(u8, 0) catch @panic("out of memory");
+                    break :b246 allocator.dupe(u8, ptr.?[0..@intCast(n)]) catch @panic("out of memory");
+                };
                 break :blk BufferBuiltin.makeFromRaw(raw, false);
             },
             else => .nil,
@@ -234,7 +279,11 @@ pub const NodeSqliteStmt = struct {
             };
             return Collection.make(true, items);
         }
-        if (comptime stmt_has_extra) return Extra.readRowObj(st, stmt, count) else unreachable;
+        if (comptime stmt_has_extra) {
+            return Extra.readRowObj(st, stmt, count);
+        } else {
+            unreachable;
+        }
     }
 
     fn collectRows(ctx: OpenStmtCtx, args: []const V) ?V {
@@ -259,7 +308,11 @@ pub const NodeSqliteStmt = struct {
     }
 
     fn optCStr(p: ?[*:0]const u8) V {
-        return if (p) |s| RtHelpers.makeStr(std.mem.span(s)) else .nil;
+        if (p) |s| {
+            return RtHelpers.makeStr(std.mem.span(s));
+        } else {
+            return .nil;
+        }
     }
 
     fn stmtSourceSqlFn(frame: Frame) V {
@@ -301,7 +354,10 @@ pub const NodeSqliteStmt = struct {
         defer _ = sqlite3_reset(ctx.stmt);
         const rc = sqlite3_step(ctx.stmt);
         if (rc == SQLITE_DONE) return .undef;
-        return if (rc == SQLITE_ROW) (readRow(ctx.st, ctx.stmt) orelse .undef) else throwSqliteErr(ctx.db, rc, null);
+        if (rc == SQLITE_ROW) {
+            return (readRow(ctx.st, ctx.stmt) orelse .undef);
+        }
+        return throwSqliteErr(ctx.db, rc, null);
     }
 
     fn stmtAllFn(frame: Frame) V {
@@ -358,19 +414,78 @@ pub const NodeSqliteStmt = struct {
         };
     }
 
-    fn meth(code: *const fn (Frame) V, arity: u16, id: u32) V {
+    pub fn meth(code: *const fn (Frame) V, arity: u16, id: u32) V {
         return V.makeCall(.{ .code = code, .arity = arity, .named = id, .env = null });
     }
 
     fn makeStmtObject(id: u64) V {
         return Collection.make(false, &.{
-            str("\x00tag"),                     str("StatementSync"),                                       str("\x00id"),                         num(@floatFromInt(id)),
-            str("\x00g:sourceSQL"),             meth(stmtSourceSqlFn, 0, 0x5351_0010),                      str("\x00g:expandedSQL"),              meth(stmtExpandedSqlFn, 0, 0x5351_0011),
-            str("run"),                         meth(stmtRunFn, 0, 0x5351_0012),                            str("get"),                            meth(stmtGetFn, 0, 0x5351_0013),
-            str("all"),                         meth(stmtAllFn, 0, 0x5351_0014),                            str("iterate"),                        meth(stmtIterateFn, 0, 0x5351_0015),
-            str("columns"),                     meth(stmtColumnsFn, 0, 0x5351_0016),                        str("setReadBigInts"),                 meth(StmtFlagSetter("read_bigints").call, 1, 0x5351_0017),
-            str("setAllowBareNamedParameters"), meth(StmtFlagSetter("allow_bare").call, 1, 0x5351_0018),    str("setAllowUnknownNamedParameters"), meth(StmtFlagSetter("allow_unknown").call, 1, 0x5351_0019),
-            str("setReturnArrays"),             meth(StmtFlagSetter("return_arrays").call, 1, 0x5351_001a),
+            str("\x00tag"),
+            str("StatementSync"),
+            str("\x00id"),
+            num(@floatFromInt(id)),
+            str("\x00g:sourceSQL"),
+            meth(
+                stmtSourceSqlFn,
+                0,
+                0x5351_0010,
+            ),
+            str("\x00g:expandedSQL"),
+            meth(
+                stmtExpandedSqlFn,
+                0,
+                0x5351_0011,
+            ),
+            str("run"),
+            meth(
+                stmtRunFn,
+                0,
+                0x5351_0012,
+            ),
+            str("get"),
+            meth(
+                stmtGetFn,
+                0,
+                0x5351_0013,
+            ),
+            str("all"),
+            meth(
+                stmtAllFn,
+                0,
+                0x5351_0014,
+            ),
+            str("iterate"),
+            meth(
+                stmtIterateFn,
+                0,
+                0x5351_0015,
+            ),
+            str("columns"),
+            meth(
+                stmtColumnsFn,
+                0,
+                0x5351_0016,
+            ),
+            str("setReadBigInts"),
+            meth(
+                StmtFlagSetter("read_bigints").call,
+                1,
+                0x5351_0017,
+            ),
+            str("setAllowBareNamedParameters"),
+            meth(
+                StmtFlagSetter("allow_bare").call,
+                1,
+                0x5351_0018,
+            ),
+            str("setAllowUnknownNamedParameters"),
+            meth(
+                StmtFlagSetter("allow_unknown").call,
+                1,
+                0x5351_0019,
+            ),
+            str("setReturnArrays"),
+            meth(StmtFlagSetter("return_arrays").call, 1, 0x5351_001a),
         });
     }
 };

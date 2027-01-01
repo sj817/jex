@@ -43,8 +43,11 @@ pub const NodeDispatchWeb = struct {
     pub fn callUrlCrypto(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.url) {
             if (comptime eq(u8, name, "url_new")) return UrlBuiltin.create(args);
+
             if (comptime eq(u8, name, "url_canParse")) return UrlBuiltin.canParse(args);
+
             if (comptime eq(u8, name, "url_parse")) return UrlBuiltin.parseStatic(args);
+
             if (comptime eq(u8, name, "url_createObjectURL")) {
                 return ObjectUrlRegistry.createObjectURL(args);
             }
@@ -100,7 +103,12 @@ pub const NodeDispatchWeb = struct {
                 return NodeCryptoCipher.createCipheriv(args, true);
             }
             if (comptime eq(u8, name, "crypto_hash")) return NodeCrypto.oneShotHash(args);
-            if (comptime eq(u8, name, "crypto_randomBytes")) return if (comptime feat.async_rt) NodeCryptoAsync.randomBytesMaybeAsync(args) else NodeCrypto.randomBytes(args);
+            if (comptime eq(u8, name, "crypto_randomBytes")) {
+                if (comptime feat.async_rt) {
+                    return NodeCryptoAsync.randomBytesMaybeAsync(args);
+                }
+                return NodeCrypto.randomBytes(args);
+            }
             if (comptime eq(u8, name, "crypto_randomInt")) return NodeCrypto.randomInt(args);
             if (comptime eq(u8, name, "crypto_randomUUID")) return NodeCrypto.randomUUID(args);
             if (comptime eq(u8, name, "crypto_timingSafeEqual")) {
@@ -363,7 +371,9 @@ pub const NodeDispatchWeb = struct {
                 return WebGlobals.consoleLog(args, true);
             }
 
-            if (comptime eq(u8, name, "console_log") or eq(u8, name, "console_info") or eq(u8, name, "console_debug")) {
+            if (comptime eq(u8, name, "console_log") or eq(u8, name, "console_info") or
+                eq(u8, name, "console_debug"))
+            {
                 return WebGlobals.consoleLog(args, false);
             }
 

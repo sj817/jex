@@ -2,13 +2,10 @@
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
-const feat = _zls.feat;
 const HttpAgentPool = _zls.HttpAgentPool;
 const HttpClientRuntime = _zls.HttpClientRuntime;
-const NodeHttpClient = _zls.NodeHttpClient;
+const HttpWireClientRes = _zls.HttpWireClientRes;
 const RtHelpers = _zls.RtHelpers;
-const TlsStream = _zls.TlsStream;
-var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 // @jex-zls:end
 
@@ -17,14 +14,27 @@ pub const HttpWireClient = struct {
     const max_head_line: usize = 64 * 1024;
     const max_replay_bytes: usize = 1024 * 1024;
 
-    const ResMeta = struct { content_length: ?usize = null, chunked: bool = false, conn_close: bool = false, conn_keep: bool = false, is_http10: bool = false };
+    const ResMeta =
+        struct {
+            content_length: ?usize = null,
+            chunked: bool = false,
+            conn_close: bool = false,
+            conn_keep: bool = false,
+            is_http10: bool = false,
+        };
 
     const BufReader = struct {
         r: *std.Io.Reader,
         sr: ?*std.Io.net.Stream.Reader = null,
         bytes_read: usize = 0,
         fn peek(self: *BufReader) ![]const u8 {
-            return self.r.peekGreedy(1) catch |err| if (err == error.EndOfStream) error.EndOfStream else (if (self.sr) |s| s.err else null) orelse error.ConnectionResetByPeer;
+            return self.r.peekGreedy(1) catch |err| if (err == error.EndOfStream)
+                error.EndOfStream
+            else
+                (if (self.sr) |s|
+                    s.err
+                else
+                    null) orelse error.ConnectionResetByPeer;
         }
 
         fn toss(self: *BufReader, n: usize) void {
@@ -70,7 +80,8 @@ pub const HttpWireClient = struct {
 
     fn hasToken(value: []const u8, token: []const u8) bool {
         var it = std.mem.splitScalar(u8, value, ',');
-        while (it.next()) |part| if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, part, " \t"), token)) return true;
+        while (it.next()) |part| if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, part, " \t"), token))
+            return true;
         return false;
     }
 
@@ -91,16 +102,32 @@ pub const HttpWireClient = struct {
         } else for (vecs) |v| put(replay, v);
     }
 
-    fn buildRequestHead(job: *const HttpClientRuntime.ClientJob, uri: std.Uri, def_port: u16, force_close: bool, body_len: usize, req_close: *bool) []u8 {
+    fn buildRequestHead(
+        job: *const HttpClientRuntime.ClientJob,
+        uri: std.Uri,
+        def_port: u16,
+        force_close: bool,
+        body_len: usize,
+        req_close: *bool,
+    ) []u8 {
         var out: std.ArrayList(u8) = .empty;
-        inline for (.{ job.method, " ", if (uri.path.percent_encoded.len > 0) uri.path.percent_encoded else "/" }) |p| put(&out, p);
+        inline for (.{
+            job.method,
+            " ",
+            if (uri.path.percent_encoded.len > 0) uri.path.percent_encoded else "/",
+        }) |p| put(&out, p);
         if (uri.query) |q| inline for (.{ "?", q.percent_encoded }) |p| put(&out, p);
         put(&out, " HTTP/1.1\r\n");
         var f: [4]bool = .{ false, false, false, false };
         const keep = !force_close and job.agent.use_pool and job.agent.keep_alive;
         req_close.* = !keep;
         for (job.req_headers.items) |h| {
-            inline for (.{ "host", "connection", "content-length", "transfer-encoding" }, 0..) |nm, k| f[k] = f[k] or std.ascii.eqlIgnoreCase(h.name, nm);
+            inline for (.{
+                "host",
+                "connection",
+                "content-length",
+                "transfer-encoding",
+            }, 0..) |nm, k| f[k] = f[k] or std.ascii.eqlIgnoreCase(h.name, nm);
             if (std.ascii.eqlIgnoreCase(h.name, "connection")) {
                 req_close.* = force_close or hasToken(h.value, "close");
             }
@@ -109,20 +136,42 @@ pub const HttpWireClient = struct {
 
         if (!f[0]) {
             const v6 = std.mem.indexOfScalar(u8, job.host, ':') != null;
-            inline for (.{ "Host: ", if (v6) "[" else "", job.host, if (v6) "]" else "" }) |p| put(&out, p);
+            inline for (.{ "Host: ", if (v6)
+                "["
+            else
+                "", job.host, if (v6) "]" else "" }) |p| put(&out, p);
             if (job.port != def_port) {
-                inline for (.{ ":", std.fmt.bufPrint(&nbuf, "{d}", .{job.port}) catch unreachable }) |p| put(&out, p);
+                inline for (.{
+                    ":",
+                    std.fmt.bufPrint(&nbuf, "{d}", .{job.port}) catch unreachable,
+                }) |p| put(&out, p);
             }
             put(&out, "\r\n");
         }
 
-        if (!f[1] or force_close) put(&out, if (keep) "Connection: keep-alive\r\n" else "Connection: close\r\n");
-        for (job.req_headers.items) |h| if (!(force_close and std.ascii.eqlIgnoreCase(h.name, "connection"))) inline for (.{ h.name, ": ", h.value, "\r\n" }) |p| put(&out, p);
+        if (!f[1] or force_close) put(
+            &out,
+            if (keep) "Connection: keep-alive\r\n" else "Connection: close\r\n",
+        );
+        for (job.req_headers.items) |h| if (!(force_close and std.ascii.eqlIgnoreCase(h.name, "connection")))
+            inline for (.{
+                h.name,
+                ": ",
+                h.value,
+                "\r\n",
+            }) |p| put(&out, p);
         if (!force_close and job.use_chunked) {
             if (!f[3]) put(&out, "Transfer-Encoding: chunked\r\n");
         } else if ((force_close or job.direct_end) and !f[2] and !f[3]) {
-            if (body_len > 0 or (!force_close and (std.ascii.eqlIgnoreCase(job.method, "POST") or std.ascii.eqlIgnoreCase(job.method, "PUT") or std.ascii.eqlIgnoreCase(job.method, "PATCH")))) {
-                inline for (.{ "Content-Length: ", std.fmt.bufPrint(&nbuf, "{d}", .{body_len}) catch unreachable, "\r\n" }) |p| put(&out, p);
+            if (body_len > 0 or (!force_close and (std.ascii.eqlIgnoreCase(job.method, "POST") or
+                std.ascii.eqlIgnoreCase(job.method, "PUT") or
+                std.ascii.eqlIgnoreCase(job.method, "PATCH"))))
+            {
+                inline for (.{
+                    "Content-Length: ",
+                    std.fmt.bufPrint(&nbuf, "{d}", .{body_len}) catch unreachable,
+                    "\r\n",
+                }) |p| put(&out, p);
             }
         }
         put(&out, "\r\n");
@@ -130,7 +179,13 @@ pub const HttpWireClient = struct {
         return out.toOwnedSlice(work_alloc) catch @panic("out of memory");
     }
 
-    fn retryFreshSocket(job: *HttpClientRuntime.ClientJob, stream: *std.Io.net.Stream, reused: *bool, head: []const u8, replay: []const u8) !void {
+    fn retryFreshSocket(
+        job: *HttpClientRuntime.ClientJob,
+        stream: *std.Io.net.Stream,
+        reused: *bool,
+        head: []const u8,
+        replay: []const u8,
+    ) !void {
         job.setActiveStream(null);
         HttpAgentPool.closeStreamQuiet(stream.*);
         reused.* = false;
@@ -142,17 +197,54 @@ pub const HttpWireClient = struct {
         try writeVec(stream.*, if (replay.len > 0) &vecs else vecs[0..1]);
     }
 
-    fn writeSeg(job: *HttpClientRuntime.ClientJob, stream: *std.Io.net.Stream, reused: *bool, head: []const u8, replay: *std.ArrayList(u8), can_replay: *bool, vecs: [][]const u8) !void {
+    fn writeSeg(
+        job: *HttpClientRuntime.ClientJob,
+        stream: *std.Io.net.Stream,
+        reused: *bool,
+        head: []const u8,
+        replay: *std.ArrayList(u8),
+        can_replay: *bool,
+        vecs: [][]const u8,
+    ) !void {
         if (reused.*) appendReplay(replay, can_replay, vecs);
-        writeVec(stream.*, vecs) catch |err| if (reused.* and can_replay.* and !job.isAborted()) try retryFreshSocket(job, stream, reused, head, replay.items) else return err;
+        writeVec(stream.*, vecs) catch |err| if (reused.* and can_replay.* and !job.isAborted())
+            try retryFreshSocket(
+                job,
+                stream,
+                reused,
+                head,
+                replay.items,
+            )
+        else
+            return err;
     }
 
-    fn sendAndStream(job: *HttpClientRuntime.ClientJob, stream: *std.Io.net.Stream, reused: *bool, head: []const u8, replay: *std.ArrayList(u8), can_replay: *bool) !void {
+    fn sendAndStream(
+        job: *HttpClientRuntime.ClientJob,
+        stream: *std.Io.net.Stream,
+        reused: *bool,
+        head: []const u8,
+        replay: *std.ArrayList(u8),
+        can_replay: *bool,
+    ) !void {
         var hv = [1][]const u8{head};
-        writeVec(stream.*, &hv) catch |err| if (reused.* and can_replay.* and !job.isAborted()) try retryFreshSocket(job, stream, reused, head, &.{}) else return err;
+        writeVec(stream.*, &hv) catch |err| if (reused.* and can_replay.* and !job.isAborted())
+            try retryFreshSocket(
+                job,
+                stream,
+                reused,
+                head,
+                &.{},
+            )
+        else
+            return err;
         while (true) {
             job.stream_mutex.lockUncancelable(global_io);
-            while (job.write_chunks.items.len == 0 and !job.write_ended and !job.aborted) job.stream_cond.waitUncancelable(global_io, &job.stream_mutex);
+            while (job.write_chunks.items.len == 0 and !job.write_ended and
+                !job.aborted) job.stream_cond.waitUncancelable(
+                global_io,
+                &job.stream_mutex,
+            );
             const ab = job.aborted;
             var batch = job.write_chunks;
             job.write_chunks = .empty;
@@ -169,7 +261,11 @@ pub const HttpWireClient = struct {
                     var dv = [1][]const u8{data};
                     try writeSeg(job, stream, reused, head, replay, can_replay, &dv);
                 } else {
-                    var cv = [3][]const u8{ std.fmt.bufPrint(&hbuf, "{x}\r\n", .{data.len}) catch unreachable, data, "\r\n" };
+                    var cv = [3][]const u8{ std.fmt.bufPrint(
+                        &hbuf,
+                        "{x}\r\n",
+                        .{data.len},
+                    ) catch unreachable, data, "\r\n" };
                     try writeSeg(job, stream, reused, head, replay, can_replay, &cv);
                 }
             };
@@ -183,233 +279,10 @@ pub const HttpWireClient = struct {
         }
     }
 
-    fn parseHdrLine(ln: []const u8, meta: *ResMeta, job: *HttpClientRuntime.ClientJob, save: bool) void {
-        const col = std.mem.indexOfScalar(u8, ln, ':') orelse return;
-        const k = std.mem.trim(u8, ln[0..col], " \t");
-        const v = std.mem.trim(u8, ln[col + 1 ..], " \t");
-        if (std.ascii.eqlIgnoreCase(k, "transfer-encoding") and hasToken(v, "chunked")) {
-            meta.chunked = true;
-        }
-        if (std.ascii.eqlIgnoreCase(k, "content-length")) if (std.fmt.parseInt(usize, v, 10)) |cl| {
-            meta.content_length = cl;
-        } else |_| {};
-        if (std.ascii.eqlIgnoreCase(k, "connection")) {
-            meta.conn_close = meta.conn_close or hasToken(v, "close");
-            meta.conn_keep = meta.conn_keep or hasToken(v, "keep-alive");
-        }
-        if (save) {
-            job.res_headers.append(work_alloc, .{ .name = NodeHttpClient.dupeBytes(work_alloc, k), .value = NodeHttpClient.dupeBytes(work_alloc, v) }) catch @panic("out of memory");
-        }
-    }
-
-    fn parseResponseHead(reader: *BufReader, job: *HttpClientRuntime.ClientJob) !ResMeta {
-        var line: std.ArrayList(u8) = .empty;
-        defer line.deinit(work_alloc);
-        while (true) {
-            reader.readLine(&line, max_head_line) catch |err| return if (reader.bytes_read == 0) error.StaleSocket else err;
-            if (line.items.len == 0) continue;
-            const sp1 = std.mem.indexOfScalar(u8, line.items, ' ') orelse return error.InvalidFormat;
-            const rest = std.mem.trimStart(u8, line.items[sp1 + 1 ..], " ");
-            const sp2 = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
-            const code = std.fmt.parseInt(u16, rest[0..sp2], 10) catch return error.InvalidFormat;
-            const is_10 = std.mem.endsWith(u8, line.items[0..sp1], "1.0");
-            var meta: ResMeta = .{ .is_http10 = is_10 };
-            NodeHttpClient.freePairs(work_alloc, &job.res_headers);
-            job.res_headers = .empty;
-            while (true) {
-                try reader.readLine(&line, max_head_line);
-                if (line.items.len == 0) break;
-                parseHdrLine(line.items, &meta, job, code >= 200);
-            }
-            if (code >= 200) {
-                RtHelpers.freeBytes(work_alloc, job.http_version);
-                RtHelpers.freeBytes(work_alloc, job.status_message);
-                job.http_version = NodeHttpClient.dupeBytes(work_alloc, if (is_10) "1.0" else "1.1");
-                job.status_code = code;
-                job.status_message = NodeHttpClient.dupeBytes(work_alloc, if (sp2 < rest.len) std.mem.trimStart(u8, rest[sp2 + 1 ..], " ") else "");
-                return meta;
-            }
-        }
-    }
-
-    fn readResponseBody(reader: *BufReader, job: *HttpClientRuntime.ClientJob, meta: ResMeta) !bool {
-        const limit = HttpClientRuntime.max_body_bytes;
-        if (std.ascii.eqlIgnoreCase(job.method, "HEAD") or job.status_code == 204 or job.status_code == 304) {
-            return true;
-        }
-        if (meta.content_length) |cl| if (!meta.chunked) {
-            if (cl > limit) return error.InvalidFormat;
-            if (cl > 0) {
-                const buf = work_alloc.alloc(u8, cl) catch @panic("out of memory");
-                errdefer work_alloc.free(buf);
-                try reader.readExact(buf);
-                job.res_body = buf;
-            }
-            return true;
-        };
-        var body: std.ArrayList(u8) = .empty;
-
-        errdefer body.deinit(work_alloc);
-        if (meta.chunked) {
-            var line: std.ArrayList(u8) = .empty;
-            defer line.deinit(work_alloc);
-            while (true) {
-                try reader.readLine(&line, max_head_line);
-                const sz = std.fmt.parseInt(usize, std.mem.trim(u8, std.mem.sliceTo(line.items, ';'), " \t"), 16) catch return error.InvalidFormat;
-                if (sz == 0) {
-                    while (true) {
-                        try reader.readLine(&line, max_head_line);
-                        if (line.items.len == 0) break;
-                    }
-                    job.res_body = body.toOwnedSlice(work_alloc) catch @panic("out of memory");
-                    return true;
-                }
-                if (body.items.len + sz > limit) return error.InvalidFormat;
-                const prev = body.items.len;
-                body.resize(work_alloc, prev + sz) catch @panic("out of memory");
-                try reader.readExact(body.items[prev..][0..sz]);
-                try reader.readLine(&line, 16);
-            }
-        }
-
-        while (body.items.len < limit) {
-            const avail = reader.peek() catch |err| if (err == error.EndOfStream) break else return err;
-            const take = @min(avail.len, limit - body.items.len);
-            put(&body, avail[0..take]);
-            reader.toss(take);
-        }
-        job.res_body = body.toOwnedSlice(work_alloc) catch @panic("out of memory");
-        return false;
-    }
-
-    fn executePlainHttp(job: *HttpClientRuntime.ClientJob, uri: std.Uri) void {
-        const ag = job.agent;
-        if (ag.use_pool) {
-            HttpAgentPool.acquireSlot(ag.agent_id, job.host, job.port, ag.max_sockets) catch |err| return HttpClientRuntime.setJobErr(job, err);
-        }
-        defer if (ag.use_pool) HttpAgentPool.releaseSlot(ag.agent_id, job.host, job.port, ag.max_sockets);
-        var reused = false;
-        var stream: std.Io.net.Stream = blk: {
-            if (job.pre_stream) |ps| {
-                job.pre_stream = null;
-                reused = true;
-                break :blk ps;
-            }
-            if (ag.use_pool and ag.keep_alive)
-                if (HttpAgentPool.acquire(ag.agent_id, job.host, job.port, ag.fifo)) |p| {
-                    reused = true;
-                    break :blk p;
-                };
-            break :blk HttpAgentPool.connectTcp(job.host, job.port) catch |err| return HttpClientRuntime.setJobErr(job, err);
-        };
-        var keep_stream = false;
-        job.reused_socket.store(reused, .release);
-        job.setActiveStream(stream);
-
-        defer {
-            job.setActiveStream(null);
-            if (!keep_stream) HttpAgentPool.closeStreamQuiet(stream);
-        }
-        var req_close = true;
-        const head = buildRequestHead(job, uri, 80, false, job.initial_body_len, &req_close);
-        defer work_alloc.free(head);
-        var replay: std.ArrayList(u8) = .empty;
-
-        defer replay.deinit(work_alloc);
-        var can_replay = true;
-        sendAndStream(job, &stream, &reused, head, &replay, &can_replay) catch |err| return HttpClientRuntime.setJobErr(job, err);
-        var rbuf: [16384]u8 = undefined;
-        var sr = stream.reader(global_io, &rbuf);
-        var reader: BufReader = .{ .r = &sr.interface, .sr = &sr };
-        const meta = parseResponseHead(&reader, job) catch |err| blk: {
-            if (err == error.StaleSocket and reused and can_replay and !job.isAborted()) {
-                retryFreshSocket(job, &stream, &reused, head, replay.items) catch |e2| return HttpClientRuntime.setJobErr(job, e2);
-                sr = stream.reader(global_io, &rbuf);
-                reader = .{ .r = &sr.interface, .sr = &sr };
-                break :blk parseResponseHead(&reader, job) catch |e3| return HttpClientRuntime.setJobErr(job, e3);
-            }
-            return HttpClientRuntime.setJobErr(job, err);
-        };
-        const clean = readResponseBody(&reader, job, meta) catch |err| return HttpClientRuntime.setJobErr(job, err);
-        job.ok = true;
-
-        if (ag.use_pool and ag.keep_alive and !req_close and !meta.conn_close and (!meta.is_http10 or meta.conn_keep) and clean and sr.interface.buffered().len == 0 and !job.isAborted()) {
-            job.setActiveStream(null);
-            keep_stream = true;
-            HttpAgentPool.release(ag.agent_id, job.host, job.port, stream, ag.max_free_sockets);
-        }
-    }
-
-    fn executeTls(job: *HttpClientRuntime.ClientJob, uri: std.Uri, req_body: []const u8) void {
-        if (comptime !feat.tls) unreachable else {
-            const is_ip = (std.Io.net.IpAddress.parse(job.host, 0) catch null) != null;
-            const tls = TlsStream.connect(job.host, job.port, if (job.servername.len > 0) job.servername else if (is_ip) "" else job.host, job.reject_unauth, if (job.ca_pem.len > 0) job.ca_pem else null) catch |err| return HttpClientRuntime.setJobErr(job, err);
-            defer tls.closeAndDeinit();
-            var dummy = true;
-            const head = buildRequestHead(job, uri, 443, true, req_body.len, &dummy);
-            defer work_alloc.free(head);
-            tls.writeAll(head) catch |err| return HttpClientRuntime.setJobErr(job, err);
-            if (req_body.len > 0) {
-                tls.writeAll(req_body) catch |err| return HttpClientRuntime.setJobErr(job, err);
-            }
-            var reader: BufReader = .{ .r = &tls.client.reader };
-            const meta = parseResponseHead(&reader, job) catch |err| return HttpClientRuntime.setJobErr(job, err);
-            _ = readResponseBody(&reader, job, meta) catch |err| return HttpClientRuntime.setJobErr(job, err);
-            job.ok = true;
-        }
-    }
-
-    fn executeStdHttps(job: *HttpClientRuntime.ClientJob, uri: std.Uri, req_body: []const u8) void {
-        const U = NodeHttpClient;
-        const method = std.meta.stringToEnum(std.http.Method, job.method) orelse {
-            job.err_code = "ERR_INVALID_ARG_VALUE";
-            job.err_msg = U.dupeBytes(work_alloc, "Unsupported HTTP method");
-            return;
-        };
-        var client: std.http.Client = .{ .allocator = work_alloc, .io = global_io };
-        defer client.deinit();
-        var extra: std.ArrayList(std.http.Header) = .empty;
-
-        defer extra.deinit(work_alloc);
-        var hdrs: std.http.Client.Request.Headers = .{ .accept_encoding = .omit };
-        var has_cl = false;
-        for (job.req_headers.items) |h| {
-            var hit_std = false;
-            inline for (.{ .{ "host", "host" }, .{ "authorization", "authorization" }, .{ "user-agent", "user_agent" }, .{ "connection", "connection" }, .{ "accept-encoding", "accept_encoding" }, .{ "content-type", "content_type" } }) |p| if (std.ascii.eqlIgnoreCase(h.name, p[0])) {
-                @field(hdrs, p[1]) = .{ .override = h.value };
-                hit_std = true;
-            };
-            if (!hit_std) {
-                const is_cl = std.ascii.eqlIgnoreCase(h.name, "content-length");
-                has_cl = has_cl or is_cl;
-                if (!is_cl or !method.requestHasBody()) {
-                    extra.append(work_alloc, .{ .name = h.name, .value = h.value }) catch @panic("out of memory");
-                }
-            }
-        }
-        var cl_buf: [24]u8 = undefined;
-
-        if (!method.requestHasBody() and req_body.len > 0 and !has_cl) {
-            extra.append(work_alloc, .{ .name = "Content-Length", .value = std.fmt.bufPrint(&cl_buf, "{d}", .{req_body.len}) catch unreachable }) catch @panic("out of memory");
-        }
-        var http_req = client.request(method, uri, .{ .keep_alive = false, .redirect_behavior = .unhandled, .headers = hdrs, .extra_headers = extra.items }) catch |err| return HttpClientRuntime.setJobErr(job, err);
-        defer http_req.deinit();
-        if (method.requestHasBody()) http_req.sendBodyComplete(@constCast(req_body)) catch |err| return HttpClientRuntime.setJobErr(job, err) else if (req_body.len > 0) {
-            http_req.sendBodilessUnflushed() catch |err| return HttpClientRuntime.setJobErr(job, err);
-            http_req.connection.?.writer().writeAll(req_body) catch |err| return HttpClientRuntime.setJobErr(job, err);
-            http_req.connection.?.flush() catch |err| return HttpClientRuntime.setJobErr(job, err);
-        } else http_req.sendBodiless() catch |err| return HttpClientRuntime.setJobErr(job, err);
-        var response = http_req.receiveHead(&.{}) catch |err| return HttpClientRuntime.setJobErr(job, err);
-        job.status_code = @intFromEnum(response.head.status);
-        job.status_message = U.dupeBytes(work_alloc, response.head.reason);
-        job.http_version = U.dupeBytes(work_alloc, if (response.head.version == .@"HTTP/1.0") "1.0" else "1.1");
-        var hit = response.head.iterateHeaders();
-
-        while (hit.next()) |h| job.res_headers.append(work_alloc, .{ .name = U.dupeBytes(work_alloc, h.name), .value = U.dupeBytes(work_alloc, h.value) }) catch @panic("out of memory");
-        if (!(method == .HEAD or response.head.status.class() == .informational or response.head.status == .no_content or response.head.status == .not_modified)) {
-            var tbuf: [4096]u8 = undefined;
-            job.res_body = response.reader(&tbuf).allocRemaining(work_alloc, .limited(HttpClientRuntime.max_body_bytes)) catch |err| return HttpClientRuntime.setJobErr(job, err);
-        }
-        job.ok = true;
-    }
+    const parseHdrLine = HttpWireClientRes.parseHdrLine;
+    const parseResponseHead = HttpWireClientRes.parseResponseHead;
+    const readResponseBody = HttpWireClientRes.readResponseBody;
+    const executePlainHttp = HttpWireClientRes.executePlainHttp;
+    const executeTls = HttpWireClientRes.executeTls;
+    const executeStdHttps = HttpWireClientRes.executeStdHttps;
 };

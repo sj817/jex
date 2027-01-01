@@ -66,7 +66,10 @@ pub const TimersPromises = struct {
         if (opts.asCol().lookup("signal")) |sig_slot| {
             if (!sig_slot.isUndef() and !sig_slot.isNil()) {
                 if (!sig_slot.isCol() or sig_slot.asCol().kind != .abort_signal) {
-                    return .{ .invalid = "The \"options.signal\" property must be an instance of AbortSignal" };
+                    return .{
+                        .invalid = "The \"options.signal\" property must be " ++
+                            "an instance of AbortSignal",
+                    };
                 }
                 const sig = sig_slot.asCol().data.abort_signal.?;
                 if (sig.aborted) return .{ .aborted = sig.reason.read() };
@@ -101,7 +104,11 @@ pub const TimersPromises = struct {
         state.items[0] = boolean(true);
         const tid: u64 = @intFromFloat(state.items[1].asNum());
         if (tid != 0) {
-            if (frame.env[2].asBool()) EventLoop.clearImmediateById(tid) else EventLoop.clearTimerById(tid);
+            if (frame.env[2].asBool()) {
+                EventLoop.clearImmediateById(tid);
+            } else {
+                EventLoop.clearTimerById(tid);
+            }
         }
         var reason_v: ?V = null;
         if (ev.isCol() and ev.asCol().kind == .web_event) {
@@ -118,7 +125,10 @@ pub const TimersPromises = struct {
     fn schedulePromise(delay_v: V, value_v: V, opts_v: V, is_immediate: bool) V {
         const p = Collection.makePromise();
         if (!is_immediate and (delay_v.isCall() or (delay_v.isCol() and delay_v.asCol().kind != .date))) {
-            PromiseBuiltin.rejectPromise(p.asCol(), makeTypeCodeError("The \"delay\" argument must be of type number"));
+            PromiseBuiltin.rejectPromise(
+                p.asCol(),
+                makeTypeCodeError("The \"delay\" argument must be of type number"),
+            );
             return p;
         }
         var sig_col: ?*Collection = null;
@@ -142,7 +152,12 @@ pub const TimersPromises = struct {
         var on_abort_opt: ?V = null;
         defer if (on_abort_opt) |oa| oa.drop();
         if (sig_col) |sc| {
-            const on_abort = Callable.make(onAbortFn, 1, 0, &.{ p.read(), state.read(), boolean(is_immediate) });
+            const on_abort = Callable.make(
+                onAbortFn,
+                1,
+                0,
+                &.{ p.read(), state.read(), boolean(is_immediate) },
+            );
             on_abort_opt = on_abort;
             sc.data.abort_signal.?.addListener(sc, "abort", on_abort, true);
         }
@@ -234,7 +249,10 @@ pub const TimersPromises = struct {
             std.mem.copyForwards(V, waiters.items[0 .. waiters.items.len - 1], waiters.items[1..]);
             waiters.resizeItems(waiters.items.len - 1);
             defer p_v.drop();
-            PromiseBuiltin.resolvePromise(p_v.asCol(), GeneratorOps.makeIterResult(frame.env[1].read(), false));
+            PromiseBuiltin.resolvePromise(
+                p_v.asCol(),
+                GeneratorOps.makeIterResult(frame.env[1].read(), false),
+            );
             return .undef;
         }
         st.items[0] = num(st.items[0].asNum() + 1);

@@ -28,7 +28,9 @@ pub const NodeProcessBinding = struct {
 
     const WinTty = if (builtin.os.tag == .windows) struct {
         const FILE_TYPE_DISK: u32 = 1;
+
         const FILE_TYPE_CHAR: u32 = 2;
+
         const FILE_TYPE_PIPE: u32 = 3;
         const INVALID_HANDLE: *anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -1))));
         extern "kernel32" fn GetStdHandle(nStdHandle: u32) callconv(.winapi) ?*anyopaque;
@@ -166,8 +168,52 @@ pub const NodeProcessBinding = struct {
         .{ .uv = "UV_ERANGE", .desc = "result too large", .win = -4034, .posix = -34 },
     };
 
-    const native_modules = [_][]const u8{ "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto", "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net", "os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder", "timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib" };
-    const http_methods = [_][]const u8{ "DELETE", "GET", "HEAD", "POST", "PUT", "CONNECT", "OPTIONS", "TRACE", "PATCH" };
+    const native_modules =
+        [_][]const u8{
+            "assert",
+            "async_hooks",
+            "buffer",
+            "child_process",
+            "cluster",
+            "console",
+            "constants",
+            "crypto",
+            "dgram",
+            "diagnostics_channel",
+            "dns",
+            "domain",
+            "events",
+            "fs",
+            "http",
+            "http2",
+            "https",
+            "inspector",
+            "module",
+            "net",
+            "os",
+            "path",
+            "perf_hooks",
+            "process",
+            "punycode",
+            "querystring",
+            "readline",
+            "repl",
+            "stream",
+            "string_decoder",
+            "timers",
+            "tls",
+            "trace_events",
+            "tty",
+            "url",
+            "util",
+            "v8",
+            "vm",
+            "wasi",
+            "worker_threads",
+            "zlib",
+        };
+    const http_methods =
+        [_][]const u8{ "DELETE", "GET", "HEAD", "POST", "PUT", "CONNECT", "OPTIONS", "TRACE", "PATCH" };
 
     const NumPair = struct { name: []const u8, val: f64 };
     const trace_consts = [_]NumPair{
@@ -236,19 +282,33 @@ pub const NodeProcessBinding = struct {
         defer Builtins.release(args);
         const val = Builtins.arg(args, 0);
         if (!val.isBool()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"val\" argument must be of type boolean");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"val\" argument must be of type boolean",
+            );
         }
+
         const opts = Builtins.arg(args, 1);
         if (!opts.isUndef() and (!opts.isCol() or opts.asCol().kind != .object)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
         }
+
         source_maps_enabled = val.asBool();
 
         return .undef;
     }
 
     fn uvCode(row: UvRow) i32 {
-        return if (comptime builtin.os.tag == .windows) row.win else row.posix;
+        if (comptime builtin.os.tag == .windows) {
+            return row.win;
+        }
+
+        return row.posix;
     }
 
     fn makeNumObj(pairs: []const NumPair) V {
@@ -266,17 +326,30 @@ pub const NodeProcessBinding = struct {
         defer Builtins.release(frame.args);
         const arg0 = Builtins.arg(frame.args, 0);
         if (!arg0.isNum()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"err\" argument must be of type number");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"err\" argument must be of type number",
+            );
         }
+
         if (!std.math.isFinite(arg0.asNum()) or @trunc(arg0.asNum()) != arg0.asNum()) {
-            return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"err\" is out of range");
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"err\" is out of range",
+            );
         }
         const code: i64 = @intFromFloat(arg0.asNum());
         for (uv_rows) |row| {
             if (uvCode(row) == code) return str(row.uv[3..]);
         }
 
-        return String.adopt(std.fmt.allocPrint(allocator, "Unknown system error {d}", .{code}) catch @panic("out of memory"));
+        return String.adopt(std.fmt.allocPrint(
+            allocator,
+            "Unknown system error {d}",
+            .{code},
+        ) catch @panic("out of memory"));
     }
 
     fn uvGetErrorMap(frame: Frame) V {
@@ -293,7 +366,8 @@ pub const NodeProcessBinding = struct {
     }
 
     fn bindingConstants() V {
-        const os_v: V = if (comptime feat.constants) NodeConstants.osConstants(&.{}) else blk: {
+        const os_v: V = blk: {
+            if (comptime feat.constants) break :blk NodeConstants.osConstants(&.{});
             const errno_v = makeNumObj(&.{
                 .{ .name = "EPERM", .val = 1 },
                 .{ .name = "ENOENT", .val = 2 },
@@ -307,19 +381,31 @@ pub const NodeProcessBinding = struct {
                 .{ .name = "SIGTERM", .val = 15 },
             });
             const prio_v = makeNumObj(&.{.{ .name = "PRIORITY_NORMAL", .val = 0 }});
-            break :blk Collection.make(false, &.{ str("errno"), errno_v, str("signals"), sig_v, str("priority"), prio_v });
+            break :blk Collection.make(
+                false,
+                &.{ str("errno"), errno_v, str("signals"), sig_v, str("priority"), prio_v },
+            );
         };
-        const fs_v: V = if (comptime feat.constants) NodeConstants.fsConstants(&.{}) else makeNumObj(&.{
-            .{ .name = "F_OK", .val = 0 },
-            .{ .name = "R_OK", .val = 4 },
-            .{ .name = "W_OK", .val = 2 },
-            .{ .name = "X_OK", .val = 1 },
-            .{ .name = "O_RDONLY", .val = 0 },
-            .{ .name = "O_WRONLY", .val = 1 },
-            .{ .name = "O_RDWR", .val = 2 },
-        });
-        const crypto_v: V = if (comptime feat.constants) NodeConstants.cryptoConstants(&.{}) else Collection.make(false, &.{});
-        const zlib_v: V = if (comptime feat.constants) NodeConstants.zlibConstants(&.{}) else makeNumObj(&zlib_consts);
+        const fs_v: V = fs_blk: {
+            if (comptime feat.constants) break :fs_blk NodeConstants.fsConstants(&.{});
+            break :fs_blk makeNumObj(&.{
+                .{ .name = "F_OK", .val = 0 },
+                .{ .name = "R_OK", .val = 4 },
+                .{ .name = "W_OK", .val = 2 },
+                .{ .name = "X_OK", .val = 1 },
+                .{ .name = "O_RDONLY", .val = 0 },
+                .{ .name = "O_WRONLY", .val = 1 },
+                .{ .name = "O_RDWR", .val = 2 },
+            });
+        };
+        const crypto_v: V = crypto_blk: {
+            if (comptime feat.constants) break :crypto_blk NodeConstants.cryptoConstants(&.{});
+            break :crypto_blk Collection.make(false, &.{});
+        };
+        const zlib_v: V = zlib_blk: {
+            if (comptime feat.constants) break :zlib_blk NodeConstants.zlibConstants(&.{});
+            break :zlib_blk makeNumObj(&zlib_consts);
+        };
 
         return Collection.make(false, &.{
             str("os"),
@@ -378,7 +464,11 @@ pub const NodeProcessBinding = struct {
         defer Builtins.release(args);
         const name_v = Builtins.arg(args, 0);
         if (!name_v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"name\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"name\" argument must be of type string",
+            );
         }
         const name = name_v.asStr().bytes;
         if (eq(u8, name, "constants")) return bindingConstants();
@@ -392,8 +482,10 @@ pub const NodeProcessBinding = struct {
         if (eq(u8, name, "tty_wrap")) return bindingTtyWrap();
         if (eq(u8, name, "cares_wrap")) return bindingCaresWrap();
         if (bindingWraps(name)) |res| return res;
-        const msg = std.fmt.allocPrint(allocator, "No such module: {s}", .{name}) catch @panic("out of memory");
-        const err = Collection.make(false, &.{ str("name"), str("Error"), str("message"), String.adopt(msg) });
+        const msg = std.fmt.allocPrint(allocator, "No such module: {s}", .{name}) catch
+            @panic("out of memory");
+        const err =
+            Collection.make(false, &.{ str("name"), str("Error"), str("message"), String.adopt(msg) });
         err.asCol().is_error = true;
         CallStack.attach(err.asCol());
         pending = err;

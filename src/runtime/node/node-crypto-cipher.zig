@@ -14,7 +14,21 @@ pub const CryptoCipherObj = struct {
     const Poly1305 = std.crypto.onetimeauth.Poly1305;
     const ChaCha = std.crypto.stream.chacha.ChaCha20IETF;
 
-    const Algo = enum { aes_128_cbc, aes_128_ctr, aes_128_ecb, aes_128_gcm, aes_192_cbc, aes_192_ctr, aes_192_ecb, aes_192_gcm, aes_256_cbc, aes_256_ctr, aes_256_ecb, aes_256_gcm, chacha20_poly1305 };
+    const Algo = enum {
+        aes_128_cbc,
+        aes_128_ctr,
+        aes_128_ecb,
+        aes_128_gcm,
+        aes_192_cbc,
+        aes_192_ctr,
+        aes_192_ecb,
+        aes_192_gcm,
+        aes_256_cbc,
+        aes_256_ctr,
+        aes_256_ecb,
+        aes_256_gcm,
+        chacha20_poly1305,
+    };
 
     const Mode = enum { cbc, ctr, ecb, gcm, chacha };
     const algo_names = [_][]const u8{
@@ -114,13 +128,35 @@ pub const CryptoCipherObj = struct {
         }
     }
 
-    fn init(algo: Algo, is_decipher: bool, key: []const u8, iv_bytes: []const u8, tag_len: usize, explicit_tag: bool) *CryptoCipherObj {
+    fn init(
+        algo: Algo,
+        is_decipher: bool,
+        key: []const u8,
+        iv_bytes: []const u8,
+        tag_len: usize,
+        explicit_tag: bool,
+    ) *CryptoCipherObj {
         const m = algoMode(algo);
         const ks: KeyState = switch (algo) {
-            .chacha20_poly1305 => .{ .chacha = .{ .key = key[0..32].*, .nonce = iv_bytes[0..12].*, .counter = 1 } },
-            .aes_128_cbc, .aes_128_ecb => if (is_decipher) .{ .aes128_dec = Aes128.initDec(key[0..16].*) } else .{ .aes128_enc = Aes128.initEnc(key[0..16].*) },
-            .aes_192_cbc, .aes_192_ecb => if (is_decipher) .{ .aes192_dec = Aes192.DecCtx.init(key[0..24].*) } else .{ .aes192_enc = Aes192.EncCtx.init(key[0..24].*) },
-            .aes_256_cbc, .aes_256_ecb => if (is_decipher) .{ .aes256_dec = Aes256.initDec(key[0..32].*) } else .{ .aes256_enc = Aes256.initEnc(key[0..32].*) },
+            .chacha20_poly1305 => .{
+                .chacha = .{
+                    .key = key[0..32].*,
+                    .nonce = iv_bytes[0..12].*,
+                    .counter = 1,
+                },
+            },
+            .aes_128_cbc, .aes_128_ecb => if (is_decipher)
+                .{ .aes128_dec = Aes128.initDec(key[0..16].*) }
+            else
+                .{ .aes128_enc = Aes128.initEnc(key[0..16].*) },
+            .aes_192_cbc, .aes_192_ecb => if (is_decipher)
+                .{ .aes192_dec = Aes192.DecCtx.init(key[0..24].*) }
+            else
+                .{ .aes192_enc = Aes192.EncCtx.init(key[0..24].*) },
+            .aes_256_cbc, .aes_256_ecb => if (is_decipher)
+                .{ .aes256_dec = Aes256.initDec(key[0..32].*) }
+            else
+                .{ .aes256_enc = Aes256.initEnc(key[0..32].*) },
             .aes_128_ctr, .aes_128_gcm => .{ .aes128_enc = Aes128.initEnc(key[0..16].*) },
             .aes_192_ctr, .aes_192_gcm => .{ .aes192_enc = Aes192.EncCtx.init(key[0..24].*) },
             .aes_256_ctr, .aes_256_gcm => .{ .aes256_enc = Aes256.initEnc(key[0..32].*) },

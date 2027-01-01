@@ -150,7 +150,15 @@ pub const NodeStreamObj = struct {
     }
 
     fn clearListenersAndHooks(self: *NodeStreamObj) void {
-        const hooks = [_]V{ self.read_hook, self.write_hook, self.writev_hook, self.final_hook, self.transform_hook, self.flush_hook };
+        const hooks =
+            [_]V{
+                self.read_hook,
+                self.write_hook,
+                self.writev_hook,
+                self.final_hook,
+                self.transform_hook,
+                self.flush_hook,
+            };
         inline for (.{
             &self.read_hook,
             &self.write_hook,
@@ -181,11 +189,23 @@ pub const NodeStreamObj = struct {
     }
 
     fn reaches(self: *const NodeStreamObj, target: *Collection) bool {
-        const singles = [_]V{ self.errored, self.read_hook, self.write_hook, self.writev_hook, self.final_hook, self.transform_hook, self.flush_hook };
+        const singles =
+            [_]V{
+                self.errored,
+                self.read_hook,
+                self.write_hook,
+                self.writev_hook,
+                self.final_hook,
+                self.transform_hook,
+                self.flush_hook,
+            };
         if (RtHelpers.reachesLists(.{ singles[0..], self.read_queue.items }, target)) {
             return true;
         }
-        if (reachesWriteReqs(self.write_queue.items, target) or reachesWriteReqs(self.cork_queue.items, target)) {
+        if (reachesWriteReqs(
+            self.write_queue.items,
+            target,
+        ) or reachesWriteReqs(self.cork_queue.items, target)) {
             return true;
         }
         for (self.pipe_dests.items) |dest| {
@@ -200,8 +220,17 @@ pub const NodeStreamObj = struct {
     }
 
     fn insertListener(self: *NodeStreamObj, ev_name: []const u8, cb: V, once: bool, prepend: bool) void {
-        const item = Listener{ .ev = allocator.dupe(u8, ev_name) catch @panic("out of memory"), .cb = cb.read(), .once = once };
-        if (prepend) self.listeners.insert(allocator, 0, item) catch @panic("out of memory") else self.listeners.append(allocator, item) catch @panic("out of memory");
+        const item =
+            Listener{
+                .ev = allocator.dupe(u8, ev_name) catch @panic("out of memory"),
+                .cb = cb.read(),
+                .once = once,
+            };
+        if (prepend) {
+            self.listeners.insert(allocator, 0, item) catch @panic("out of memory");
+        } else {
+            self.listeners.append(allocator, item) catch @panic("out of memory");
+        }
     }
 
     fn addListener(self: *NodeStreamObj, ev_name: []const u8, cb: V, once: bool) void {
@@ -304,7 +333,10 @@ pub const NodeStreamRead = struct {
             } else {
                 @memcpy(out[copied..][0..need], slice[0..need]);
                 copied += need;
-                s.read_queue.items[0].replace(BufferBuiltin.makeFromRaw(allocator.dupe(u8, slice[need..]) catch @panic("out of memory"), true));
+                s.read_queue.items[0].replace(BufferBuiltin.makeFromRaw(
+                    allocator.dupe(u8, slice[need..]) catch @panic("out of memory"),
+                    true,
+                ));
             }
         }
         return formatOutChunk(s, BufferBuiltin.makeFromRaw(out, true));
@@ -351,10 +383,17 @@ pub const NodeStreamRead = struct {
         if (!s.isReadable()) return Flow.throwError("TypeError", "Stream is not readable");
         const dest = Builtins.arg(args, 0);
         if (!NodeStreamIo.isPipeDest(dest)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"dest\" argument must be a writable stream");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"dest\" argument must be a writable stream",
+            );
         }
         NodeStreamOps.pipeInternal(base.asCol(), dest.asCol(), optBool(Builtins.arg(args, 1), "end", true));
-        return if (pending != null) .undef else dest.read();
+        if (pending != null) {
+            return .undef;
+        }
+        return dest.read();
     }
 
     fn unpipeOp(base: V, args: []const V) V {
@@ -396,7 +435,11 @@ pub const NodeStreamRead = struct {
             return boolean(s.isReadable() and !s.destroyed and !s.readable_ended);
         }
         if (eq(u8, name, "readableEnded")) return boolean(s.readable_ended);
-        if (eq(u8, name, "readableFlowing")) return if (s.flowing) boolean(true) else if (s.paused) boolean(false) else .nil;
+        if (eq(u8, name, "readableFlowing")) {
+            if (s.flowing) return boolean(true);
+            if (s.paused) return boolean(false);
+            return .nil;
+        }
         if (eq(u8, name, "readableObjectMode")) return boolean(s.readable_object_mode);
         if (eq(u8, name, "readableLength")) {
             return Builtins.size(StreamBp.readableBufferedLen(s));
@@ -416,7 +459,10 @@ pub const NodeStreamRead = struct {
         if (eq(u8, name, "writableNeedDrain")) return boolean(s.need_drain);
         if (eq(u8, name, "destroyed")) return boolean(s.destroyed);
         if (eq(u8, name, "closed")) return boolean(s.closed);
-        if (eq(u8, name, "errored")) return if (s.errored.isUndef()) .nil else s.errored.read();
+        if (eq(u8, name, "errored")) {
+            if (s.errored.isUndef()) return .nil;
+            return s.errored.read();
+        }
         if (NodeStreamIo.lookupMethodThunk(name)) |m| return m;
         return .undef;
     }

@@ -74,7 +74,10 @@ pub const StreamWebInterop = struct {
             const rp = AsyncIterOps.callMethod(iter_v, 1, .undef);
             defer rp.drop();
             if (rp.isCol() and rp.asCol().kind == .promise) {
-                PromiseBuiltin.attachReaction(rp.asCol(), .{ .on_rejected = Callable.make(WebStreams.resolveUndefFn, 1, 0, &.{}) });
+                PromiseBuiltin.attachReaction(
+                    rp.asCol(),
+                    .{ .on_rejected = Callable.make(WebStreams.resolveUndefFn, 1, 0, &.{}) },
+                );
             }
         }
     }
@@ -93,8 +96,20 @@ pub const StreamWebInterop = struct {
         }
 
         const is_obj = res.isCol() and res.asCol().kind == .object;
-        const is_done = if (is_obj) (if (res.asCol().lookup("done")) |d| d.truthy() else false) else true;
-        const val: V = if (!is_done) (if (res.asCol().lookup("value")) |sl| sl.* else .undef) else .nil;
+        const is_done = if (is_obj)
+            (if (res.asCol().lookup("done")) |d|
+                d.truthy()
+            else
+                false)
+        else
+            true;
+        const val: V = if (!is_done)
+            (if (res.asCol().lookup("value")) |sl|
+                sl.*
+            else
+                .undef)
+        else
+            .nil;
         if (is_done or val.isNil()) {
             _ = NodeStream.pushInternal(r_col, .nil, .undef);
             stopAsyncPump(st, st.items[3].asBool());
@@ -250,8 +265,14 @@ pub const StreamWebInterop = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
-        if (!src.isCol() or src.asCol().kind != .node_stream or !src.asCol().data.node_stream.?.isReadable()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"streamReadable\" argument must be an instance of Readable");
+        if (!src.isCol() or src.asCol().kind != .node_stream or
+            !src.asCol().data.node_stream.?.isReadable())
+        {
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"streamReadable\" argument must be an instance of Readable",
+            );
         }
 
         const done_box = Collection.make(true, &.{boolean(false)});
@@ -341,8 +362,14 @@ pub const StreamWebInterop = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const dst = Builtins.arg(args, 0);
-        if (!dst.isCol() or dst.asCol().kind != .node_stream or !dst.asCol().data.node_stream.?.isWritable()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"streamWritable\" argument must be an instance of Writable");
+        if (!dst.isCol() or dst.asCol().kind != .node_stream or
+            !dst.asCol().data.node_stream.?.isWritable())
+        {
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"streamWritable\" argument must be an instance of Writable",
+            );
         }
 
         const sink = Collection.make(false, &.{
@@ -359,15 +386,25 @@ pub const StreamWebInterop = struct {
     fn streamPred(comptime p: Pred, args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        const non_res: V = if (comptime p == .readable or p == .writable or p == .destroyed) .nil else boolean(false);
+        const non_res: V = if (comptime p == .readable or p == .writable or p == .destroyed)
+            .nil
+        else
+            boolean(false);
         if (!v.isCol()) return non_res;
         if (v.asCol().kind == .node_stream) {
             const ns = v.asCol().data.node_stream.?;
             return switch (p) {
                 .errored => boolean(!ns.errored.isUndef()),
                 .destroyed => boolean(ns.destroyed),
-                .readable => if (!ns.isReadable()) .nil else boolean(!ns.destroyed and !ns.end_emitted and ns.errored.isUndef()),
-                .writable => if (!ns.isWritable()) .nil else boolean(!ns.destroyed and !ns.writable_ended and !ns.writable_finished and ns.errored.isUndef()),
+                .readable => if (!ns.isReadable())
+                    .nil
+                else
+                    boolean(!ns.destroyed and !ns.end_emitted and ns.errored.isUndef()),
+                .writable => if (!ns.isWritable())
+                    .nil
+                else
+                    boolean(!ns.destroyed and !ns.writable_ended and !ns.writable_finished and
+                        ns.errored.isUndef()),
                 .disturbed => boolean(ns.flowing or ns.end_emitted or ns.destroyed or ns.closed),
             };
         }
@@ -378,13 +415,31 @@ pub const StreamWebInterop = struct {
                 .errored => boolean(switch (ws.kind) {
                     .readable => ws.r_state == .errored,
                     .writable => ws.w_state == .errored,
-                    .transform, .compression, .decompression => (ws.t_readable != null and ws.t_readable.?.data.web_stream.?.r_state == .errored) or (ws.t_writable != null and ws.t_writable.?.data.web_stream.?.w_state == .errored),
+                    .transform, .compression, .decompression => (ws.t_readable != null and
+                        ws.t_readable.?.data.web_stream.?.r_state == .errored) or
+                        (ws.t_writable != null and ws.t_writable.?.data.web_stream.?.w_state == .errored),
                     else => false,
                 }),
-                .destroyed => boolean(if (ws.kind == .readable) ws.r_state != .readable else if (ws.kind == .writable) ws.w_state != .readable else false),
-                .readable => if (ws.kind == .readable) boolean(ws.r_state == .readable) else .nil,
-                .writable => if (ws.kind == .writable) boolean(ws.w_state == .readable and !ws.w_closing) else .nil,
-                .disturbed => boolean(if (ws.kind == .readable) ws.r_locked or ws.r_state != .readable else if (ws.kind == .writable) ws.w_locked or ws.w_state != .readable else false),
+                .destroyed => boolean(if (ws.kind == .readable)
+                    ws.r_state != .readable
+                else if (ws.kind == .writable)
+                    ws.w_state != .readable
+                else
+                    false),
+                .readable => if (ws.kind == .readable)
+                    boolean(ws.r_state == .readable)
+                else
+                    .nil,
+                .writable => if (ws.kind == .writable)
+                    boolean(ws.w_state == .readable and !ws.w_closing)
+                else
+                    .nil,
+                .disturbed => boolean(if (ws.kind == .readable)
+                    ws.r_locked or ws.r_state != .readable
+                else if (ws.kind == .writable)
+                    ws.w_locked or ws.w_state != .readable
+                else
+                    false),
             };
         }
 
@@ -415,8 +470,14 @@ pub const StreamWebInterop = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
-        if (!src.isCol() or src.asCol().kind != .node_stream or !src.asCol().data.node_stream.?.matchesRole(.duplex)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"streamDuplex\" argument must be an instance of Duplex");
+        if (!src.isCol() or src.asCol().kind != .node_stream or
+            !src.asCol().data.node_stream.?.matchesRole(.duplex))
+        {
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"streamDuplex\" argument must be an instance of Duplex",
+            );
         }
 
         const r = readableToWeb(&.{src.read()});

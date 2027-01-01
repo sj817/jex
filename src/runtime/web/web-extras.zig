@@ -1,4 +1,5 @@
-// Native WHATWG Web Stream extras (QueuingStrategy, TextEncoderStream, TextDecoderStream) and Web Event subclasses (MessageEvent, CloseEvent).
+// Native WHATWG Web Stream extras (QueuingStrategy, TextEncoderStream, TextDecoderStream) and Web
+// Event subclasses (MessageEvent, CloseEvent).
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -37,10 +38,25 @@ pub const WebExtras = struct {
         if (!chunk.isCol()) return .undef;
         const c = chunk.asCol();
         return switch (c.kind) {
-            .array_buffer => if (comptime feat.binary) Builtins.size(if (c.data.array_buffer.?.detached) 0 else c.data.array_buffer.?.storage.data.len) else .undef,
-            .bytes => if (comptime feat.binary) Builtins.size(c.data.bytes.?.len) else .undef,
-            .typed_array => if (comptime feat.binary) Builtins.size(c.data.typed_array.?.byteLen()) else .undef,
-            .data_view => if (comptime feat.binary) Builtins.size(c.data.data_view.?.byte_len) else .undef,
+            .array_buffer => if (comptime feat.binary)
+                Builtins.size(if (c.data.array_buffer.?.detached)
+                    0
+                else
+                    c.data.array_buffer.?.storage.data.len)
+            else
+                .undef,
+            .bytes => if (comptime feat.binary)
+                Builtins.size(c.data.bytes.?.len)
+            else
+                .undef,
+            .typed_array => if (comptime feat.binary)
+                Builtins.size(c.data.typed_array.?.byteLen())
+            else
+                .undef,
+            .data_view => if (comptime feat.binary)
+                Builtins.size(c.data.data_view.?.byte_len)
+            else
+                .undef,
             .object => if (c.lookup("byteLength")) |slot| slot.read() else .undef,
             else => .undef,
         };
@@ -58,7 +74,10 @@ pub const WebExtras = struct {
             return Flow.throwError("TypeError", tag_name ++ " constructor requires an init object");
         }
 
-        const hwm_slot = init_v.asCol().lookup("highWaterMark") orelse return Flow.throwError("TypeError", tag_name ++ " requires highWaterMark");
+        const hwm_slot = init_v.asCol().lookup("highWaterMark") orelse return Flow.throwError(
+            "TypeError",
+            tag_name ++ " requires highWaterMark",
+        );
         if (hwm_slot.*.isUndef() or hwm_slot.*.isCol() or hwm_slot.*.isCall()) {
             return Flow.throwError("TypeError", tag_name ++ " highWaterMark must be a number");
         }
@@ -96,7 +115,10 @@ pub const WebExtras = struct {
         if (comptime !feat.streams or !feat.binary) unreachable;
         if (!use_arc) fail("Web Streams require ARC");
         defer Builtins.release(args);
-        const transformer = Collection.make(false, &.{ str("transform"), Callable.make(textEncTransformFn, 2, 0, &.{}) });
+        const transformer = Collection.make(
+            false,
+            &.{ str("transform"), Callable.make(textEncTransformFn, 2, 0, &.{}) },
+        );
         const ts_v = WebStreams.transformNew(&.{transformer});
         if (pending != null) {
             ts_v.drop();
@@ -129,13 +151,22 @@ pub const WebExtras = struct {
         defer Builtins.release(frame.args);
         const opt = Collection.make(false, &.{ str("stream"), boolean(true) });
         defer opt.drop();
-        return textDecEmit(Builtins.arg(frame.args, 1), TextCodecBuiltin.decode(frame.env[0].asCol().data.text_codec.?, &.{ Builtins.arg(frame.args, 0), opt }));
+        return textDecEmit(
+            Builtins.arg(frame.args, 1),
+            TextCodecBuiltin.decode(
+                frame.env[0].asCol().data.text_codec.?,
+                &.{ Builtins.arg(frame.args, 0), opt },
+            ),
+        );
     }
 
     fn textDecFlushFn(frame: Frame) V {
         if (comptime !feat.streams or !feat.binary) unreachable;
         defer Builtins.release(frame.args);
-        return textDecEmit(Builtins.arg(frame.args, 0), TextCodecBuiltin.decode(frame.env[0].asCol().data.text_codec.?, &.{}));
+        return textDecEmit(
+            Builtins.arg(frame.args, 0),
+            TextCodecBuiltin.decode(frame.env[0].asCol().data.text_codec.?, &.{}),
+        );
     }
 
     fn textDecoderStreamNew(args: []const V) V {
@@ -163,7 +194,11 @@ pub const WebExtras = struct {
         const ts = ts_v.asCol().data.web_stream.?;
         return Collection.make(false, &.{
             str("\x00tag"),   str("TextDecoderStream"),
-            str("encoding"),  str(if (tc.label == .utf8) "utf-8" else "windows-1252"),
+            str("encoding"),
+            str(if (tc.label == .utf8)
+                "utf-8"
+            else
+                "windows-1252"),
             str("fatal"),     boolean(tc.fatal),
             str("ignoreBOM"), boolean(tc.ignore_bom),
             str("readable"),  ts.t_readable.?.read(),
@@ -325,7 +360,10 @@ pub const WebExtras = struct {
             flags = readEventInitFlags(obj);
             if (obj.lookup("code")) |s| {
                 if (!s.*.isUndef()) {
-                    code_v = @floatFromInt(@as(u16, @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(s.*)))));
+                    code_v = @floatFromInt(@as(
+                        u16,
+                        @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(s.*))),
+                    ));
                 }
             }
 

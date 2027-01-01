@@ -46,7 +46,10 @@ pub const NodePathOps = struct {
         while (dir_end > rlen and isSep(p[dir_end - 1], win)) dir_end -= 1;
         const dir = p[0..dir_end];
         const raw_dot = std.mem.lastIndexOfScalar(u8, base, '.');
-        const dot = if (raw_dot != null and raw_dot.? > 0 and !std.mem.eql(u8, base, "..")) raw_dot else null;
+        const dot = b49: {
+            if (raw_dot != null and raw_dot.? > 0 and !std.mem.eql(u8, base, "..")) break :b49 raw_dot;
+            break :b49 null;
+        };
 
         return .{
             .root = root,
@@ -61,7 +64,10 @@ pub const NodePathOps = struct {
         defer Builtins.release(args);
         const dir = parseParts(requireStr(args, 0) orelse return .undef, win).dir;
 
-        return if (dir.len == 0) str(".") else finishStr(dir);
+        if (dir.len == 0) {
+            return str(".");
+        }
+        return finishStr(dir);
     }
 
     fn basename(args: []const V, comptime win: bool) V {
@@ -106,7 +112,10 @@ pub const NodePathOps = struct {
 
     fn fieldStr(obj: V, key: []const u8) []const u8 {
         const slot = obj.asCol().lookup(key) orelse return "";
-        return if (slot.isStr()) slot.asStr().bytes else "";
+        if (slot.isStr()) {
+            return slot.asStr().bytes;
+        }
+        return "";
     }
 
     fn format(args: []const V, comptime win: bool) V {
@@ -151,7 +160,10 @@ pub const NodePathOps = struct {
     }
 
     fn segEql(a: []const u8, b: []const u8, win: bool) bool {
-        return if (!win) std.mem.eql(u8, a, b) else std.ascii.eqlIgnoreCase(a, b);
+        if (!win) {
+            return std.mem.eql(u8, a, b);
+        }
+        return std.ascii.eqlIgnoreCase(a, b);
     }
 
     fn relative(args: []const V, comptime win: bool) V {
@@ -171,7 +183,11 @@ pub const NodePathOps = struct {
         const tsegs = splitSegs(to[tr..], win);
         defer allocator.free(tsegs);
         var common: usize = 0;
-        while (common < fsegs.len and common < tsegs.len and segEql(fsegs[common], tsegs[common], win)) : (common += 1) {}
+        while (common < fsegs.len and common < tsegs.len and segEql(
+            fsegs[common],
+            tsegs[common],
+            win,
+        )) : (common += 1) {}
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         const sc = sepChar(win);
@@ -193,7 +209,11 @@ pub const NodePathOps = struct {
         const p = v.asStr().bytes;
         if (!win or p.len == 0) return v.read();
         const resolved = resolveSlice(&.{p}, true);
-        if (resolved.len >= 4 and resolved[0] == '\\' and resolved[1] == '\\' and (resolved[2] == '?' or resolved[2] == '.') and resolved[3] == '\\')
+        if (resolved.len >= 4 and
+            resolved[0] == '\\' and
+            resolved[1] == '\\' and
+            (resolved[2] == '?' or resolved[2] == '.') and
+            resolved[3] == '\\')
             return String.adopt(resolved);
         defer allocator.free(resolved);
         if (resolved.len >= 3 and resolved[0] == '\\' and resolved[1] == '\\' and resolved[2] != '\\')
@@ -261,11 +281,23 @@ pub const NodePathOps = struct {
     fn matchSegAtom(c: u8, pat: []const u8, gi: usize, win: bool) ?usize {
         if (pat[gi] == '?') return gi + 1;
         if (pat[gi] == '[') {
-            if (matchCharClass(c, pat, gi, win)) |cc| return if (cc.matched) cc.next else null;
-            return if (c == '[') gi + 1 else null;
+            if (matchCharClass(c, pat, gi, win)) |cc| {
+                if (cc.matched) return cc.next;
+                return null;
+            }
+            if (c == '[') {
+                return gi + 1;
+            }
+            return null;
         }
-        if (!win and pat[gi] == '\\' and gi + 1 < pat.len) return if (c == pat[gi + 1]) gi + 2 else null;
-        return if (c == pat[gi]) gi + 1 else null;
+        if (!win and pat[gi] == '\\' and gi + 1 < pat.len) {
+            if (c == pat[gi + 1]) return gi + 2;
+            return null;
+        }
+        if (c == pat[gi]) {
+            return gi + 1;
+        }
+        return null;
     }
 
     fn globMatchOneSeg(s: []const u8, pat: []const u8, win: bool) bool {
@@ -338,7 +370,14 @@ pub const NodePathOps = struct {
         return null;
     }
 
-    fn expandBraceGroup(p: []const u8, g: []const u8, open: usize, close: usize, win: bool, depth: usize) bool {
+    fn expandBraceGroup(
+        p: []const u8,
+        g: []const u8,
+        open: usize,
+        close: usize,
+        win: bool,
+        depth: usize,
+    ) bool {
         const prefix = g[0..open];
         const suffix = g[close + 1 ..];
         var seg_start = open + 1;
@@ -351,8 +390,13 @@ pub const NodePathOps = struct {
                     continue;
                 }
             }
-            if (k < close and g[k] == '{') lvl += 1 else if (k < close and g[k] == '}' and lvl > 0) lvl -= 1 else if (k == close or (g[k] == ',' and lvl == 0)) {
-                const cand = std.mem.concat(allocator, u8, &.{ prefix, g[seg_start..k], suffix }) catch @panic("out of memory");
+            if (k < close and g[k] == '{') {
+                lvl += 1;
+            } else if (k < close and g[k] == '}' and lvl > 0) {
+                lvl -= 1;
+            } else if (k == close or (g[k] == ',' and lvl == 0)) {
+                const cand = std.mem.concat(allocator, u8, &.{ prefix, g[seg_start..k], suffix }) catch
+                    @panic("out of memory");
                 const ok = globMatchBraces(p, cand, win, depth + 1);
                 allocator.free(cand);
                 if (ok) return true;
@@ -380,7 +424,9 @@ pub const NodePathOps = struct {
                         j = nj;
                         continue;
                     }
-                    if (g[j] == '{') lvl += 1 else if (g[j] == '}') {
+                    if (g[j] == '{') {
+                        lvl += 1;
+                    } else if (g[j] == '}') {
                         lvl -= 1;
                         if (lvl == 0) break;
                     } else if (g[j] == ',' and lvl == 1) has_comma = true;

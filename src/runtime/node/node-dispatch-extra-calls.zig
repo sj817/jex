@@ -46,7 +46,9 @@ pub const NodeDispatchExtraCalls = struct {
             if (comptime eq(u8, name, "arraybuffer_new")) {
                 return BinaryViews.arrayBufferNew(args);
             }
+
             if (comptime eq(u8, name, "arraybuffer_isView")) return BinaryViews.isView(args);
+
             if (comptime eq(u8, name, "dataview_new")) return BinaryViews.dataViewNew(args);
             inline for (.{
                 .{ "int8", TypedArrayObj.ElemKind.int8 },

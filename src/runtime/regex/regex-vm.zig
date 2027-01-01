@@ -7,6 +7,7 @@ const RegInst = _zls.RegInst;
 const RegexBuiltin = _zls.RegexBuiltin;
 const RegexObject = _zls.RegexObject;
 const RegexSet = _zls.RegexSet;
+const RegexVmExec = _zls.RegexVmExec;
 const Shorthand = _zls.Shorthand;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
@@ -89,7 +90,8 @@ pub const RegexVm = struct {
     }
 
     inline fn isWordChar(cp: u32) bool {
-        return (cp >= 'a' and cp <= 'z') or (cp >= 'A' and cp <= 'Z') or (cp >= '0' and cp <= '9') or cp == '_';
+        return (cp >= 'a' and cp <= 'z') or (cp >= 'A' and cp <= 'Z') or
+            (cp >= '0' and cp <= '9') or cp == '_';
     }
 
     inline fn matchShorthand(kind: Shorthand, cp: u32) bool {
@@ -185,10 +187,22 @@ pub const RegexVm = struct {
             return false;
         }
 
-        return @call(.never_inline, runRepeatBodyCaps, .{ self, r.slot, r.body, r.first_cap - 1, cap_n, pos, iter });
+        return @call(
+            .never_inline,
+            runRepeatBodyCaps,
+            .{ self, r.slot, r.body, r.first_cap - 1, cap_n, pos, iter },
+        );
     }
 
-    fn runRepeatBodyCaps(self: *RegexVm, slot: usize, body: usize, first: usize, cap_n: usize, pos: usize, iter: usize) bool {
+    fn runRepeatBodyCaps(
+        self: *RegexVm,
+        slot: usize,
+        body: usize,
+        first: usize,
+        cap_n: usize,
+        pos: usize,
+        iter: usize,
+    ) bool {
         const saved_cnt = self.counters[slot];
         const saved_mark = self.marks[slot];
         var snap: CapSave = .{};
@@ -210,7 +224,8 @@ pub const RegexVm = struct {
         const uni = self.re.flags.isUnicode();
         if (self.backward) {
             if (pos.* == 0) return false;
-            if (foldChar(self.input[pos.* - 1], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) {
+            const ic = self.re.flags.ignore_case;
+            if (foldChar(self.input[pos.* - 1], ic, uni) != foldChar(ch, ic, uni)) {
                 return false;
             }
 
@@ -219,7 +234,8 @@ pub const RegexVm = struct {
         }
 
         if (pos.* >= self.input.len) return false;
-        if (foldChar(self.input[pos.*], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) {
+        const ic = self.re.flags.ignore_case;
+        if (foldChar(self.input[pos.*], ic, uni) != foldChar(ch, ic, uni)) {
             return false;
         }
 
@@ -237,7 +253,10 @@ pub const RegexVm = struct {
             break :blk pos.*;
         };
         const u = self.input[idx];
-        const cp: u32 = if (uni and idx + 1 < self.input.len and u >= 0xD800 and u <= 0xDBFF and self.input[idx + 1] >= 0xDC00 and self.input[idx + 1] <= 0xDFFF)
+        const has_pair = uni and idx + 1 < self.input.len and
+            u >= 0xD800 and u <= 0xDBFF and
+            self.input[idx + 1] >= 0xDC00 and self.input[idx + 1] <= 0xDFFF;
+        const cp: u32 = if (has_pair)
             0x10000 + ((@as(u32, u - 0xD800) << 10) | @as(u32, self.input[idx + 1] - 0xDC00))
         else
             @as(u32, u);
@@ -248,7 +267,10 @@ pub const RegexVm = struct {
             else => unreachable,
         };
         if (!ok) return false;
-        pos.* = if (self.backward) idx else RegexBuiltin.advanceIndex(self.input, idx, uni);
+        pos.* = if (self.backward)
+            idx
+        else
+            RegexBuiltin.advanceIndex(self.input, idx, uni);
         return true;
     }
 
@@ -262,7 +284,8 @@ pub const RegexVm = struct {
             if (pos.* < slice.len) return false;
             const start_cmp = pos.* - slice.len;
             for (slice, 0..) |ch, k| {
-                if (foldChar(self.input[start_cmp + k], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) {
+                const ic = self.re.flags.ignore_case;
+                if (foldChar(self.input[start_cmp + k], ic, uni) != foldChar(ch, ic, uni)) {
                     return false;
                 }
             }
@@ -273,7 +296,8 @@ pub const RegexVm = struct {
 
         if (pos.* + slice.len > self.input.len) return false;
         for (slice, 0..) |ch, k| {
-            if (foldChar(self.input[pos.* + k], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) {
+            const ic = self.re.flags.ignore_case;
+            if (foldChar(self.input[pos.* + k], ic, uni) != foldChar(ch, ic, uni)) {
                 return false;
             }
         }
@@ -282,7 +306,14 @@ pub const RegexVm = struct {
         return true;
     }
 
-    fn runAssertion(self: *RegexVm, positive: bool, body: usize, next: usize, pos: usize, is_behind: bool) bool {
+    fn runAssertion(
+        self: *RegexVm,
+        positive: bool,
+        body: usize,
+        next: usize,
+        pos: usize,
+        is_behind: bool,
+    ) bool {
         if (self.starts.len > 0) {
             return @call(.never_inline, runAssertionCaps, .{ self, positive, body, next, pos, is_behind });
         }
@@ -295,7 +326,14 @@ pub const RegexVm = struct {
         return self.run(next, pos);
     }
 
-    fn runAssertionCaps(self: *RegexVm, positive: bool, body: usize, next: usize, pos: usize, is_behind: bool) bool {
+    fn runAssertionCaps(
+        self: *RegexVm,
+        positive: bool,
+        body: usize,
+        next: usize,
+        pos: usize,
+        is_behind: bool,
+    ) bool {
         var snap: CapSave = .{};
         snap.save(self.starts, self.ends);
         defer snap.deinit();
@@ -342,7 +380,9 @@ pub const RegexVm = struct {
                     pc += 1;
                 },
                 .anchor_end => {
-                    if (pos != self.input.len and (!self.re.flags.multiline or !isLineTerminator(self.input[pos]))) {
+                    if (pos != self.input.len and
+                        (!self.re.flags.multiline or !isLineTerminator(self.input[pos])))
+                    {
                         return false;
                     }
 
@@ -394,93 +434,32 @@ pub const RegexVm = struct {
         }
     }
 
-    fn execCore(re: *const RegexObject, input: []const u16, from: usize, anchored: bool, comptime with_groups: bool, gbuf: ?[]?Span) ?(if (with_groups) Match else Span) {
-        const start_anchored = !re.flags.multiline and re.code.len > 0 and re.code[0] == .anchor_start;
-        if (start_anchored and from > 0) return null;
-        const only_once = anchored or start_anchored;
-        const lead_pc: usize = if (start_anchored) 1 else 0;
-        const lead_char: ?u16 = if (!re.flags.ignore_case and re.code.len > lead_pc and re.code[lead_pc] == .char) blk: {
-            const c = re.code[lead_pc].char;
-            break :blk if (!re.flags.isUnicode() or c < 0xD800 or c > 0xDFFF) c else null;
-        } else null;
-        if (only_once and !re.flags.ignore_case) {
-            var p = lead_pc;
-            while (p < re.code.len and re.code[p] == .char) : (p += 1) {
-                if (from + (p - lead_pc) >= input.len or input[from + (p - lead_pc)] != re.code[p].char) {
-                    return null;
-                }
-            }
-        }
-
-        const cap_n = re.capture_count;
-        const rep_n = re.rep_slots;
-        var starts_buf: [max_stack_caps]?usize = undefined;
-        var ends_buf: [max_stack_caps]?usize = undefined;
-        var cnt_buf: [max_stack_reps]usize = undefined;
-        var mark_buf: [max_stack_reps]usize = undefined;
-        const heap_caps = cap_n > max_stack_caps;
-        const heap_reps = rep_n > max_stack_reps;
-        const starts = if (heap_caps) allocator.alloc(?usize, cap_n) catch @panic("out of memory") else starts_buf[0..cap_n];
-        const ends = if (heap_caps) allocator.alloc(?usize, cap_n) catch @panic("out of memory") else ends_buf[0..cap_n];
-        const counters = if (heap_reps) allocator.alloc(usize, rep_n) catch @panic("out of memory") else cnt_buf[0..rep_n];
-        const marks = if (heap_reps) allocator.alloc(usize, rep_n) catch @panic("out of memory") else mark_buf[0..rep_n];
-        defer if (heap_caps) {
-            allocator.free(starts);
-            allocator.free(ends);
-        };
-        defer if (heap_reps) {
-            allocator.free(counters);
-            allocator.free(marks);
-        };
-        var pos = from;
-        while (pos <= input.len) {
-            if (lead_char) |ch| {
-                if (!only_once) {
-                    pos = std.mem.indexOfScalarPos(u16, input, pos, ch) orelse return null;
-                }
-            }
-
-            if (cap_n > 0) {
-                @memset(starts, null);
-                @memset(ends, null);
-            }
-
-            if (rep_n > 0) {
-                @memset(counters, 0);
-                @memset(marks, std.math.maxInt(usize));
-            }
-
-            var vm = RegexVm{ .re = re, .input = input, .starts = starts, .ends = ends, .counters = counters, .marks = marks };
-            if (vm.run(0, pos)) {
-                if (comptime !with_groups) return .{ .start = pos, .end = vm.end_pos };
-                const groups: []?Span = if (cap_n == 0) &.{} else blk: {
-                    const g = if (gbuf != null and cap_n <= gbuf.?.len) gbuf.?[0..cap_n] else allocator.alloc(?Span, cap_n) catch @panic("out of memory");
-                    for (0..cap_n) |i| {
-                        g[i] = if (starts[i] != null and ends[i] != null) .{ .start = starts[i].?, .end = ends[i].? } else null;
-                    }
-
-                    break :blk g;
-                };
-                return .{ .re = re, .start = pos, .end = vm.end_pos, .groups = groups };
-            }
-
-            if (only_once) return null;
-            if (pos == input.len) break;
-            pos = RegexBuiltin.advanceIndex(input, pos, re.flags.isUnicode());
-        }
-
-        return null;
+    fn execCore(
+        re: *const RegexObject,
+        input: []const u16,
+        from: usize,
+        anchored: bool,
+        out_buf: []?Span,
+        want_groups: bool,
+    ) ?Match {
+        return RegexVmExec.execCore(re, input, from, anchored, out_buf, want_groups);
     }
 
     fn execAt(re: *const RegexObject, input: []const u16, from: usize, anchored: bool) ?Match {
-        return execCore(re, input, from, anchored, true, null);
+        return RegexVmExec.execAt(re, input, from, anchored);
     }
 
-    fn execAtBuf(re: *const RegexObject, input: []const u16, from: usize, anchored: bool, gbuf: []?Span) ?Match {
-        return execCore(re, input, from, anchored, true, gbuf);
+    fn execAtBuf(
+        re: *const RegexObject,
+        input: []const u16,
+        from: usize,
+        anchored: bool,
+        out_buf: []?Span,
+    ) ?Match {
+        return RegexVmExec.execAtBuf(re, input, from, anchored, out_buf);
     }
 
     fn testAt(re: *const RegexObject, input: []const u16, from: usize, anchored: bool) ?Span {
-        return execCore(re, input, from, anchored, false, null);
+        return RegexVmExec.testAt(re, input, from, anchored);
     }
 };

@@ -12,7 +12,6 @@ const CryptoCipherObj = _zls.CryptoCipherObj;
 const CryptoHasher = _zls.CryptoHasher;
 const CryptoKeyObj = _zls.CryptoKeyObj;
 const Flow = _zls.Flow;
-const NodeCrypto = _zls.NodeCrypto;
 const NodeCryptoAsym = _zls.NodeCryptoAsym;
 const NodeCryptoCipher = _zls.NodeCryptoCipher;
 const NodeCryptoEc = _zls.NodeCryptoEc;
@@ -20,6 +19,7 @@ const PromiseBuiltin = _zls.PromiseBuiltin;
 const RtHelpers = _zls.RtHelpers;
 const V = _zls.V;
 const WebCryptoExtra = _zls.WebCryptoExtra;
+const WebCryptoSubtleDerive = _zls.WebCryptoSubtleDerive;
 const WebCryptoSubtleKeys = _zls.WebCryptoSubtleKeys;
 const boolean = _zls.boolean;
 const fail = _zls.fail;
@@ -52,7 +52,14 @@ pub const WebCryptoSubtle = struct {
     }
 
     fn rejectDom(name: []const u8, msg: []const u8) V {
-        const code: f64 = if (eq(u8, name, "NotSupportedError")) 9 else if (eq(u8, name, "SyntaxError")) 12 else if (eq(u8, name, "InvalidAccessError")) 15 else 0;
+        const code: f64 = if (eq(u8, name, "NotSupportedError"))
+            9
+        else if (eq(u8, name, "SyntaxError"))
+            12
+        else if (eq(u8, name, "InvalidAccessError"))
+            15
+        else
+            0;
         return rejectProm(RtHelpers.makeDomError(name, msg, code));
     }
 
@@ -64,7 +71,15 @@ pub const WebCryptoSubtle = struct {
         return Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(bytes)));
     }
 
-    fn makeKeyProm(kt: K.KeyType, algo: K.AlgoKind, h: ?CryptoHasher.Algo, bits: u16, ext: bool, usages: u16, raw: []const u8) V {
+    fn makeKeyProm(
+        kt: K.KeyType,
+        algo: K.AlgoKind,
+        h: ?CryptoHasher.Algo,
+        bits: u16,
+        ext: bool,
+        usages: u16,
+        raw: []const u8,
+    ) V {
         return resolveProm(Collection.makeCryptoKey(K.create(true, kt, algo, h, bits, ext, usages, raw)));
     }
 
@@ -83,8 +98,12 @@ pub const WebCryptoSubtle = struct {
     fn digest(args: []const V) V {
         if (!use_arc) fail("WebCrypto subtle requires ARC");
         defer Builtins.release(args);
-        const algo = K.parseWebHash(Builtins.arg(args, 0)) orelse return rejectDom("NotSupportedError", "Unrecognized digest algorithm");
-        const data = BinaryViews.extractBytes(Builtins.arg(args, 1)) orelse return rejectType("The \"data\" argument must be a BufferSource");
+        const algo = K.parseWebHash(Builtins.arg(args, 0)) orelse return rejectDom(
+            "NotSupportedError",
+            "Unrecognized digest algorithm",
+        );
+        const data = BinaryViews.extractBytes(Builtins.arg(args, 1)) orelse
+            return rejectType("The \"data\" argument must be a BufferSource");
         var hasher = CryptoHasher.initHashValue(algo);
         hasher.updateBytes(data);
         var buf: [64]u8 = undefined;
@@ -107,19 +126,30 @@ pub const WebCryptoSubtle = struct {
             return WebCryptoExtra.rsaSign(alg_v, rk, Builtins.arg(args, 1), Builtins.arg(args, 2));
         }
 
-        const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized sign algorithm");
-        const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"key\" argument must be a CryptoKey");
+        const kind = K.parseAlgoKind(alg_v) orelse return rejectDom(
+            "NotSupportedError",
+            "Unrecognized sign algorithm",
+        );
+        const k = getWebKey(Builtins.arg(args, 1)) orelse
+            return rejectType("The \"key\" argument must be a CryptoKey");
         const is_ec = kind == .ecdsa_p256;
-        const alg_ok = if (is_ec) (k.algo == .ecdsa_p256 or k.algo == .ecdsa_p384) else k.algo == kind;
+        const alg_ok = if (is_ec)
+            (k.algo == .ecdsa_p256 or k.algo == .ecdsa_p384)
+        else
+            k.algo == kind;
         if (!alg_ok or (k.usages & K.USE_SIGN) == 0) {
             return rejectDom("InvalidAccessError", "Key does not support sign");
         }
 
-        const data = BinaryViews.extractBytes(Builtins.arg(args, 2)) orelse return rejectType("data must be a BufferSource");
+        const data = BinaryViews.extractBytes(Builtins.arg(args, 2)) orelse
+            return rejectType("data must be a BufferSource");
         if (kind == .hmac) {
             var mac: [64]u8 = undefined;
             const len = computeHmac(k.hash_algo.?, k.raw, data, &mac);
-            return resolveProm(makeArrayBuffer(allocator.dupe(u8, mac[0..len]) catch @panic("out of memory")));
+            return resolveProm(makeArrayBuffer(allocator.dupe(
+                u8,
+                mac[0..len],
+            ) catch @panic("out of memory")));
         }
 
         if (kind == .ed25519) {
@@ -127,7 +157,10 @@ pub const WebCryptoSubtle = struct {
                 return rejectDom("InvalidAccessError", "Ed25519 sign requires a private key");
             }
 
-            const sig = NodeCryptoAsym.ed25519Sign(k.raw[0..64].*, data) orelse return rejectDom("OperationError", "Ed25519 signing failed");
+            const sig = NodeCryptoAsym.ed25519Sign(k.raw[0..64].*, data) orelse return rejectDom(
+                "OperationError",
+                "Ed25519 signing failed",
+            );
             return resolveProm(makeArrayBuffer(allocator.dupe(u8, &sig) catch @panic("out of memory")));
         }
 
@@ -140,23 +173,43 @@ pub const WebCryptoSubtle = struct {
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
         if (WebCryptoExtra.parseRsaAlgo(alg_v)) |rk| {
-            return WebCryptoExtra.rsaVerify(alg_v, rk, Builtins.arg(args, 1), Builtins.arg(args, 2), Builtins.arg(args, 3));
+            return WebCryptoExtra.rsaVerify(
+                alg_v,
+                rk,
+                Builtins.arg(args, 1),
+                Builtins.arg(args, 2),
+                Builtins.arg(args, 3),
+            );
         }
 
-        const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized verify algorithm");
-        const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"key\" argument must be a CryptoKey");
+        const kind = K.parseAlgoKind(alg_v) orelse return rejectDom(
+            "NotSupportedError",
+            "Unrecognized verify algorithm",
+        );
+        const k = getWebKey(Builtins.arg(args, 1)) orelse
+            return rejectType("The \"key\" argument must be a CryptoKey");
         const is_ec = kind == .ecdsa_p256;
-        const alg_ok = if (is_ec) (k.algo == .ecdsa_p256 or k.algo == .ecdsa_p384) else k.algo == kind;
+        const alg_ok = if (is_ec)
+            (k.algo == .ecdsa_p256 or k.algo == .ecdsa_p384)
+        else
+            k.algo == kind;
         if (!alg_ok or (k.usages & K.USE_VERIFY) == 0) {
             return rejectDom("InvalidAccessError", "Key does not support verify");
         }
 
-        const sig = BinaryViews.extractBytes(Builtins.arg(args, 2)) orelse return rejectType("signature must be a BufferSource");
-        const data = BinaryViews.extractBytes(Builtins.arg(args, 3)) orelse return rejectType("data must be a BufferSource");
+        const sig = BinaryViews.extractBytes(Builtins.arg(args, 2)) orelse
+            return rejectType("signature must be a BufferSource");
+        const data = BinaryViews.extractBytes(Builtins.arg(args, 3)) orelse
+            return rejectType("data must be a BufferSource");
         if (kind == .hmac) {
             var mac: [64]u8 = undefined;
             const len = computeHmac(k.hash_algo.?, k.raw, data, &mac);
-            return resolveProm(boolean(sig.len == len and std.crypto.timing_safe.compare(u8, mac[0..len], sig, .big) == .eq));
+            return resolveProm(boolean(sig.len == len and std.crypto.timing_safe.compare(
+                u8,
+                mac[0..len],
+                sig,
+                .big,
+            ) == .eq));
         }
 
         if (kind == .ed25519) {
@@ -181,13 +234,18 @@ pub const WebCryptoSubtle = struct {
     }
 
     fn cryptGcm(alg_v: V, k: *const K, data: []const u8, comptime is_dec: bool) V {
-        const iv = BinaryViews.extractBytes(K.objField(alg_v, "iv")) orelse return rejectType("AES-GCM iv must be a BufferSource");
+        const iv = BinaryViews.extractBytes(K.objField(alg_v, "iv")) orelse
+            return rejectType("AES-GCM iv must be a BufferSource");
         if (iv.len == 0 or iv.len > 65536) {
             return rejectDom("OperationError", "Invalid AES-GCM IV length");
         }
 
         const aad_v = K.objField(alg_v, "additionalData");
-        const aad: []const u8 = if (aad_v.isUndef()) &.{} else BinaryViews.extractBytes(aad_v) orelse return rejectType("AES-GCM additionalData must be a BufferSource");
+        const aad: []const u8 = if (aad_v.isUndef())
+            &.{}
+        else
+            BinaryViews.extractBytes(aad_v) orelse
+                return rejectType("AES-GCM additionalData must be a BufferSource");
         const tl_v = K.objField(alg_v, "tagLength");
         const tag_bits: usize = if (tl_v.isUndef()) 128 else blk: {
             if (!tl_v.isNum()) return rejectType("AES-GCM tagLength must be a number");
@@ -199,7 +257,12 @@ pub const WebCryptoSubtle = struct {
             return rejectDom("OperationError", "Invalid AES-GCM tagLength");
         };
         const tag_len = tag_bits / 8;
-        const gcm_alg: CryptoCipherObj.Algo = if (k.aes_bits == 128) .aes_128_gcm else if (k.aes_bits == 192) .aes_192_gcm else .aes_256_gcm;
+        const gcm_alg: CryptoCipherObj.Algo = if (k.aes_bits == 128)
+            .aes_128_gcm
+        else if (k.aes_bits == 192)
+            .aes_192_gcm
+        else
+            .aes_256_gcm;
         const c = CryptoCipherObj.init(gcm_alg, is_dec, k.raw, iv, tag_len, true);
         defer c.deinit();
         if (aad.len > 0) {
@@ -232,9 +295,15 @@ pub const WebCryptoSubtle = struct {
     }
 
     fn cryptCbc(alg_v: V, k: *const K, data: []const u8, comptime is_dec: bool) V {
-        const iv = BinaryViews.extractBytes(K.objField(alg_v, "iv")) orelse return rejectType("AES-CBC iv must be a BufferSource");
+        const iv = BinaryViews.extractBytes(K.objField(alg_v, "iv")) orelse
+            return rejectType("AES-CBC iv must be a BufferSource");
         if (iv.len != 16) return rejectDom("OperationError", "AES-CBC iv must be 16 bytes");
-        const cbc_alg: CryptoCipherObj.Algo = if (k.aes_bits == 128) .aes_128_cbc else if (k.aes_bits == 192) .aes_192_cbc else .aes_256_cbc;
+        const cbc_alg: CryptoCipherObj.Algo = if (k.aes_bits == 128)
+            .aes_128_cbc
+        else if (k.aes_bits == 192)
+            .aes_192_cbc
+        else
+            .aes_256_cbc;
         const c = CryptoCipherObj.init(cbc_alg, is_dec, k.raw, iv, 0, false);
         defer c.deinit();
         if (!is_dec) {
@@ -263,7 +332,10 @@ pub const WebCryptoSubtle = struct {
             return rejectDom("OperationError", "AES-CBC bad padding");
         }
 
-        for (plain[16 - pad .. 16]) |b| if (b != pad) return rejectDom("OperationError", "AES-CBC bad padding");
+        for (plain[16 - pad .. 16]) |b| if (b != pad) return rejectDom(
+            "OperationError",
+            "AES-CBC bad padding",
+        );
         const keep = 16 - pad;
         const out = allocator.alloc(u8, body.len + keep) catch @panic("out of memory");
         @memcpy(out[0..body.len], body);
@@ -272,20 +344,29 @@ pub const WebCryptoSubtle = struct {
     }
 
     fn cryptCtr(alg_v: V, k: *const K, data: []const u8) V {
-        const counter = BinaryViews.extractBytes(K.objField(alg_v, "counter")) orelse return rejectType("AES-CTR counter must be a BufferSource");
+        const counter = BinaryViews.extractBytes(K.objField(
+            alg_v,
+            "counter",
+        )) orelse return rejectType("AES-CTR counter must be a BufferSource");
         if (counter.len != 16) {
             return rejectDom("OperationError", "AES-CTR counter must be 16 bytes");
         }
 
         const lv = K.objField(alg_v, "length");
         if (!lv.isNum()) return rejectType("AES-CTR length must be a number");
-        if (!std.math.isFinite(lv.asNum()) or @trunc(lv.asNum()) != lv.asNum() or lv.asNum() < 1.0 or lv.asNum() > 128.0)
+        if (!std.math.isFinite(lv.asNum()) or @trunc(lv.asNum()) != lv.asNum() or lv.asNum() < 1.0 or
+            lv.asNum() > 128.0)
             return rejectDom("OperationError", "AES-CTR length must be between 1 and 128");
         const bits: u8 = @intFromFloat(lv.asNum());
         const blocks: u128 = (@as(u128, data.len) + 15) / 16;
         if (bits < 128 and blocks > (@as(u128, 1) << @as(u7, @intCast(bits))))
             return rejectDom("OperationError", "AES-CTR counter length too short for data");
-        const ctr_alg: CryptoCipherObj.Algo = if (k.aes_bits == 128) .aes_128_ctr else if (k.aes_bits == 192) .aes_192_ctr else .aes_256_ctr;
+        const ctr_alg: CryptoCipherObj.Algo = if (k.aes_bits == 128)
+            .aes_128_ctr
+        else if (k.aes_bits == 192)
+            .aes_192_ctr
+        else
+            .aes_256_ctr;
         const c = CryptoCipherObj.init(ctr_alg, false, k.raw, counter, 0, false);
         defer c.deinit();
         var ctr: [16]u8 = counter[0..16].*;
@@ -311,14 +392,19 @@ pub const WebCryptoSubtle = struct {
             return WebCryptoExtra.rsaCrypt(alg_v, rk, Builtins.arg(args, 1), Builtins.arg(args, 2), is_dec);
         }
 
-        const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized cipher algorithm");
-        const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"key\" argument must be a CryptoKey");
+        const kind = K.parseAlgoKind(alg_v) orelse return rejectDom(
+            "NotSupportedError",
+            "Unrecognized cipher algorithm",
+        );
+        const k = getWebKey(Builtins.arg(args, 1)) orelse
+            return rejectType("The \"key\" argument must be a CryptoKey");
         const req = if (is_dec) K.USE_DECRYPT else K.USE_ENCRYPT;
         if (k.algo != kind or (k.usages & req) == 0) {
             return rejectDom("InvalidAccessError", "Key does not support this cipher operation");
         }
 
-        const data = BinaryViews.extractBytes(Builtins.arg(args, 2)) orelse return rejectType("data must be a BufferSource");
+        const data = BinaryViews.extractBytes(Builtins.arg(args, 2)) orelse
+            return rejectType("data must be a BufferSource");
         return switch (kind) {
             .aes_gcm => cryptGcm(alg_v, k, data, is_dec),
             .aes_cbc => cryptCbc(alg_v, k, data, is_dec),
@@ -335,140 +421,6 @@ pub const WebCryptoSubtle = struct {
         return cryptAes(args, true);
     }
 
-    fn runHkdf(algo: CryptoHasher.Algo, ikm: []const u8, salt: []const u8, info: []const u8, byte_len: usize) ?[]u8 {
-        const hmac = std.crypto.auth.hmac;
-        const table = .{
-            .{ CryptoHasher.Algo.sha1, hmac.HmacSha1 },
-            .{ CryptoHasher.Algo.sha256, hmac.sha2.HmacSha256 },
-            .{ CryptoHasher.Algo.sha384, hmac.sha2.HmacSha384 },
-            .{ CryptoHasher.Algo.sha512, hmac.sha2.HmacSha512 },
-        };
-        inline for (table) |row| {
-            if (algo == row[0]) {
-                const Kdf = std.crypto.kdf.hkdf.Hkdf(row[1]);
-                if (byte_len > 255 * Kdf.prk_length) return null;
-                const out = allocator.alloc(u8, byte_len) catch @panic("out of memory");
-                if (byte_len > 0) Kdf.expand(out, info, Kdf.extract(salt, ikm));
-                return out;
-            }
-        }
-
-        return null;
-    }
-
-    fn deriveRawBytes(alg_v: V, base_key: *const K, length_bits: usize, err_out: *?V) ?[]u8 {
-        const kind = K.parseAlgoKind(alg_v) orelse return failDerive(err_out, rejectDom("NotSupportedError", "Unrecognized derivation algorithm"));
-        if (kind == .x25519) {
-            return NodeCryptoEc.subtleDeriveX25519(alg_v, base_key, length_bits, err_out);
-        }
-
-        if (kind == .ecdh_p256) {
-            const pub_k = getWebKey(K.objField(alg_v, "public")) orelse return failDerive(err_out, rejectType("ECDH public must be a CryptoKey"));
-            return WebCryptoExtra.ecdhDeriveRaw(base_key, pub_k, length_bits, err_out);
-        }
-
-        if (kind != .hkdf and kind != .pbkdf2) {
-            return failDerive(err_out, rejectDom("NotSupportedError", "Algorithm does not support derivation"));
-        }
-
-        if (base_key.algo != kind) {
-            return failDerive(err_out, rejectDom("InvalidAccessError", "Key algorithm does not match derivation algorithm"));
-        }
-
-        if (length_bits % 8 != 0) {
-            return failDerive(err_out, rejectDom("OperationError", "Derived length must be a multiple of 8 bits"));
-        }
-
-        const byte_len = length_bits / 8;
-        const hash_algo = K.parseWebHash(K.objField(alg_v, "hash")) orelse return failDerive(err_out, rejectDom("NotSupportedError", "Invalid KDF hash"));
-        const salt = BinaryViews.extractBytes(K.objField(alg_v, "salt")) orelse return failDerive(err_out, rejectType("KDF salt must be a BufferSource"));
-        if (kind == .hkdf) {
-            const info = BinaryViews.extractBytes(K.objField(alg_v, "info")) orelse return failDerive(err_out, rejectType("HKDF info must be a BufferSource"));
-            return runHkdf(hash_algo, base_key.raw, salt, info, byte_len) orelse failDerive(err_out, rejectDom("OperationError", "HKDF derived length too large"));
-        }
-
-        const it_v = K.objField(alg_v, "iterations");
-        if (!it_v.isNum()) {
-            return failDerive(err_out, rejectType("PBKDF2 iterations must be a number"));
-        }
-
-        if (!std.math.isFinite(it_v.asNum()) or @trunc(it_v.asNum()) != it_v.asNum() or it_v.asNum() < 1.0 or it_v.asNum() > 2147483647.0)
-            return failDerive(err_out, rejectDom("OperationError", "PBKDF2 iterations must be a positive integer"));
-        if (byte_len > NodeCrypto.max_bytes) {
-            return failDerive(err_out, rejectDom("OperationError", "PBKDF2 derived length too large"));
-        }
-
-        const out = allocator.alloc(u8, byte_len) catch @panic("out of memory");
-        if (byte_len > 0) {
-            NodeCrypto.runPbkdf2(hash_algo, out, base_key.raw, salt, @intFromFloat(it_v.asNum())) catch {
-                allocator.free(out);
-                return failDerive(err_out, rejectDom("OperationError", "PBKDF2 derivation failed"));
-            };
-        }
-
-        return out;
-    }
-
-    fn deriveBits(args: []const V) V {
-        if (!use_arc) fail("WebCrypto subtle requires ARC");
-        defer Builtins.release(args);
-        const alg_v = Builtins.arg(args, 0);
-        const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"baseKey\" argument must be a CryptoKey");
-        if ((k.usages & K.USE_DERIVE_BITS) == 0) {
-            return rejectDom("InvalidAccessError", "Key does not support deriveBits");
-        }
-
-        const len_v = Builtins.arg(args, 2);
-        const alg_kind = K.parseAlgoKind(alg_v);
-        const bits: usize = if ((len_v.isNil() or len_v.isUndef()) and (alg_kind == .x25519 or alg_kind == .ecdh_p256))
-            (if (k.algo == .ecdh_p384) 384 else 256)
-        else blk: {
-            if (!len_v.isNum() or !std.math.isFinite(len_v.asNum()) or @trunc(len_v.asNum()) != len_v.asNum() or len_v.asNum() < 0.0 or len_v.asNum() > @as(f64, @floatFromInt(NodeCrypto.max_bytes * 8)))
-                return rejectDom("OperationError", "Invalid deriveBits length");
-            break :blk @intFromFloat(len_v.asNum());
-        };
-        var err_p: ?V = null;
-        const raw = deriveRawBytes(alg_v, k, bits, &err_p) orelse return err_p.?;
-        return resolveProm(makeArrayBuffer(raw));
-    }
-
-    fn deriveKey(args: []const V) V {
-        if (!use_arc) fail("WebCrypto subtle requires ARC");
-        defer Builtins.release(args);
-        const alg_v = Builtins.arg(args, 0);
-        const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"baseKey\" argument must be a CryptoKey");
-        if ((k.usages & K.USE_DERIVE_KEY) == 0) {
-            return rejectDom("InvalidAccessError", "Key does not support deriveKey");
-        }
-
-        const target_v = Builtins.arg(args, 2);
-        const ext = Builtins.arg(args, 3).truthy();
-        const usages = K.parseUsages(Builtins.arg(args, 4)) orelse return rejectType("Invalid keyUsages");
-        const target_kind = K.parseAlgoKind(target_v) orelse return rejectDom("NotSupportedError", "Unrecognized derived key algorithm");
-        var err_p: ?V = null;
-        switch (target_kind) {
-            .hmac => {
-                if (usages == 0 or (usages & ~(K.USE_SIGN | K.USE_VERIFY)) != 0) {
-                    return rejectDom("SyntaxError", "Invalid key usages for HMAC");
-                }
-
-                const h = K.parseWebHash(K.objField(target_v, "hash")) orelse return rejectDom("NotSupportedError", "Invalid HMAC hash");
-                const bits = parseHmacBitLen(target_v, h) orelse return rejectDom("OperationError", "Invalid HMAC length");
-                const raw = deriveRawBytes(alg_v, k, bits, &err_p) orelse return err_p.?;
-                defer allocator.free(raw);
-                return makeKeyProm(.secret, .hmac, h, 0, ext, usages, raw);
-            },
-            .aes_gcm, .aes_cbc, .aes_ctr => {
-                if (usages == 0 or (usages & ~aes_usages) != 0) {
-                    return rejectDom("SyntaxError", "Invalid key usages for AES");
-                }
-
-                const bits = parseAesBits(target_v) orelse return rejectDom("OperationError", "AES key length must be 128, 192, or 256");
-                const raw = deriveRawBytes(alg_v, k, bits, &err_p) orelse return err_p.?;
-                defer allocator.free(raw);
-                return makeKeyProm(.secret, target_kind, null, bits, ext, usages, raw);
-            },
-            else => return rejectDom("NotSupportedError", "Derived key algorithm not supported"),
-        }
-    }
+    pub const deriveBits = WebCryptoSubtleDerive.deriveBits;
+    pub const deriveKey = WebCryptoSubtleDerive.deriveKey;
 };

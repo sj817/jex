@@ -107,7 +107,9 @@ pub const IteratorComb = struct {
 
         while (true) {
             if (!st.items[3].isUndef()) {
-                if (IteratorHelpers.stepOne(st.items[3])) |inner_val| return IteratorHelpers.makeIterResult(inner_val, false);
+                if (IteratorHelpers.stepOne(st.items[3])) |inner_val| {
+                    return IteratorHelpers.makeIterResult(inner_val, false);
+                }
                 st.items[3].replace(.undef);
                 if (pending != null) return IteratorHelpers.finishSrc(st);
             }
@@ -126,7 +128,9 @@ pub const IteratorComb = struct {
 
             defer mapped.drop();
 
-            const inner_iter = IteratorHelpers.toIterator(mapped, false, "Iterator.flatMap mapper must return an iterable or iterator") orelse return IteratorHelpers.finishSrc(st);
+            const err_msg = "Iterator.flatMap mapper must return an iterable or iterator";
+            const inner_iter = IteratorHelpers.toIterator(mapped, false, err_msg) orelse
+                return IteratorHelpers.finishSrc(st);
             if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
                 if (inner_iter.storage()) |node| {
                     Collection.epoch += 1;
@@ -141,7 +145,13 @@ pub const IteratorComb = struct {
         }
     }
 
-    fn makeLazyCb(comptime thunk: *const fn (Frame) V, comptime err_msg: []const u8, comptime with_inner: bool, base: V, args: []const V) V {
+    fn makeLazyCb(
+        comptime thunk: *const fn (Frame) V,
+        comptime err_msg: []const u8,
+        comptime with_inner: bool,
+        base: V,
+        args: []const V,
+    ) V {
         if (!use_arc) fail("Iterator helpers require ARC");
         const cb = Builtins.arg(args, 0);
         if (!cb.isCall()) return Flow.throwError("TypeError", err_msg);
@@ -152,7 +162,12 @@ pub const IteratorComb = struct {
         return IteratorHelpers.makeHelper(Callable.make(thunk, 0, 0, &.{st}));
     }
 
-    fn makeLazyLimit(comptime thunk: *const fn (Frame) V, comptime err_msg: []const u8, base: V, args: []const V) V {
+    fn makeLazyLimit(
+        comptime thunk: *const fn (Frame) V,
+        comptime err_msg: []const u8,
+        base: V,
+        args: []const V,
+    ) V {
         if (!use_arc) fail("Iterator helpers require ARC");
         const limit = IteratorHelpers.parseLimit(Builtins.arg(args, 0), err_msg) orelse return .undef;
         const st = Collection.make(true, &.{ base.read(), num(limit) });

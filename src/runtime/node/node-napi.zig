@@ -111,7 +111,10 @@ pub const NodeNapi = struct {
 
     const WinDl = if (builtin.os.tag == .windows) struct {
         extern "kernel32" fn LoadLibraryW(lpLibFileName: [*:0]const u16) callconv(.winapi) ?*anyopaque;
-        extern "kernel32" fn GetProcAddress(hModule: *anyopaque, lpProcName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
+        extern "kernel32" fn GetProcAddress(
+            hModule: *anyopaque,
+            lpProcName: [*:0]const u8,
+        ) callconv(.winapi) ?*anyopaque;
         extern "kernel32" fn FreeLibrary(hLibModule: *anyopaque) callconv(.winapi) i32;
         extern "kernel32" fn GetLastError() callconv(.winapi) u32;
     } else struct {};
@@ -139,7 +142,11 @@ pub const NodeNapi = struct {
     }
 
     fn closeLib(lib: *anyopaque) void {
-        if (comptime builtin.os.tag == .windows) _ = WinDl.FreeLibrary(lib) else _ = PosixDl.dlclose(lib);
+        if (comptime builtin.os.tag == .windows) {
+            _ = WinDl.FreeLibrary(lib);
+        } else {
+            _ = PosixDl.dlclose(lib);
+        }
     }
 
     fn cleanup() void {
@@ -177,11 +184,17 @@ pub const NodeNapi = struct {
     fn getVal(hv: ?NapiValue) ?V {
         const h = hv orelse return null;
         const idx = @intFromPtr(h);
-        return if (idx == 0 or idx > handles.items.len) null else handles.items[idx - 1];
+        if (idx == 0 or idx > handles.items.len) {
+            return null;
+        }
+        return handles.items[idx - 1];
     }
 
     fn reqVal(env: ?NapiEnv, hv: ?NapiValue, has_out: bool) ?V {
-        return if (env != null and has_out) getVal(hv) else null;
+        if (env != null and has_out) {
+            return getVal(hv);
+        }
+        return null;
     }
 
     fn setOut(comptime T: type, env: ?NapiEnv, out: ?*T, val: T) NapiStatus {
@@ -220,7 +233,12 @@ pub const NodeNapi = struct {
             i32 => toInt32(n),
             u32 => NumberBuiltin.toUint32(n),
             f64 => n,
-            i64 => if (!std.math.isFinite(n)) 0 else if (n >= 9223372036854775808.0) std.math.maxInt(i64) else if (n <= -9223372036854775808.0) std.math.minInt(i64) else @intFromFloat(@trunc(n)),
+            i64 => i64_blk: {
+                if (!std.math.isFinite(n)) break :i64_blk 0;
+                if (n >= 9223372036854775808.0) break :i64_blk std.math.maxInt(i64);
+                if (n <= -9223372036854775808.0) break :i64_blk std.math.minInt(i64);
+                break :i64_blk @intFromFloat(@trunc(n));
+            },
             else => unreachable,
         };
         return .ok;
@@ -239,25 +257,42 @@ pub const NodeNapi = struct {
 
     fn packPtr(p: usize) [2]V {
         const lo: u32 = @truncate(p);
-        const hi: u32 = if (comptime @bitSizeOf(usize) > 32) @truncate(p >> 32) else 0;
+        const hi: u32 = b242: {
+            if (comptime @bitSizeOf(usize) > 32) break :b242 @truncate(p >> 32);
+            break :b242 0;
+        };
         return .{ num(@floatFromInt(lo)), num(@floatFromInt(hi)) };
     }
 
     fn unpackPtr(lo_v: V, hi_v: V) usize {
         const lo: usize = @as(u32, @intFromFloat(lo_v.asNum()));
         const hi: usize = @as(u32, @intFromFloat(hi_v.asNum()));
-        return if (comptime @bitSizeOf(usize) > 32) (hi << 32) | lo else lo;
+        if (comptime @bitSizeOf(usize) > 32) {
+            return (hi << 32) | lo;
+        }
+        return lo;
     }
 
     fn nativeTrampoline(frame: Frame) V {
         defer Builtins.release(frame.args);
         const cb: NapiCallback = @ptrFromInt(unpackPtr(frame.env[0], frame.env[1]));
         const da = unpackPtr(frame.env[2], frame.env[3]);
-        var info = CbInfo{ .this_v = frame.receiver, .args = frame.args, .data = if (da == 0) null else @ptrFromInt(da) };
+        var info =
+            CbInfo{
+                .this_v = frame.receiver,
+                .args = frame.args,
+                .data = if (da == 0) null else @ptrFromInt(da),
+            };
         const depth = scope_marks.items.len;
         const mark = openScope();
         const ret_h = cb(@ptrCast(&env_sentinel), @ptrCast(&info));
-        const out: V = if (pending == null) (if (getVal(ret_h)) |rv| rv.read() else .undef) else .undef;
+        const out: V = blk: {
+            if (pending == null) {
+                break :blk (if (getVal(ret_h)) |rv| rv.read() else .undef);
+            } else {
+                break :blk .undef;
+            }
+        };
         closeScopeTo(depth, mark);
         return out;
     }
@@ -277,47 +312,88 @@ pub const NodeNapi = struct {
         }
         const c = obj.asCol();
         if (c.kind == .array) {
-            return eq(u8, key, "length") or c.lookup(key) != null or (if (c.props) |p| p.lookup(key) != null else false);
+            return eq(u8, key, "length") or c.lookup(key) != null or
+                (if (c.props) |p| p.lookup(key) != null else false);
         }
         if (c.kind == .object) {
             if (c.lookup(key) != null or CallableProps.lookupProtoSlot(c, key) != null) {
                 return true;
             }
-            return LangOps.lookupAccessor(c, "\x00g:", key) != null or LangOps.lookupAccessor(c, "\x00s:", key) != null;
+            return LangOps.lookupAccessor(c, "\x00g:", key) != null or
+                LangOps.lookupAccessor(c, "\x00s:", key) != null;
         }
         if (comptime feat.binary) {
             if (c.kind == .bytes) {
                 if (eq(u8, key, "length") or eq(u8, key, "byteLength") or eq(u8, key, "byteOffset")) {
                     return true;
                 }
-                return if (Objects.arrayIndex(key)) |idx| idx < c.data.bytes.?.len else false;
+                if (Objects.arrayIndex(key)) |idx| {
+                    return idx < c.data.bytes.?.len;
+                } else {
+                    return false;
+                }
             }
         }
         return false;
     }
 
-    fn setPropOrElem(env: ?NapiEnv, object: ?NapiValue, name_z: ?[*:0]const u8, index: u32, is_named: bool, value: ?NapiValue) NapiStatus {
+    fn setPropOrElem(
+        env: ?NapiEnv,
+        object: ?NapiValue,
+        name_z: ?[*:0]const u8,
+        index: u32,
+        is_named: bool,
+        value: ?NapiValue,
+    ) NapiStatus {
         const obj = reqVal(env, object, !is_named or name_z != null) orelse return .invalid_arg;
         const val = getVal(value) orelse return .invalid_arg;
         if (!isObjLike(obj)) return .object_expected;
-        const key: V = if (is_named) RtHelpers.makeStr(std.mem.span(name_z.?)) else num(@floatFromInt(index));
+        const key: V = b306: {
+            if (is_named) break :b306 RtHelpers.makeStr(std.mem.span(name_z.?));
+            break :b306 num(@floatFromInt(index));
+        };
         CollectionOps.define(obj, key, val.read());
-        return if (pending != null) .pending_exception else .ok;
+        if (pending != null) {
+            return .pending_exception;
+        }
+        return .ok;
     }
 
-    fn getPropOrElem(env: ?NapiEnv, object: ?NapiValue, name_z: ?[*:0]const u8, index: u32, is_named: bool, result: ?*?NapiValue) NapiStatus {
-        const obj = reqVal(env, object, result != null and (!is_named or name_z != null)) orelse return .invalid_arg;
+    fn getPropOrElem(
+        env: ?NapiEnv,
+        object: ?NapiValue,
+        name_z: ?[*:0]const u8,
+        index: u32,
+        is_named: bool,
+        result: ?*?NapiValue,
+    ) NapiStatus {
+        const obj = reqVal(env, object, result != null and (!is_named or name_z != null)) orelse
+            return .invalid_arg;
         if (!isObjLike(obj)) return .object_expected;
-        const key: V = if (is_named) RtHelpers.makeStr(std.mem.span(name_z.?)) else num(@floatFromInt(index));
+        const key: V = b315: {
+            if (is_named) break :b315 RtHelpers.makeStr(std.mem.span(name_z.?));
+            break :b315 num(@floatFromInt(index));
+        };
         return outChecked(env, result, CollectionOps.getBorrowed(obj, key));
     }
 
     fn definePropKey(d: NapiPropertyDescriptor) ?V {
         if (d.utf8name) |s| return RtHelpers.makeStr(std.mem.span(s));
-        return if (d.name) |nv| (if (getVal(nv)) |v| v.read() else null) else null;
+        if (d.name) |nv| {
+            return (if (getVal(nv)) |v| v.read() else null);
+        } else {
+            return null;
+        }
     }
 
-    fn makeBuf(env: ?NapiEnv, length: usize, src: ?[*]const u8, is_copy: bool, out_data: ?*?[*]u8, result: ?*?NapiValue) NapiStatus {
+    fn makeBuf(
+        env: ?NapiEnv,
+        length: usize,
+        src: ?[*]const u8,
+        is_copy: bool,
+        out_data: ?*?[*]u8,
+        result: ?*?NapiValue,
+    ) NapiStatus {
         if (env == null or result == null) return .invalid_arg;
         if (comptime !feat.binary) return .generic_failure;
         if (length > BufferBuiltin.max_bytes or (is_copy and length > 0 and src == null)) {
@@ -348,10 +424,19 @@ pub const NodeNapi = struct {
         return err;
     }
 
-    fn throwNamedC(err_name: []const u8, env: ?NapiEnv, code: ?[*:0]const u8, msg: ?[*:0]const u8) NapiStatus {
+    fn throwNamedC(
+        err_name: []const u8,
+        env: ?NapiEnv,
+        code: ?[*:0]const u8,
+        msg: ?[*:0]const u8,
+    ) NapiStatus {
         if (env == null or msg == null) return .invalid_arg;
         if (pending != null) return .pending_exception;
-        pending = makeNamedErrObj(err_name, if (code) |c| std.mem.span(c) else null, std.mem.span(msg.?));
+        pending = makeNamedErrObj(
+            err_name,
+            if (code) |c| std.mem.span(c) else null,
+            std.mem.span(msg.?),
+        );
         return .ok;
     }
 
@@ -370,33 +455,9 @@ pub const NodeNapi = struct {
         return .undef;
     }
 
-    fn failDlopenFmt(comptime fmt: []const u8, fmt_args: anytype) ?*anyopaque {
-        _ = throwDlopenFailed(std.fmt.allocPrint(allocator, fmt, fmt_args) catch @panic("out of memory"));
-        return null;
-    }
-
-    fn openNativeLib(filename: []const u8, flags: c_int) ?*anyopaque {
-        if (std.mem.indexOfScalar(u8, filename, 0) != null) {
-            return failDlopenFmt("Invalid addon path containing null byte: {s}", .{filename});
-        }
-        if (comptime builtin.os.tag == .windows) {
-            const wpath = std.unicode.wtf8ToWtf16LeAllocZ(allocator, filename) catch return failDlopenFmt("Invalid addon path: {s}", .{filename});
-            defer allocator.free(wpath);
-            for (wpath) |*ch| if (ch.* == '/') {
-                ch.* = '\\';
-            };
-            return WinDl.LoadLibraryW(wpath.ptr) orelse failDlopenFmt("Cannot load native addon '{s}' (Win32 error {d})", .{ filename, WinDl.GetLastError() });
-        } else {
-            const cpath = allocator.dupeZ(u8, filename) catch @panic("out of memory");
-            defer allocator.free(cpath);
-            return PosixDl.dlopen(cpath.ptr, flags) orelse failDlopenFmt("Cannot load native addon '{s}': {s}", .{ filename, if (PosixDl.dlerror()) |e| std.mem.span(e) else "dlopen failed" });
-        }
-    }
-
-    fn lookupRegisterSymbol(lib: *anyopaque) ?NapiRegisterFn {
-        const raw: ?*anyopaque = if (comptime builtin.os.tag == .windows) WinDl.GetProcAddress(lib, "napi_register_module_v1") else PosixDl.dlsym(lib, "napi_register_module_v1");
-        return if (raw) |ptr| @ptrCast(@alignCast(ptr)) else null;
-    }
+    const failDlopenFmt = NapiExports.failDlopenFmt;
+    const openNativeLib = NapiExports.openNativeLib;
+    const lookupRegisterSymbol = NapiExports.lookupRegisterSymbol;
 
     fn dlopen(args: []const V) V {
         defer Builtins.release(args);
@@ -404,12 +465,23 @@ pub const NodeNapi = struct {
         const mod_v = Builtins.arg(args, 0);
         const file_v = Builtins.arg(args, 1);
         if (!mod_v.isCol() or mod_v.asCol().kind != .object) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"module\" argument must be of type object");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"module\" argument must be of type object",
+            );
         }
         if (!file_v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"filename\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"filename\" argument must be of type string",
+            );
         }
-        var flags: c_int = if (comptime builtin.os.tag == .windows) 0 else PosixDl.RTLD_LAZY;
+        var flags: c_int = b420: {
+            if (comptime builtin.os.tag == .windows) break :b420 0;
+            break :b420 PosixDl.RTLD_LAZY;
+        };
         const flags_v = Builtins.arg(args, 2);
         if (flags_v.isNum() and std.math.isFinite(flags_v.asNum())) {
             flags = @intCast(toInt32(flags_v.asNum()));
@@ -423,10 +495,15 @@ pub const NodeNapi = struct {
         }
         const register = init_fn orelse lookupRegisterSymbol(lib) orelse {
             closeLib(lib);
-            return throwDlopenFailed(std.fmt.allocPrint(allocator, "Module did not self-register: '{s}'", .{file_v.asStr().bytes}) catch @panic("out of memory"));
+            return throwDlopenFailed(std.fmt.allocPrint(
+                allocator,
+                "Module did not self-register: '{s}'",
+                .{file_v.asStr().bytes},
+            ) catch @panic("out of memory"));
         };
         loaded_libs.append(allocator, lib) catch @panic("out of memory");
-        const exports_v: V = if (mod_v.asCol().lookup("exports")) |slot| slot.read() else blk: {
+        const exports_v: V = blk: {
+            if (mod_v.asCol().lookup("exports")) |slot| break :blk slot.read();
             const fresh = Collection.make(false, &.{});
             CollectionOps.define(mod_v, str("exports"), fresh.read());
             break :blk fresh;

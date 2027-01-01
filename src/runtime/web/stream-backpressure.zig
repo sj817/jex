@@ -49,7 +49,8 @@ pub const StreamBp = struct {
     const transformAfterBpFn = StreamBpWeb.transformAfterBpFn;
     const transformWrite = StreamBpWeb.transformWrite;
 
-    const PipeWaiter = struct { id: u64, src_col: *Collection, src_obj: *NodeStreamObj, dest_obj: *NodeStreamObj };
+    const PipeWaiter =
+        struct { id: u64, src_col: *Collection, src_obj: *NodeStreamObj, dest_obj: *NodeStreamObj };
 
     const HookSlot = struct {
         id: u64,
@@ -72,7 +73,17 @@ pub const StreamBp = struct {
     fn registerHook(col: *Collection, user_cb: V, is_xform: bool, is_fin: bool, size: usize) u64 {
         const id = next_id;
         next_id += 1;
-        hook_slots.append(allocator, .{ .id = id, .col = col.read().asCol(), .user_cb = user_cb, .is_xform = is_xform, .is_fin = is_fin, .size = size }) catch @panic("out of memory");
+        hook_slots.append(
+            allocator,
+            .{
+                .id = id,
+                .col = col.read().asCol(),
+                .user_cb = user_cb,
+                .is_xform = is_xform,
+                .is_fin = is_fin,
+                .size = size,
+            },
+        ) catch @panic("out of memory");
         return id;
     }
 
@@ -89,7 +100,10 @@ pub const StreamBp = struct {
             return chunk.asCol().data.bytes.?.len;
         }
 
-        return if (chunk.isStr()) chunk.asStr().bytes.len else 0;
+        return if (chunk.isStr())
+            chunk.asStr().bytes.len
+        else
+            0;
     }
 
     fn readableBufferedLen(s: *const NodeStreamObj) usize {
@@ -118,8 +132,14 @@ pub const StreamBp = struct {
     }
 
     fn applyNodeHwmOptions(s: *NodeStreamObj, opt: V) bool {
-        s.readable_hwm = if (s.readable_object_mode) NodeStreamExtra.default_hwm_obj else NodeStreamExtra.default_hwm_bytes;
-        s.writable_hwm = if (s.writable_object_mode) NodeStreamExtra.default_hwm_obj else NodeStreamExtra.default_hwm_bytes;
+        s.readable_hwm = if (s.readable_object_mode)
+            NodeStreamExtra.default_hwm_obj
+        else
+            NodeStreamExtra.default_hwm_bytes;
+        s.writable_hwm = if (s.writable_object_mode)
+            NodeStreamExtra.default_hwm_obj
+        else
+            NodeStreamExtra.default_hwm_bytes;
         if (!opt.isCol() or opt.asCol().kind != .object) return true;
         const obj = opt.asCol();
         if (obj.lookup("highWaterMark")) |sl| {
@@ -146,7 +166,9 @@ pub const StreamBp = struct {
         const s = col.data.node_stream.?;
         if (s.destroyed or pending != null) return;
         if (s.writable_ended) {
-            if (s.corked == 0 and s.cork_queue.items.len == 0 and s.pending_writes == 0 and s.write_queue.items.len == 0 and !s.finalizing) {
+            if (s.corked == 0 and s.cork_queue.items.len == 0 and s.pending_writes == 0 and
+                s.write_queue.items.len == 0 and !s.finalizing)
+            {
                 s.finalizing = true;
                 StreamRuntime.scheduleCol(.finalize_writable, col);
             }
@@ -154,7 +176,9 @@ pub const StreamBp = struct {
             return;
         }
 
-        if (s.need_drain and !s.drain_scheduled and s.pending_writes == 0 and s.write_queue.items.len == 0 and s.cork_queue.items.len == 0 and s.in_flight_size == 0) {
+        if (s.need_drain and !s.drain_scheduled and s.pending_writes == 0 and
+            s.write_queue.items.len == 0 and s.cork_queue.items.len == 0 and s.in_flight_size == 0)
+        {
             s.drain_scheduled = true;
             StreamRuntime.scheduleCol(.emit_drain, col);
         }
@@ -219,7 +243,10 @@ pub const StreamBp = struct {
         const id = next_id;
         next_id += 1;
         src_obj.pipe_drain_wait += 1;
-        pipe_waiters.append(allocator, .{ .id = id, .src_col = src_col.read().asCol(), .src_obj = src_obj, .dest_obj = dest_obj }) catch @panic("out of memory");
+        pipe_waiters.append(
+            allocator,
+            .{ .id = id, .src_col = src_col.read().asCol(), .src_obj = src_obj, .dest_obj = dest_obj },
+        ) catch @panic("out of memory");
         const cb = Callable.make(pipeDrainWakeFn, 0, 0, &.{num(@floatFromInt(id))});
         defer cb.drop();
         dest_obj.addListener("drain", cb, true);

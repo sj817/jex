@@ -61,24 +61,32 @@ pub const FsHandleExtra = struct {
             "readableWebStream",
             "readLines",
         };
+
         for (members) |m| if (eq(u8, name, m)) return true;
+
         return false;
     }
 
     fn selfIterFn(frame: Frame) V {
         defer Builtins.release(frame.args);
+
         return frame.receiver.read();
     }
 
     fn handleAsyncDisposeFn(frame: Frame) V {
         defer Builtins.release(frame.args);
+
         if (comptime !feat.async_rt) {
             fail("Promise and async require async runtime");
         } else {
             if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .fs_handle) {
-                return Flow.throwError("TypeError", "FileHandle[Symbol.asyncDispose] called on incompatible receiver");
+                return Flow.throwError(
+                    "TypeError",
+                    "FileHandle[Symbol.asyncDispose] called on incompatible receiver",
+                );
             }
             FsFileHandleObj.closeHandle(frame.receiver.asCol().data.fs_handle.?);
+
             return NodeFs.wrapAsync(.undef);
         }
     }
@@ -107,7 +115,10 @@ pub const FsHandleExtra = struct {
             fail("Promise and async require async runtime");
         } else {
             if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .fs_dir) {
-                return Flow.throwError("TypeError", "Dir[Symbol.asyncDispose] called on incompatible receiver");
+                return Flow.throwError(
+                    "TypeError",
+                    "Dir[Symbol.asyncDispose] called on incompatible receiver",
+                );
             }
             frame.receiver.asCol().data.fs_dir.?.closed = true;
             return NodeFs.wrapAsync(.undef);
@@ -149,12 +160,18 @@ pub const FsHandleExtra = struct {
             fail("Promise and async require async runtime");
         } else {
             if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .fs_dir) {
-                return Flow.throwError("TypeError", "Dir[Symbol.asyncIterator] called on incompatible receiver");
+                return Flow.throwError(
+                    "TypeError",
+                    "Dir[Symbol.asyncIterator] called on incompatible receiver",
+                );
             }
             const next_fn = Callable.make(dirIterNextFn, 0, 0, &.{frame.receiver.read()});
             const ret_fn = Callable.make(dirIterReturnFn, 1, 0, &.{frame.receiver.read()});
             if (comptime feat.symbol) {
-                const sym = SymbolRuntime.makeWellKnown(SymbolRuntime.ASYNC_ITERATOR_ID, "Symbol.asyncIterator");
+                const sym = SymbolRuntime.makeWellKnown(
+                    SymbolRuntime.ASYNC_ITERATOR_ID,
+                    "Symbol.asyncIterator",
+                );
                 return Collection.make(false, &.{
                     str("next"),   next_fn,
                     str("return"), ret_fn,
@@ -212,16 +229,31 @@ pub const FsHandleExtra = struct {
             return .undef;
         }
         if (data_v.isStr()) {
-            const n = FsFdTable.writeStringAt(ent, data_v.asStr().bytes, Builtins.arg(args, 1), eof) orelse return .undef;
+            const n = FsFdTable.writeStringAt(
+                ent,
+                data_v.asStr().bytes,
+                Builtins.arg(args, 1),
+                eof,
+            ) orelse return .undef;
             ent.pos = eof + @as(u64, @intCast(n));
             return .undef;
         }
-        return Flow.throwError("TypeError", "The \"data\" argument must be a string, Buffer, TypedArray, or DataView");
+        return Flow.throwError(
+            "TypeError",
+            "The \"data\" argument must be a string, Buffer, TypedArray, or DataView",
+        );
     }
 
     pub fn makeEbadfVal(op: []const u8) V {
-        const msg = std.fmt.allocPrint(allocator, "EBADF: bad file descriptor, {s}", .{op}) catch @panic("out of memory");
-        const value = Collection.make(false, &.{ str("name"), str("Error"), str("message"), String.adopt(msg), str("code"), str("EBADF") });
+        const msg = std.fmt.allocPrint(
+            allocator,
+            "EBADF: bad file descriptor, {s}",
+            .{op},
+        ) catch @panic("out of memory");
+        const value = Collection.make(
+            false,
+            &.{ str("name"), str("Error"), str("message"), String.adopt(msg), str("code"), str("EBADF") },
+        );
         value.asCol().is_error = true;
         return value;
     }
@@ -284,7 +316,12 @@ pub const FsHandleExtra = struct {
             _ = NodeStream.pushInternal(col, .nil, .undef);
             return .undef;
         }
-        const chunk_bytes = if (n == buf.len) buf else allocator.realloc(buf, n) catch @panic("out of memory");
+        const chunk_bytes = if_blk_1: {
+            if (n == buf.len) {
+                break :if_blk_1 buf;
+            }
+            break :if_blk_1 allocator.realloc(buf, n) catch @panic("out of memory");
+        };
         const next_off: u64 = offset + @as(u64, @intCast(n));
         st.items[2] = num(@floatFromInt(next_off));
 
@@ -301,7 +338,12 @@ pub const FsHandleExtra = struct {
         return .undef;
     }
 
-    pub fn createReadStream(base: V, self: *FsFileHandleObj, args: []const V, default_enc: ?BufferEncoding) V {
+    pub fn createReadStream(
+        base: V,
+        self: *FsFileHandleObj,
+        args: []const V,
+        default_enc: ?BufferEncoding,
+    ) V {
         if (comptime !feat.streams) {
             fail("FileHandle.createReadStream requires stream runtime");
         } else {
@@ -318,7 +360,13 @@ pub const FsHandleExtra = struct {
             const start_pos: u64 = if (has_start) spec.start else ent.pos;
             const auto_close = NodeStream.optBool(opt_v, "autoClose", true);
             const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
-            s.* = .{ .role = .readable, .encoding = spec.enc, .readable_hwm = spec.chunk_size, .emit_close = NodeStream.optBool(opt_v, "emitClose", true) };
+            const emit_close = NodeStream.optBool(opt_v, "emitClose", true);
+            s.* = .{
+                .role = .readable,
+                .encoding = spec.enc,
+                .readable_hwm = spec.chunk_size,
+                .emit_close = emit_close,
+            };
             const st = Collection.make(true, &.{
                 base.read(),
                 boolean(auto_close),
@@ -350,8 +398,15 @@ pub const FsHandleExtra = struct {
             cb.asCall().call(&.{makeEbadfVal("write")}).drop();
             return .undef;
         }
-        const bytes = BinaryViews.extractBytes(chunk_v) orelse if (chunk_v.isStr()) chunk_v.asStr().bytes else &.{};
-        const pos_opt: ?u64 = if (st.items[2].asNum() >= 0.0) @as(u64, @intFromFloat(st.items[2].asNum())) else null;
+        const fallback: []const u8 = if (chunk_v.isStr())
+            chunk_v.asStr().bytes
+        else
+            &.{};
+        const bytes = BinaryViews.extractBytes(chunk_v) orelse fallback;
+        const pos_opt: ?u64 = if (st.items[2].asNum() >= 0.0)
+            @as(u64, @intFromFloat(st.items[2].asNum()))
+        else
+            null;
         const n = FsFdTable.writeBytesAt(ent_opt.?, bytes, pos_opt) orelse {
             cb.asCall().call(&.{Flow.caught()}).drop();
             return .undef;
@@ -392,7 +447,11 @@ pub const FsHandleExtra = struct {
             }
             const auto_close = NodeStream.optBool(opt_v, "autoClose", true);
             const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
-            s.* = .{ .role = .writable, .encoding = enc, .emit_close = NodeStream.optBool(opt_v, "emitClose", true) };
+            s.* = .{ .role = .writable, .encoding = enc, .emit_close = NodeStream.optBool(
+                opt_v,
+                "emitClose",
+                true,
+            ) };
             if (!StreamBp.applyNodeHwmOptions(s, opt_v)) {
                 s.clearCallbacks();
                 allocator.destroy(s);

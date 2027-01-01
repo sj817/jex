@@ -120,22 +120,42 @@ pub const HttpObjPool = struct {
             defer if (heap_low) |hl| allocator.free(hl);
             const static_k = HttpSwar.matchStaticLower(p.name);
             const low_k: []const u8 = static_k orelse blk: {
-                const dst = if (p.name.len <= stack_low.len) stack_low[0..p.name.len] else inner: {
+                const dst = if (p.name.len <= stack_low.len)
+                    stack_low[0..p.name.len]
+                else inner: {
                     heap_low = allocator.alloc(u8, p.name.len) catch @panic("out of memory");
                     break :inner heap_low.?;
                 };
                 for (p.name, 0..) |c, i| dst[i] = std.ascii.toLower(c);
                 break :blk dst;
             };
-            const val_v = if (!p.value_owned) str(p.value) else NodeHttpClient.makeHeaderVal(p.value);
+            const val_v = if_blk_1: {
+                if (!p.value_owned) {
+                    break :if_blk_1 str(p.value);
+                }
+                break :if_blk_1 NodeHttpClient.makeHeaderVal(p.value);
+            };
             if (HttpSwar.eqlLower(low_k, "set-cookie")) {
-                if (obj.asCol().lookup("set-cookie")) |slot| slot.asCol().pushItem(val_v) else obj.asCol().appendPair(str("set-cookie"), Collection.make(true, &.{val_v}));
+                if (obj.asCol().lookup("set-cookie")) |slot| {
+                    slot.asCol().pushItem(val_v);
+                } else {
+                    obj.asCol().appendPair(str("set-cookie"), Collection.make(true, &.{val_v}));
+                }
             } else if (obj.asCol().lookup(low_k)) |slot| {
                 val_v.drop();
-                const sep: []const u8 = if (HttpSwar.eqlLower(low_k, "cookie")) "; " else ", ";
-                slot.replace(String.adopt(std.mem.concat(allocator, u8, &.{ slot.asStr().bytes, sep, p.value }) catch @panic("out of memory")));
+                const sep: []const u8 = if (HttpSwar.eqlLower(low_k, "cookie"))
+                    "; "
+                else
+                    ", ";
+                slot.replace(String.adopt(std.mem.concat(
+                    allocator,
+                    u8,
+                    &.{ slot.asStr().bytes, sep, p.value },
+                ) catch @panic("out of memory")));
             } else {
-                const key_v = if (static_k) |sk| str(sk) else if (heap_low) |hl| blk2: {
+                const key_v = if (static_k) |sk|
+                    str(sk)
+                else if (heap_low) |hl| blk2: {
                     heap_low = null;
                     break :blk2 String.adopt(hl);
                 } else String.copy(low_k);
@@ -146,7 +166,16 @@ pub const HttpObjPool = struct {
         return obj;
     }
 
-    fn acquireServerPair(conn: *HttpNbConn, raw_head: []const u8, method_raw: []const u8, url_off: usize, url_len: usize, is_http10: bool, spans: []const HttpHdrSpan, body_owned_main: []u8) HttpServerPair {
+    fn acquireServerPair(
+        conn: *HttpNbConn,
+        raw_head: []const u8,
+        method_raw: []const u8,
+        url_off: usize,
+        url_len: usize,
+        is_http10: bool,
+        spans: []const HttpHdrSpan,
+        body_owned_main: []u8,
+    ) HttpServerPair {
         const inc = acquireIncoming();
         inc.scratch.clearRetainingCapacity();
         inc.scratch.appendSlice(allocator, raw_head) catch @panic("out of memory");
@@ -203,32 +232,97 @@ pub const WsServerConn = struct {
     fn clearListeners(self: *WsServerConn) void {
         NetEventList.clearAll(&self.listeners);
         if (self.js_obj) |o| {
-            inline for (.{ "onmessage", "onclose", "onpong", "onerror", "onopen" }) |k| if (o.lookup(k)) |s| s.replace(.nil);
+            inline for (.{
+                "onmessage",
+                "onclose",
+                "onpong",
+                "onerror",
+                "onopen",
+            }) |k| if (o.lookup(k)) |s| s.replace(.nil);
             o.drop();
             self.js_obj = null;
         }
     }
 
-    fn emitOn(self: *WsServerConn, idx: usize, ev_name: []const u8, ev_args: []const V, ev_type: []const u8, code: ?u16, clean: bool) void {
+    fn emitOn(
+        self: *WsServerConn,
+        idx: usize,
+        ev_name: []const u8,
+        ev_args: []const V,
+        ev_type: []const u8,
+        code: ?u16,
+        clean: bool,
+    ) void {
         if (pending == null)
-            if (self.js_obj) |o| if (o.lookup(ev_name)) |s| if (s.*.isCall()) {
-                const h = s.read();
-                defer h.drop();
-                const ev = if (code) |c| Collection.make(false, &.{ str("type"), str(ev_type), str("code"), num(@floatFromInt(c)), str("reason"), ev_args[1].read(), str("wasClean"), boolean(clean) }) else if (idx == 0) Collection.make(false, &.{ str("type"), str(ev_type), str("data"), ev_args[0].read(), str("isBinary"), ev_args[1] }) else Collection.make(false, &.{ str("type"), str(ev_type), str("data"), ev_args[0].read() });
-                defer ev.drop();
-                NodeEvents.callBorrowed(h.asCall(), &.{ev}).drop();
-                if (pending == null) Microtasks.drainTick();
-            };
+            if (self.js_obj) |o|
+                if (o.lookup(ev_name)) |s|
+                    if (s.*.isCall()) {
+                        const h = s.read();
+                        defer h.drop();
+                        const ev = if_blk_2: {
+                            if (code) |c| {
+                                break :if_blk_2 Collection.make(
+                                    false,
+                                    &.{
+                                        str("type"),
+                                        str(ev_type),
+                                        str("code"),
+                                        num(@floatFromInt(c)),
+                                        str("reason"),
+                                        ev_args[1].read(),
+                                        str("wasClean"),
+                                        boolean(clean),
+                                    },
+                                );
+                            }
+                            if (idx == 0) {
+                                break :if_blk_2 Collection.make(
+                                    false,
+                                    &.{
+                                        str("type"),
+                                        str(ev_type),
+                                        str("data"),
+                                        ev_args[0].read(),
+                                        str("isBinary"),
+                                        ev_args[1],
+                                    },
+                                );
+                            }
+                            break :if_blk_2 Collection.make(
+                                false,
+                                &.{
+                                    str("type"),
+                                    str(ev_type),
+                                    str("data"),
+                                    ev_args[0].read(),
+                                },
+                            );
+                        };
+                        defer ev.drop();
+                        NodeEvents.callBorrowed(h.asCall(), &.{ev}).drop();
+                        if (pending == null) Microtasks.drainTick();
+                    };
         if (pending == null) self.listeners[idx].emit(ev_args);
     }
 
     fn findKey(raw_head: []const u8, spans: []const HttpHdrSpan) ?[]const u8 {
         var is_ws, var key: ?[]const u8 = .{ false, null };
         for (spans) |sp| {
-            const nm, const vl = .{ raw_head[sp.name_off .. sp.name_off + sp.name_len], raw_head[sp.val_off .. sp.val_off + sp.val_len] };
-            if (HttpSwar.eqlLower(nm, "upgrade") and HttpNbIo.hasConnToken(vl, "websocket")) is_ws = true else if (std.ascii.eqlIgnoreCase(nm, "sec-websocket-key") and vl.len > 0) key = vl;
+            const nm, const vl = .{
+                raw_head[sp.name_off .. sp.name_off + sp.name_len],
+                raw_head[sp.val_off .. sp.val_off + sp.val_len],
+            };
+            if (HttpSwar.eqlLower(nm, "upgrade") and HttpNbIo.hasConnToken(vl, "websocket")) {
+                is_ws = true;
+            } else if (std.ascii.eqlIgnoreCase(nm, "sec-websocket-key") and vl.len > 0) {
+                key = vl;
+            }
         }
-        return if (is_ws) key else null;
+        if (is_ws) {
+            return key;
+        } else {
+            return null;
+        }
     }
 
     fn sendFrame(self: *WsServerConn, op: u8, payload: []const u8) void {
@@ -236,7 +330,9 @@ pub const WsServerConn = struct {
         var h: [10]u8 = undefined;
         h[0] = 0x80 | (op & 0x0F);
         var hl: usize = 2;
-        if (payload.len <= 125) h[1] = @intCast(payload.len) else if (payload.len <= 65535) {
+        if (payload.len <= 125)
+            h[1] = @intCast(payload.len)
+        else if (payload.len <= 65535) {
             h[1] = 126;
             std.mem.writeInt(u16, h[2..4], @intCast(payload.len), .big);
             hl = 4;
@@ -284,9 +380,18 @@ pub const WsServerConn = struct {
 
     fn dispatchFrame(self: *WsServerConn, fin: bool, op: u8, payload: []const u8) bool {
         if (op == 0x8) {
-            const code: u16 = if (payload.len >= 2) std.mem.readInt(u16, payload[0..2], .big) else if (payload.len == 1) 1002 else 1005;
-            self.sendClose(if (payload.len == 1) &.{ 0x03, 0xEA } else if (payload.len >= 2) payload[0..2] else &.{});
-            self.finalize(code, if (payload.len > 2) payload[2..] else &.{}, payload.len != 1);
+            const code: u16 = if (payload.len >= 2) std.mem.readInt(
+                u16,
+                payload[0..2],
+                .big,
+            ) else if (payload.len == 1) 1002 else 1005;
+            self.sendClose(if (payload.len == 1)
+                &.{ 0x03, 0xEA }
+            else if (payload.len >= 2) payload[0..2] else &.{});
+            self.finalize(code, if (payload.len > 2)
+                payload[2..]
+            else
+                &.{}, payload.len != 1);
             return false;
         }
         if (op == 0x9) {
@@ -295,13 +400,18 @@ pub const WsServerConn = struct {
         }
 
         if (op == 0xA) {
-            const b = BufferBuiltin.makeFromRaw(allocator.dupe(u8, payload) catch @panic("out of memory"), true);
+            const b = BufferBuiltin.makeFromRaw(
+                allocator.dupe(u8, payload) catch @panic("out of memory"),
+                true,
+            );
             defer b.drop();
             self.emitOn(2, "onpong", &.{b}, "pong", null, false);
             return true;
         }
         const is_c = op == 0x0;
-        if ((op != 0x1 and op != 0x2 and !is_c) or (is_c and (self.frag_op == 0 or self.frag_buf.items.len + payload.len > max_msg)) or (!is_c and self.frag_op != 0)) {
+        if ((op != 0x1 and op != 0x2 and !is_c) or (is_c and (self.frag_op == 0 or
+            self.frag_buf.items.len + payload.len > max_msg)) or (!is_c and self.frag_op != 0))
+        {
             self.sendClose(&.{ 0x03, 0xEA });
             self.finalize(1002, "Protocol error", false);
             return false;
@@ -317,7 +427,15 @@ pub const WsServerConn = struct {
         self.frag_op = 0;
 
         defer if (is_c or !fin) self.frag_buf.clearRetainingCapacity();
-        const dv = if (is_bin) BufferBuiltin.makeFromRaw(allocator.dupe(u8, mb) catch @panic("out of memory"), true) else BufferBuiltin.decodeBytes(mb, .utf8);
+        const dv = if_blk_3: {
+            if (is_bin) {
+                break :if_blk_3 BufferBuiltin.makeFromRaw(
+                    allocator.dupe(u8, mb) catch @panic("out of memory"),
+                    true,
+                );
+            }
+            break :if_blk_3 BufferBuiltin.decodeBytes(mb, .utf8);
+        };
         defer dv.drop();
         self.emitOn(0, "onmessage", &.{ dv, boolean(is_bin) }, "message", null, false);
         return true;

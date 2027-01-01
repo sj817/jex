@@ -3,6 +3,7 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const EventLoop = _zls.EventLoop;
+const IoPoolCompress = _zls.IoPoolCompress;
 const V = _zls.V;
 var global_io: std.Io = undefined;
 var pending: ?V = null;
@@ -228,7 +229,9 @@ pub const IoPool = struct {
 
     fn executeFsRead(job: Job, done: *DoneJob) void {
         const path = job.path orelse return;
-        const file = std.Io.Dir.cwd().openFile(global_io, path, .{}) catch |err| return failFs(done, err, "open", path);
+        const file = std.Io.Dir.cwd().openFile(global_io, path, .{}) catch |err| {
+            return failFs(done, err, "open", path);
+        };
         defer file.close(global_io);
         const st = file.stat(global_io) catch |err| return failFs(done, err, "fstat", path);
         if (st.kind == .directory) return failFs(done, error.IsDir, "read", path);
@@ -250,7 +253,11 @@ pub const IoPool = struct {
         const path = job.path orelse return;
         const data = job.data orelse &.{};
         if (job.flag_excl) {
-            const file = std.Io.Dir.cwd().createFile(global_io, path, .{ .exclusive = true, .truncate = job.flag_trunc }) catch |err|
+            const opts: std.Io.Dir.CreateFileOptions = .{
+                .exclusive = true,
+                .truncate = job.flag_trunc,
+            };
+            const file = std.Io.Dir.cwd().createFile(global_io, path, opts) catch |err|
                 return failFs(done, err, "open", path);
             defer file.close(global_io);
             file.writePositionalAll(global_io, data, 0) catch |err| failFs(done, err, "write", path);
@@ -258,7 +265,8 @@ pub const IoPool = struct {
         }
 
         if (job.flag_append) {
-            const file = std.Io.Dir.cwd().createFile(global_io, path, .{ .read = true, .truncate = false }) catch |err|
+            const opts: std.Io.Dir.CreateFileOptions = .{ .read = true, .truncate = false };
+            const file = std.Io.Dir.cwd().createFile(global_io, path, opts) catch |err|
                 return failFs(done, err, "open", path);
             defer file.close(global_io);
             const len = file.length(global_io) catch |err| return failFs(done, err, "stat", path);
@@ -266,7 +274,9 @@ pub const IoPool = struct {
             return;
         }
 
-        std.Io.Dir.cwd().writeFile(global_io, .{ .sub_path = path, .data = data }) catch |err| failFs(done, err, "open", path);
+        std.Io.Dir.cwd().writeFile(global_io, .{ .sub_path = path, .data = data }) catch |err| {
+            failFs(done, err, "open", path);
+        };
     }
 
     fn executeFsStat(job: Job, done: *DoneJob, follow: bool) void {
@@ -275,171 +285,20 @@ pub const IoPool = struct {
             return failFs(done, err, if (follow) "stat" else "lstat", path);
     }
 
-    fn isValidZlibHdr(cmf: u8, flg: u8) bool {
-        return (cmf & 0x0F) == 8 and (cmf >> 4) <= 7 and (flg & 0x20) == 0 and (((@as(u16, cmf) << 8) | flg) % 31 == 0);
-    }
-
-    fn verifyFlateFooter(mode: flate.Container, hasher: flate.Container.Hasher, meta: flate.Container.Metadata) bool {
-        return switch (mode) {
-            .raw => true,
-            .gzip => hasher.gzip.crc.final() == meta.gzip.crc and hasher.gzip.count == meta.gzip.count,
-            .zlib => hasher.zlib.adler == meta.zlib.adler,
-        };
-    }
-
     fn executeFlateComp(job: Job, done: *DoneJob, container: flate.Container) void {
-        const input = job.data orelse &.{};
-        var out = std.Io.Writer.Allocating.initCapacity(work_alloc, 64) catch @panic("out of memory");
-        defer out.deinit();
-        const comp_buf = work_alloc.alloc(u8, flate.max_window_len) catch @panic("out of memory");
-        defer work_alloc.free(comp_buf);
-        const comp = work_alloc.create(flate.Compress) catch @panic("out of memory");
-        defer work_alloc.destroy(comp);
-        comp.* = flate.Compress.init(&out.writer, comp_buf, container, job.flate_opts) catch
-            return failZlib(done, "Z_DATA_ERROR", "Compression failed");
-        comp.writer.writeAll(input) catch return failZlib(done, "Z_DATA_ERROR", "Compression failed");
-        comp.finish() catch return failZlib(done, "Z_DATA_ERROR", "Compression failed");
-        done.bytes = out.toOwnedSlice() catch @panic("out of memory");
-    }
-
-    fn decompressFlateMember(in_reader: *std.Io.Reader, mode: flate.Container, win_buf: []u8, out: *std.ArrayList(u8), done: *DoneJob) bool {
-        const dec = work_alloc.create(flate.Decompress) catch @panic("out of memory");
-        defer work_alloc.destroy(dec);
-        dec.* = flate.Decompress.init(in_reader, mode, win_buf);
-        var hasher: flate.Container.Hasher = .init(mode);
-        while (dec.reader.peekGreedy(1)) |chunk| {
-            if (chunk.len > max_file_bytes -| out.items.len) {
-                failZlib(done, "Z_BUF_ERROR", "Decompressed output exceeds maximum buffer size");
-                return false;
-            }
-
-            out.appendSlice(work_alloc, chunk) catch @panic("out of memory");
-            hasher.update(chunk);
-            dec.reader.toss(chunk.len);
-        } else |err| switch (err) {
-            error.EndOfStream => {},
-            error.ReadFailed => {
-                failZlib(done, "Z_DATA_ERROR", "Decompression failed");
-                return false;
-            },
-        }
-
-        if (!verifyFlateFooter(mode, hasher, dec.container_metadata)) {
-            failZlib(done, "Z_DATA_ERROR", "Incorrect data check");
-            return false;
-        }
-
-        return true;
+        IoPoolCompress.executeFlateComp(job, done, container);
     }
 
     fn executeFlateDecomp(job: Job, done: *DoneJob, container: ?flate.Container) void {
-        const input = job.data orelse &.{};
-        const mode: flate.Container = container orelse blk: {
-            if (input.len >= 2 and input[0] == 0x1f and input[1] == 0x8b) {
-                break :blk .gzip;
-            }
-
-            if (input.len >= 2 and isValidZlibHdr(input[0], input[1])) {
-                break :blk .zlib;
-            }
-
-            return failZlib(done, "Z_DATA_ERROR", "incorrect header check");
-        };
-        if (mode == .zlib and (input.len < 2 or !isValidZlibHdr(input[0], input[1])))
-            return failZlib(done, "Z_DATA_ERROR", "incorrect header check");
-        const win_buf = work_alloc.alloc(u8, flate.max_window_len) catch @panic("out of memory");
-        defer work_alloc.free(win_buf);
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(work_alloc);
-        var in_reader: std.Io.Reader = .fixed(input);
-        while (true) {
-            if (!decompressFlateMember(&in_reader, mode, win_buf, &out, done)) return;
-            if (mode == .gzip) {
-                const rem = in_reader.buffered();
-                if (rem.len >= 2 and rem[0] == 0x1f and rem[1] == 0x8b) continue;
-            }
-
-            break;
-        }
-
-        done.bytes = out.toOwnedSlice(work_alloc) catch @panic("out of memory");
+        IoPoolCompress.executeFlateDecomp(job, done, container);
     }
 
     fn executeZstdComp(job: Job, done: *DoneJob) void {
-        const input = job.data orelse &.{};
-        const zstd_block_max: usize = 128 * 1024;
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(work_alloc);
-        out.appendSlice(work_alloc, &.{ 0x28, 0xB5, 0x2F, 0xFD }) catch @panic("out of memory");
-        if (input.len <= 255) {
-            out.appendSlice(work_alloc, &.{ 0x24, @intCast(input.len) }) catch @panic("out of memory");
-        } else if (input.len <= 65535 + 256) {
-            var fcs: [2]u8 = undefined;
-            std.mem.writeInt(u16, &fcs, @intCast(input.len - 256), .little);
-            out.appendSlice(work_alloc, &.{ 0x64, fcs[0], fcs[1] }) catch @panic("out of memory");
-        } else {
-            var fcs: [4]u8 = undefined;
-            std.mem.writeInt(u32, &fcs, @intCast(input.len), .little);
-            out.appendSlice(work_alloc, &.{ 0xA4, fcs[0], fcs[1], fcs[2], fcs[3] }) catch @panic("out of memory");
-        }
-
-        if (input.len == 0) {
-            out.appendSlice(work_alloc, &.{ 1, 0, 0 }) catch @panic("out of memory");
-        } else {
-            var off: usize = 0;
-            while (off < input.len) {
-                const end = @min(off + zstd_block_max, input.len);
-                const chunk = input[off..end];
-                const last_bit: u24 = if (end == input.len) 1 else 0;
-                const size_bits: u24 = @as(u24, @intCast(chunk.len)) << 3;
-                var uniform = chunk.len >= 4;
-                if (uniform) for (chunk[1..]) |b| if (b != chunk[0]) {
-                    uniform = false;
-                    break;
-                };
-                const hdr: u24 = if (uniform) size_bits | (1 << 1) | last_bit else size_bits | last_bit;
-                out.appendSlice(work_alloc, &.{ @truncate(hdr), @truncate(hdr >> 8), @truncate(hdr >> 16) }) catch @panic("out of memory");
-                if (uniform) {
-                    out.append(work_alloc, chunk[0]) catch @panic("out of memory");
-                } else {
-                    out.appendSlice(work_alloc, chunk) catch @panic("out of memory");
-                }
-
-                off = end;
-            }
-        }
-
-        var csum: [4]u8 = undefined;
-        std.mem.writeInt(u32, &csum, @truncate(std.hash.XxHash64.hash(0, input)), .little);
-        out.appendSlice(work_alloc, &csum) catch @panic("out of memory");
-        done.bytes = out.toOwnedSlice(work_alloc) catch @panic("out of memory");
+        IoPoolCompress.executeZstdComp(job, done);
     }
 
     fn executeZstdDecomp(job: Job, done: *DoneJob) void {
-        const input = job.data orelse &.{};
-        if (input.len < 4) return failZlib(done, "Z_DATA_ERROR", "Invalid zstd input");
-        const win_len: u32 = zstd.default_window_len;
-        const win_buf = work_alloc.alloc(u8, @as(usize, win_len) + zstd.block_size_max) catch @panic("out of memory");
-        defer work_alloc.free(win_buf);
-        const dec = work_alloc.create(zstd.Decompress) catch @panic("out of memory");
-        defer work_alloc.destroy(dec);
-        var in_reader: std.Io.Reader = .fixed(input);
-        dec.* = zstd.Decompress.init(&in_reader, win_buf, .{ .window_len = win_len });
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(work_alloc);
-        while (dec.reader.peekGreedy(1)) |chunk| {
-            if (chunk.len > max_file_bytes -| out.items.len) {
-                return failZlib(done, "Z_BUF_ERROR", "Decompressed output exceeds maximum buffer size");
-            }
-
-            out.appendSlice(work_alloc, chunk) catch @panic("out of memory");
-            dec.reader.toss(chunk.len);
-        } else |err| switch (err) {
-            error.EndOfStream => {},
-            error.ReadFailed => return failZlib(done, "Z_DATA_ERROR", "Zstd decompression failed"),
-        }
-
-        done.bytes = out.toOwnedSlice(work_alloc) catch @panic("out of memory");
+        IoPoolCompress.executeZstdDecomp(job, done);
     }
 
     fn executeJob(job: Job) DoneJob {

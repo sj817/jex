@@ -105,12 +105,14 @@ pub const AsyncHooksRuntime = struct {
 
     fn currentExecutionAsyncId() i64 {
         const len = ctx_stack.items.len;
-        return if (len == 0) 1 else ctx_stack.items[len - 1].async_id;
+        if (len == 0) return 1;
+        return ctx_stack.items[len - 1].async_id;
     }
 
     fn currentTriggerAsyncId() i64 {
         const len = ctx_stack.items.len;
-        return if (len == 0) 0 else ctx_stack.items[len - 1].trigger_async_id;
+        if (len == 0) return 0;
+        return ctx_stack.items[len - 1].trigger_async_id;
     }
 
     fn getRootResource() V {
@@ -120,7 +122,11 @@ pub const AsyncHooksRuntime = struct {
 
     fn pushContext(async_id: i64, trigger_async_id: i64, res_col: ?*Collection) void {
         const owned_res = if (res_col) |r| r.read().asCol() else null;
-        ctx_stack.append(allocator, .{ .async_id = async_id, .trigger_async_id = trigger_async_id, .resource = owned_res }) catch @panic("out of memory");
+        ctx_stack.append(allocator, .{
+            .async_id = async_id,
+            .trigger_async_id = trigger_async_id,
+            .resource = owned_res,
+        }) catch @panic("out of memory");
     }
 
     fn popContext() void {
@@ -132,7 +138,11 @@ pub const AsyncHooksRuntime = struct {
     }
 
     fn registerResource(async_id: i64, trigger_id: i64, snap: ?*AsyncCtxSnapshot) void {
-        resources.put(allocator, async_id, .{ .trigger_async_id = trigger_id, .als_snap = snap, .destroyed = false }) catch @panic("out of memory");
+        resources.put(allocator, async_id, .{
+            .trigger_async_id = trigger_id,
+            .als_snap = snap,
+            .destroyed = false,
+        }) catch @panic("out of memory");
     }
 
     fn unregisterResource(async_id: i64) void {
@@ -143,7 +153,8 @@ pub const AsyncHooksRuntime = struct {
 
     fn retainResourceSnap(async_id: i64) ?*AsyncCtxSnapshot {
         const st = resources.getPtr(async_id) orelse return null;
-        return if (st.als_snap) |s| s.retain() else null;
+        if (st.als_snap) |s| return s.retain();
+        return null;
     }
 
     fn markDestroyed(async_id: i64) bool {
@@ -179,7 +190,10 @@ pub const AsyncHooksRuntime = struct {
         };
         if (count == 0) return;
         var stack_buf: [16]V = undefined;
-        const heap_buf: ?[]V = if (count > 16) allocator.alloc(V, count) catch @panic("out of memory") else null;
+        const heap_buf: ?[]V = if (count > 16)
+            allocator.alloc(V, count) catch @panic("out of memory")
+        else
+            null;
         defer if (heap_buf) |hb| allocator.free(hb);
         const snap: []V = if (heap_buf) |hb| hb else stack_buf[0..count];
         var idx: usize = 0;
@@ -201,7 +215,12 @@ pub const AsyncHooksRuntime = struct {
         if (!hasActiveHooks()) return;
         const type_v = RtHelpers.makeStr(type_str);
         defer type_v.drop();
-        dispatchHook("init_cb", &.{ num(@floatFromInt(async_id)), type_v, num(@floatFromInt(trigger_id)), resource });
+        dispatchHook("init_cb", &.{
+            num(@floatFromInt(async_id)),
+            type_v,
+            num(@floatFromInt(trigger_id)),
+            resource,
+        });
     }
 
     fn emitBefore(async_id: i64) void {
@@ -279,9 +298,11 @@ pub const AsyncHooksRuntime = struct {
         if (findHookIdx(id) == null) {
             var rec = HookRecord{ .id = id, .enabled = true };
             inline for (cb_specs) |spec| {
-                if (c.lookup(spec[2])) |sl| if (sl.isCall()) {
-                    @field(rec, spec[1]) = sl.read();
-                };
+                if (c.lookup(spec[2])) |sl| {
+                    if (sl.isCall()) {
+                        @field(rec, spec[1]) = sl.read();
+                    }
+                }
             }
             hooks.append(allocator, rec) catch @panic("out of memory");
             active_count += 1;
@@ -318,7 +339,11 @@ pub const AsyncHooksRuntime = struct {
         defer Builtins.release(args);
         const cbs = Builtins.arg(args, 0);
         if (!cbs.isCol() or cbs.asCol().kind != .object) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callbacks\" argument must be of type object");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"callbacks\" argument must be of type object",
+            );
         }
         const id = next_hook_id;
         var pack: Pack = .{};
@@ -338,7 +363,11 @@ pub const AsyncHooksRuntime = struct {
                 if (!val.isCall()) {
                     val.drop();
                     Builtins.release(pack.values.items);
-                    return RtHelpers.throwCodeError("TypeError", "ERR_ASYNC_CALLBACK", "hook." ++ spec[0] ++ " must be a function");
+                    return RtHelpers.throwCodeError(
+                        "TypeError",
+                        "ERR_ASYNC_CALLBACK",
+                        "hook." ++ spec[0] ++ " must be a function",
+                    );
                 }
                 pack.field(str(spec[2]), val);
             }

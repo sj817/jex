@@ -24,7 +24,11 @@ pub const NodePath = struct {
     }
 
     fn sepChar(win: bool) u8 {
-        return if (win) '\\' else '/';
+        if (win) {
+            return '\\';
+        }
+
+        return '/';
     }
 
     fn sepStr(win: bool) V {
@@ -41,15 +45,22 @@ pub const NodePath = struct {
 
     fn rootLen(p: []const u8, win: bool) usize {
         if (p.len == 0) return 0;
+
         if (!win) return @intFromBool(p[0] == '/');
-        if (isDrive(p)) return if (p.len >= 3 and isSep(p[2], true)) 3 else 2;
+        if (isDrive(p)) {
+            if (p.len >= 3 and isSep(p[2], true)) return 3;
+            return 2;
+        }
         if (p.len >= 2 and isSep(p[0], true) and isSep(p[1], true)) {
             var i: usize = 2;
             while (i < p.len and !isSep(p[i], true)) i += 1;
             if (i < p.len) {
                 i += 1;
                 while (i < p.len and !isSep(p[i], true)) i += 1;
-                return if (i < p.len) i + 1 else i;
+                if (i < p.len) {
+                    return i + 1;
+                }
+                return i;
             }
             return p.len;
         }
@@ -57,7 +68,11 @@ pub const NodePath = struct {
     }
 
     fn isAbsSlice(p: []const u8, win: bool) bool {
-        return p.len > 0 and (if (!win) p[0] == '/' else isSep(p[0], true) or (isDrive(p) and p.len >= 3 and isSep(p[2], true)));
+        return p.len > 0 and
+            blk: {
+                if (!win) break :blk p[0] == '/';
+                break :blk isSep(p[0], true) or (isDrive(p) and p.len >= 3 and isSep(p[2], true));
+            };
     }
 
     fn throwArgType(msg: []const u8) V {
@@ -90,16 +105,23 @@ pub const NodePath = struct {
         if (comptime use_arc) {
             const mem = String.allocInline(s.len);
             @memcpy(mem.dst, s);
-            return String.finishInline(mem, s.len, if (Builtins.isAscii(s)) 1 else 2);
+            return String.finishInline(
+                mem,
+                s.len,
+                if (Builtins.isAscii(s)) 1 else 2,
+            );
         }
         return String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
     }
 
     fn normalizeCore(p: []const u8, win: bool, out: []u8, seg_stack: []usize) ?usize {
-        if (p.len == 0) return if (out.len == 0) null else blk: {
-            out[0] = '.';
-            break :blk 1;
-        };
+        if (p.len == 0) {
+            if (out.len == 0) return null;
+            return p_blk: {
+                out[0] = '.';
+                break :p_blk 1;
+            };
+        }
         const rlen = rootLen(p, win);
         if (rlen > out.len) return null;
         const abs = isAbsSlice(p, win);
@@ -143,7 +165,15 @@ pub const NodePath = struct {
             out[0] = '.';
             pos = 1;
         }
-        const tail: ?u8 = if (win and rlen == 2 and pos == 2 and !trailing) '.' else if (trailing and !isSep(out[pos - 1], win) and !(rlen == 2 and pos == 2)) sc else null;
+        const tail: ?u8 = b153: {
+            if (win and rlen == 2 and pos == 2 and !trailing) {
+                break :b153 sc;
+            } else if (trailing and !isSep(out[pos - 1], win) and !(rlen == 2 and pos == 2)) {
+                break :b153 sc;
+            } else {
+                break :b153 null;
+            }
+        };
         if (tail) |tc| {
             if (pos >= out.len) return null;
             out[pos] = tc;
@@ -208,14 +238,21 @@ pub const NodePath = struct {
                 rpos += b_s.len;
             } else fits = false;
         }
-        if (fits) return if (rpos == 0) str(".") else if (normalizeIntoBuf(raw[0..rpos], win, &norm)) |n| finishStr(norm[0..n]) else String.adopt(normalizeSlice(raw[0..rpos], win));
+        if (fits) {
+            if (rpos == 0) return str(".");
+            if (normalizeIntoBuf(raw[0..rpos], win, &norm)) |n| return finishStr(norm[0..n]);
+            return String.adopt(normalizeSlice(raw[0..rpos], win));
+        }
         var jn: std.ArrayList(u8) = .empty;
         defer jn.deinit(allocator);
         for (args) |arg| if (arg.asStr().bytes.len > 0) {
             if (jn.items.len > 0) jn.append(allocator, sc) catch @panic("out of memory");
             jn.appendSlice(allocator, arg.asStr().bytes) catch @panic("out of memory");
         };
-        return if (jn.items.len == 0) str(".") else String.adopt(normalizeSlice(jn.items, win));
+        if (jn.items.len == 0) {
+            return str(".");
+        }
+        return String.adopt(normalizeSlice(jn.items, win));
     }
 
     fn pickWinDrive(parts: []const []const u8, drive: [2]u8, cbuf: *[std.Io.Dir.max_path_bytes]u8) [2]u8 {
@@ -246,7 +283,9 @@ pub const NodePath = struct {
             const pt = parts[i];
             if (pt.len == 0) continue;
             if (win and isDrive(pt)) {
-                if (drive[0] == 0) drive = .{ pt[0], ':' } else if (std.ascii.toLower(drive[0]) != std.ascii.toLower(pt[0])) continue;
+                if (drive[0] == 0) {
+                    drive = .{ pt[0], ':' };
+                } else if (std.ascii.toLower(drive[0]) != std.ascii.toLower(pt[0])) continue;
             }
             if (kcount >= keep.len) return null;
             keep[kcount] = pt;
@@ -256,16 +295,29 @@ pub const NodePath = struct {
         return .{ .count = kcount, .abs = abs, .drive = drive };
     }
 
-    fn resolveAssemble(parts: []const []const u8, win: bool, keep: []const []const u8, abs: bool, drive: [2]u8, raw: []u8) ?usize {
+    fn resolveAssemble(
+        parts: []const []const u8,
+        win: bool,
+        keep: []const []const u8,
+        abs: bool,
+        drive: [2]u8,
+        raw: []u8,
+    ) ?usize {
         const sc = sepChar(win);
         var rpos: usize = 0;
         var cbuf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         if (!abs) {
-            const cwd_bytes: []const u8 = if (win == native_win) cbuf[0..(std.process.currentPath(global_io, &cbuf) catch 0)] else if (win) "C:\\" else "/";
+            const cwd_bytes: []const u8 =
+                if (win == native_win)
+                    cbuf[0..(std.process.currentPath(global_io, &cbuf) catch 0)]
+                else if (win) "C:\\" else "/";
             if (cwd_bytes.len > raw.len) return null;
             @memcpy(raw[0..cwd_bytes.len], cwd_bytes);
             rpos = cwd_bytes.len;
-        } else if (win and keep.len > 0 and isSep(keep[keep.len - 1][0], true) and !(keep[keep.len - 1].len >= 2 and isSep(keep[keep.len - 1][1], true))) {
+        } else if (win and keep.len > 0 and isSep(
+            keep[keep.len - 1][0],
+            true,
+        ) and !(keep[keep.len - 1].len >= 2 and isSep(keep[keep.len - 1][1], true))) {
             const drv = pickWinDrive(parts, drive, &cbuf);
             if (raw.len < 2) return null;
             raw[0] = drv[0];
@@ -296,7 +348,15 @@ pub const NodePath = struct {
         for (keep) |k| cap += k.len + 1;
         const raw_buf = allocator.alloc(u8, cap) catch @panic("out of memory");
         defer allocator.free(raw_buf);
-        const out = normalizeSlice(raw_buf[0..resolveAssemble(parts, win, keep, info.abs, info.drive, raw_buf).?], win);
+        const out =
+            normalizeSlice(raw_buf[0..resolveAssemble(
+                parts,
+                win,
+                keep,
+                info.abs,
+                info.drive,
+                raw_buf,
+            ).?], win);
         const rlen = rootLen(out, win);
         if (out.len <= rlen or !isSep(out[out.len - 1], win)) return out;
         defer allocator.free(out);
@@ -306,7 +366,8 @@ pub const NodePath = struct {
     fn resolve(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
         var sp: [32][]const u8 = undefined;
-        const hp: ?[][]const u8 = if (args.len > sp.len) allocator.alloc([]const u8, args.len) catch @panic("out of memory") else null;
+        const hp: ?[][]const u8 = if (args.len > sp.len) allocator.alloc([]const u8, args.len) catch
+            @panic("out of memory") else null;
         defer if (hp) |x| allocator.free(x);
         const parts = hp orelse sp[0..args.len];
         for (args, 0..) |arg, i| {
@@ -322,7 +383,11 @@ pub const NodePath = struct {
             if (resolveAssemble(parts, win, keep_buf[0..info.count], info.abs, info.drive, &raw)) |rn| {
                 if (normalizeIntoBuf(raw[0..rn], win, &norm)) |n| {
                     const rlen = rootLen(norm[0..n], win);
-                    return finishStr(norm[0..(if (n > rlen and isSep(norm[n - 1], win)) n - 1 else n)]);
+                    const trim_end: usize = if (n > rlen and isSep(norm[n - 1], win))
+                        n - 1
+                    else
+                        n;
+                    return finishStr(norm[0..trim_end]);
                 }
             }
         }

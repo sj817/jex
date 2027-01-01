@@ -102,12 +102,19 @@ pub const RegexSet = struct {
         return intersectRanges(a, inv);
     }
 
-    fn addFoldMirror(list: *std.ArrayList(CharRange), orig: []const CharRange, src_lo: u32, src_hi: u32, dst_lo: u32) void {
+    fn addFoldMirror(
+        list: *std.ArrayList(CharRange),
+        orig: []const CharRange,
+        src_lo: u32,
+        src_hi: u32,
+        dst_lo: u32,
+    ) void {
         for (orig) |r| {
             const lo = @max(r.lo, src_lo);
             const hi = @min(r.hi, src_hi);
             if (lo <= hi) {
-                list.append(allocator, .{ .lo = dst_lo + (lo - src_lo), .hi = dst_lo + (hi - src_lo) }) catch @panic("out of memory");
+                const mr: CharRange = .{ .lo = dst_lo + (lo - src_lo), .hi = dst_lo + (hi - src_lo) };
+                list.append(allocator, mr) catch @panic("out of memory");
             }
         }
     }
@@ -125,11 +132,15 @@ pub const RegexSet = struct {
         addFoldMirror(list, orig, 0x00D8, 0x00DE, 0x00F8);
         addFoldMirror(list, orig, 0x00F8, 0x00FE, 0x00D8);
         if (contains(orig, 's') or contains(orig, 'S') or contains(orig, 0x017F)) {
-            for ([_]u32{ 's', 'S', 0x017F }) |cp| list.append(allocator, .{ .lo = cp, .hi = cp }) catch @panic("out of memory");
+            for ([_]u32{ 's', 'S', 0x017F }) |cp| {
+                list.append(allocator, .{ .lo = cp, .hi = cp }) catch @panic("out of memory");
+            }
         }
 
         if (contains(orig, 'k') or contains(orig, 'K') or contains(orig, 0x212A)) {
-            for ([_]u32{ 'k', 'K', 0x212A }) |cp| list.append(allocator, .{ .lo = cp, .hi = cp }) catch @panic("out of memory");
+            for ([_]u32{ 'k', 'K', 0x212A }) |cp| {
+                list.append(allocator, .{ .lo = cp, .hi = cp }) catch @panic("out of memory");
+            }
         }
 
         normalizeRanges(list);
@@ -148,7 +159,8 @@ pub const RegexSet = struct {
 
     fn addStrUnique(list: *std.ArrayList([]u16), s: []const u16, ignore_case: bool) void {
         for (list.items) |prev| if (foldStrEql(prev, s, ignore_case)) return;
-        list.append(allocator, allocator.dupe(u16, s) catch @panic("out of memory")) catch @panic("out of memory");
+        const duped = allocator.dupe(u16, s) catch @panic("out of memory");
+        list.append(allocator, duped) catch @panic("out of memory");
     }
 
     fn replaceChars(dst: *ClassSet, owned: []CharRange) void {
@@ -199,10 +211,26 @@ pub const RegexSet = struct {
     }
 
     fn shorthandRanges(esc: u16, ignore_case: bool) []CharRange {
-        const ws: []const CharRange = &.{ .{ .lo = 0x09, .hi = 0x0D }, .{ .lo = 0x20, .hi = 0x20 }, .{ .lo = 0xA0, .hi = 0xA0 }, .{ .lo = 0x1680, .hi = 0x1680 }, .{ .lo = 0x2000, .hi = 0x200A }, .{ .lo = 0x2028, .hi = 0x2029 }, .{ .lo = 0x202F, .hi = 0x202F }, .{ .lo = 0x205F, .hi = 0x205F }, .{ .lo = 0x3000, .hi = 0x3000 }, .{ .lo = 0xFEFF, .hi = 0xFEFF } };
+        const ws: []const CharRange = &.{
+            .{ .lo = 0x09, .hi = 0x0D },
+            .{ .lo = 0x20, .hi = 0x20 },
+            .{ .lo = 0xA0, .hi = 0xA0 },
+            .{ .lo = 0x1680, .hi = 0x1680 },
+            .{ .lo = 0x2000, .hi = 0x200A },
+            .{ .lo = 0x2028, .hi = 0x2029 },
+            .{ .lo = 0x202F, .hi = 0x202F },
+            .{ .lo = 0x205F, .hi = 0x205F },
+            .{ .lo = 0x3000, .hi = 0x3000 },
+            .{ .lo = 0xFEFF, .hi = 0xFEFF },
+        };
         const base: []const CharRange = switch (esc) {
             'd', 'D' => &.{.{ .lo = '0', .hi = '9' }},
-            'w', 'W' => &.{ .{ .lo = '0', .hi = '9' }, .{ .lo = 'A', .hi = 'Z' }, .{ .lo = '_', .hi = '_' }, .{ .lo = 'a', .hi = 'z' } },
+            'w', 'W' => &.{
+                .{ .lo = '0', .hi = '9' },
+                .{ .lo = 'A', .hi = 'Z' },
+                .{ .lo = '_', .hi = '_' },
+                .{ .lo = 'a', .hi = 'z' },
+            },
             's', 'S' => ws,
             else => unreachable,
         };

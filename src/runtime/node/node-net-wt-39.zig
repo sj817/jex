@@ -202,7 +202,10 @@ pub const NodeNetWt39 = struct {
         defer Builtins.release(args);
         if (comptime feat.mc and @hasDecl(WorkerBuiltin, "initWorkerSide")) {
             WorkerBuiltin.initWorkerSide();
-            return if (WorkerBuiltin.wl.is_main) .nil else WorkerBuiltin.wl.worker_data.read();
+            if (WorkerBuiltin.wl.is_main) {
+                return .nil;
+            }
+            return WorkerBuiltin.wl.worker_data.read();
         }
         return .nil;
     }
@@ -211,7 +214,11 @@ pub const NodeNetWt39 = struct {
         defer Builtins.release(args);
         if (comptime feat.mc and @hasDecl(WorkerBuiltin, "initWorkerSide")) {
             WorkerBuiltin.initWorkerSide();
-            return if (WorkerBuiltin.wl.parent_port) |c| c.read() else .nil;
+            if (WorkerBuiltin.wl.parent_port) |c| {
+                return c.read();
+            } else {
+                return .nil;
+            }
         }
         return .nil;
     }
@@ -220,7 +227,10 @@ pub const NodeNetWt39 = struct {
         defer Builtins.release(args);
         if (comptime feat.mc and @hasDecl(WorkerBuiltin, "initWorkerSide")) {
             WorkerBuiltin.initWorkerSide();
-            return if (!WorkerBuiltin.wl.limits.isUndef()) WorkerBuiltin.wl.limits.read() else Collection.make(false, &.{});
+            if (!WorkerBuiltin.wl.limits.isUndef()) {
+                return WorkerBuiltin.wl.limits.read();
+            }
+            return Collection.make(false, &.{});
         }
         return Collection.make(false, &.{});
     }
@@ -237,7 +247,10 @@ pub const NodeNetWt39 = struct {
         defer Builtins.release(args);
         if (comptime feat.mc and @hasDecl(WorkerBuiltin, "initWorkerSide")) {
             WorkerBuiltin.initWorkerSide();
-            return if (WorkerBuiltin.wl.is_main) .undef else RtHelpers.makeStr(WorkerBuiltin.wl.entry);
+            if (WorkerBuiltin.wl.is_main) {
+                return .undef;
+            }
+            return RtHelpers.makeStr(WorkerBuiltin.wl.entry);
         }
         return .undef;
     }

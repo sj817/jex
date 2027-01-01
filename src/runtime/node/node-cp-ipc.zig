@@ -31,29 +31,110 @@ pub const NodeCpIpc = struct {
     pub const max_frame_len: u32 = 16 * 1024 * 1024;
     const PipeHandle = if (is_windows) std.os.windows.HANDLE else std.posix.fd_t;
     const cp_ev_names = [_][]const u8{ "message", "disconnect", "exit", "close", "error" };
-    const sig_rows = .{ .{ "SIGHUP", 1.0, .HUP }, .{ "SIGINT", 2.0, .INT }, .{ "SIGQUIT", 3.0, .QUIT }, .{ "SIGABRT", 6.0, .ABRT }, .{ "SIGKILL", 9.0, .KILL } };
+    const sig_rows = .{
+        .{ "SIGHUP", 1.0, .HUP },
+        .{ "SIGINT", 2.0, .INT },
+        .{ "SIGQUIT", 3.0, .QUIT },
+        .{ "SIGABRT", 6.0, .ABRT },
+        .{ "SIGKILL", 9.0, .KILL },
+    };
 
     const RawEv = struct { kind: enum { message, disconnect }, has_handle: bool = false, data: []u8 = &.{} };
 
-    const ChildAct = enum { connected, killed, exit_code, signal_code, send, disconnect, kill, ref, unref, on, once, off, remove_all, listener_count };
+    const ChildAct = enum {
+        connected,
+        killed,
+        exit_code,
+        signal_code,
+        send,
+        disconnect,
+        kill,
+        ref,
+        unref,
+        on,
+        once,
+        off,
+        remove_all,
+        listener_count,
+    };
 
-    pub const StateFlags = packed struct { active: bool = true, referenced: bool = true, connected: bool = false, disc_emitted: bool = false, pending_disc: bool = false, killed: bool = false, checked: bool = false, has_channel: bool = false };
+    pub const StateFlags = packed struct {
+        active: bool = true,
+        referenced: bool = true,
+        connected: bool = false,
+        disc_emitted: bool = false,
+        pending_disc: bool = false,
+        killed: bool = false,
+        checked: bool = false,
+        has_channel: bool = false,
+    };
 
-    const ForkState = struct { id: u64, pid: i64 = 0, f: StateFlags = .{}, exit_code: ?i64 = null, signal_code: ?[]const u8 = null, core: ?*ParentCore = null, listeners: [cp_ev_names.len]NetEventList = @splat(.{}) };
+    const ForkState = struct {
+        id: u64,
+        pid: i64 = 0,
+        f: StateFlags = .{},
+        exit_code: ?i64 = null,
+        signal_code: ?[]const u8 = null,
+        core: ?*ParentCore = null,
+        listeners: [cp_ev_names.len]NetEventList = @splat(.{}),
+    };
 
-    const ForkSpec = struct { argv: std.ArrayList([]const u8) = .empty, owned: std.ArrayList([]u8) = .empty, cwd: std.process.Child.Cwd = .inherit, custom_env: ?std.process.Environ.Map = null, silent: bool = false };
+    const ForkSpec = struct {
+        argv: std.ArrayList([]const u8) = .empty,
+        owned: std.ArrayList([]u8) = .empty,
+        cwd: std.process.Child.Cwd = .inherit,
+        custom_env: ?std.process.Environ.Map = null,
+        silent: bool = false,
+    };
+
     const WinApi = if (is_windows) struct {
-        const SA = extern struct { nLength: u32, lpSecurityDescriptor: ?*anyopaque, bInheritHandle: i32 };
-        extern "kernel32" fn CreatePipe(hRead: *PipeHandle, hWrite: *PipeHandle, lpSA: ?*SA, nSize: u32) callconv(.winapi) i32;
+        const SA = extern struct {
+            nLength: u32,
+            lpSecurityDescriptor: ?*anyopaque,
+            bInheritHandle: i32,
+        };
+        extern "kernel32" fn CreatePipe(
+            hRead: *PipeHandle,
+            hWrite: *PipeHandle,
+            lpSA: ?*SA,
+            nSize: u32,
+        ) callconv(.winapi) i32;
         extern "kernel32" fn SetHandleInformation(hObj: PipeHandle, dwMask: u32, dwFlags: u32) callconv(.winapi) i32;
-        extern "kernel32" fn PeekNamedPipe(hPipe: PipeHandle, lpBuf: ?*anyopaque, nSize: u32, lpRead: ?*u32, lpAvail: ?*u32, lpLeft: ?*u32) callconv(.winapi) i32;
-        extern "kernel32" fn ReadFile(hFile: PipeHandle, lpBuf: [*]u8, nLen: u32, lpRead: *u32, lpOvl: ?*anyopaque) callconv(.winapi) i32;
-        extern "kernel32" fn WriteFile(hFile: PipeHandle, lpBuf: [*]const u8, nLen: u32, lpWritten: *u32, lpOvl: ?*anyopaque) callconv(.winapi) i32;
+        extern "kernel32" fn PeekNamedPipe(
+            hPipe: PipeHandle,
+            lpBuf: ?*anyopaque,
+            nSize: u32,
+            lpRead: ?*u32,
+            lpAvail: ?*u32,
+            lpLeft: ?*u32,
+        ) callconv(.winapi) i32;
+        extern "kernel32" fn ReadFile(
+            hFile: PipeHandle,
+            lpBuf: [*]u8,
+            nLen: u32,
+            lpRead: *u32,
+            lpOvl: ?*anyopaque,
+        ) callconv(.winapi) i32;
+        extern "kernel32" fn WriteFile(
+            hFile: PipeHandle,
+            lpBuf: [*]const u8,
+            nLen: u32,
+            lpWritten: *u32,
+            lpOvl: ?*anyopaque,
+        ) callconv(.winapi) i32;
         extern "kernel32" fn CloseHandle(hObj: PipeHandle) callconv(.winapi) i32;
         extern "kernel32" fn GetProcessId(hProc: PipeHandle) callconv(.winapi) u32;
         extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
         extern "kernel32" fn TerminateProcess(hProc: PipeHandle, uExitCode: u32) callconv(.winapi) i32;
-        extern "kernel32" fn DuplicateHandle(sP: PipeHandle, sH: PipeHandle, tP: PipeHandle, tH: *PipeHandle, acc: u32, inh: i32, opt: u32) callconv(.winapi) i32;
+        extern "kernel32" fn DuplicateHandle(
+            sP: PipeHandle,
+            sH: PipeHandle,
+            tP: PipeHandle,
+            tH: *PipeHandle,
+            acc: u32,
+            inh: i32,
+            opt: u32,
+        ) callconv(.winapi) i32;
         extern "kernel32" fn Sleep(dwMs: u32) callconv(.winapi) void;
     } else struct {};
 
@@ -122,8 +203,14 @@ pub const NodeCpIpc = struct {
         killed_by_us: std.atomic.Value(bool) = .init(false),
         kill_sig: []const u8 = "SIGTERM",
         child: ?std.process.Child = null,
-        kill_handle: if (is_windows) ?PipeHandle else void = if (is_windows) null else {},
-        posix_pid: if (has_posix_pid) ?std.posix.pid_t else void = if (has_posix_pid) null else {},
+        kill_handle: if (is_windows)
+            ?PipeHandle
+        else
+            void = if (is_windows) null else {},
+        posix_pid: if (has_posix_pid)
+            ?std.posix.pid_t
+        else
+            void = if (has_posix_pid) null else {},
         exit_code: ?i64 = null,
         signal_code: ?[]const u8 = null,
         spawn_err_code: ?[]const u8 = null,
@@ -135,10 +222,14 @@ pub const NodeCpIpc = struct {
             self.killed_by_us.store(true, .release);
             if (comptime is_windows) {
                 _ = if (self.kill_handle) |h| WinApi.TerminateProcess(h, 1) else 0;
-            } else if (comptime has_posix_pid and std.posix.SIG != void) if (self.posix_pid) |pid| {
-                inline for (sig_rows) |r| if (eq(u8, sig_name, r[0])) return std.posix.kill(pid, r[2]) catch {};
-                std.posix.kill(pid, .TERM) catch {};
-            };
+            } else if (comptime has_posix_pid and std.posix.SIG != void) {
+                if (self.posix_pid) |pid| {
+                    inline for (sig_rows) |r| {
+                        if (eq(u8, sig_name, r[0])) return std.posix.kill(pid, r[2]) catch {};
+                    }
+                    std.posix.kill(pid, .TERM) catch {};
+                }
+            }
         }
 
         fn workerMain(self: *ParentCore) void {
@@ -151,12 +242,14 @@ pub const NodeCpIpc = struct {
                 const term = ch.wait(global_io) catch std.process.Child.Term{ .unknown = 1 };
                 if (term == .exited) {
                     self.exit_code = @intCast(term.exited);
-                } else if (comptime has_posix_pid and std.posix.SIG != void) if (term == .signal) {
-                    self.signal_code = "SIGTERM";
-                    inline for (sig_rows) |r| {
-                        if (term.signal == r[2]) self.signal_code = r[0];
+                } else if (comptime has_posix_pid and std.posix.SIG != void) {
+                    if (term == .signal) {
+                        self.signal_code = "SIGTERM";
+                        inline for (sig_rows) |r| {
+                            if (term.signal == r[2]) self.signal_code = r[0];
+                        }
                     }
-                };
+                }
             }
         }
 
@@ -169,6 +262,7 @@ pub const NodeCpIpc = struct {
             work_alloc.destroy(self);
         }
     };
+
     var children: std.ArrayList(*ForkState) = .empty;
     var next_id: u64 = 1;
     var child_f: StateFlags = .{};
@@ -185,7 +279,11 @@ pub const NodeCpIpc = struct {
     }
 
     fn closePipe(h: PipeHandle) void {
-        _ = if (comptime is_windows) WinApi.CloseHandle(h) else std.posix.system.close(h);
+        if (comptime is_windows) {
+            _ = WinApi.CloseHandle(h);
+        } else {
+            _ = std.posix.system.close(h);
+        }
     }
 
     fn closeOpt(slot: *?PipeHandle) void {
@@ -196,18 +294,28 @@ pub const NodeCpIpc = struct {
     }
 
     fn clearInherit(h: PipeHandle) void {
-        _ = if (comptime is_windows) WinApi.SetHandleInformation(h, 1, 0) else std.posix.system.fcntl(h, std.posix.F.SETFD, @as(u32, std.posix.FD_CLOEXEC));
+        if (comptime is_windows) {
+            _ = WinApi.SetHandleInformation(h, 1, 0);
+        } else {
+            _ = std.posix.system.fcntl(h, std.posix.F.SETFD, @as(u32, std.posix.FD_CLOEXEC));
+        }
     }
 
     fn createPipePair(child_is_read: bool) ?[2]PipeHandle {
         var fds: [2]PipeHandle = undefined;
         if (comptime is_windows) {
-            var sa = WinApi.SA{ .nLength = @sizeOf(WinApi.SA), .lpSecurityDescriptor = null, .bInheritHandle = 0 };
+            var sa = WinApi.SA{
+                .nLength = @sizeOf(WinApi.SA),
+                .lpSecurityDescriptor = null,
+                .bInheritHandle = 0,
+            };
             if (WinApi.CreatePipe(&fds[0], &fds[1], &sa, 65536) == 0) return null;
-            if (WinApi.SetHandleInformation(fds[if (child_is_read) 0 else 1], 1, 1) != 0) return fds;
+            const ch_idx: usize = if (child_is_read) 0 else 1;
+            if (WinApi.SetHandleInformation(fds[ch_idx], 1, 1) != 0) return fds;
             inline for (fds) |h| closePipe(h);
             return null;
         }
+
         if (std.posix.errno(std.posix.system.pipe(&fds)) != .SUCCESS) return null;
         clearInherit(fds[if (child_is_read) 1 else 0]);
         return fds;
@@ -215,19 +323,24 @@ pub const NodeCpIpc = struct {
 
     fn parseHandle(raw: []const u8) ?PipeHandle {
         const val = std.fmt.parseInt(usize, raw, 10) catch return null;
-        return if (val == 0) null else if (comptime is_windows) @ptrFromInt(val) else if (val <= std.math.maxInt(i32)) @intCast(val) else null;
+        if (val == 0) return null;
+        if (comptime is_windows) return @ptrFromInt(val);
+        if (val <= std.math.maxInt(i32)) return @intCast(val);
+        return null;
     }
 
     pub fn writeFrame(h: PipeHandle, prefix: []const u8, payload: []const u8, has_handle: bool) bool {
         var hdr: [4]u8 = undefined;
         const total: u32 = @intCast(prefix.len + payload.len);
-        std.mem.writeInt(u32, &hdr, if (has_handle) (total | 0x8000_0000) else total, .little);
+        const enc_len = if (has_handle) (total | 0x8000_0000) else total;
+        std.mem.writeInt(u32, &hdr, enc_len, .little);
         for ([3][]const u8{ &hdr, prefix, payload }) |part| {
             var off: usize = 0;
             while (off < part.len) {
                 if (comptime is_windows) {
                     var written: u32 = 0;
-                    if (WinApi.WriteFile(h, part[off..].ptr, @intCast(@min(part.len - off, @as(usize, 0x7fff_0000))), &written, null) == 0 or written == 0) {
+                    const chunk: u32 = @intCast(@min(part.len - off, @as(usize, 0x7fff_0000)));
+                    if (WinApi.WriteFile(h, part[off..].ptr, chunk, &written, null) == 0 or written == 0) {
                         return false;
                     }
                     off += written;
@@ -239,6 +352,7 @@ pub const NodeCpIpc = struct {
                 }
             }
         }
+
         return true;
     }
 
@@ -254,7 +368,8 @@ pub const NodeCpIpc = struct {
                     continue;
                 }
                 var n: u32 = 0;
-                if (WinApi.ReadFile(h, dst[got..].ptr, @intCast(@min(dst.len - got, @as(usize, avail))), &n, null) == 0 or n == 0) {
+                const chunk: u32 = @intCast(@min(dst.len - got, @as(usize, avail)));
+                if (WinApi.ReadFile(h, dst[got..].ptr, chunk, &n, null) == 0 or n == 0) {
                     return false;
                 }
                 got += n;
@@ -264,7 +379,10 @@ pub const NodeCpIpc = struct {
                     if (stopping.load(.acquire)) return false;
                     continue;
                 }
-                const n = if ((pfd[0].revents & std.posix.POLL.IN) != 0) std.posix.read(h, dst[got..]) catch 0 else 0;
+                const n = if ((pfd[0].revents & std.posix.POLL.IN) != 0)
+                    std.posix.read(h, dst[got..]) catch 0
+                else
+                    0;
                 if (n == 0) return false;
                 got += n;
             }
@@ -274,51 +392,82 @@ pub const NodeCpIpc = struct {
     }
 
     pub fn makeCodeErr(code: []const u8, msg: []const u8) V {
-        const err_v = Collection.make(false, &.{ str("name"), str("Error"), str("message"), RtHelpers.makeStr(msg), str("code"), str(code) });
+        const err_v = Collection.make(false, &.{
+            str("name"),    str("Error"),
+            str("message"), RtHelpers.makeStr(msg),
+            str("code"),    str(code),
+        });
         err_v.asCol().is_error = true;
         return err_v;
     }
 
     fn emitProcessEv(ev_name: []const u8, ev_args: []const V) void {
-        _ = if (comptime feat.events) ProcessEvents.emitSlice(ev_name, ev_args) else .{ ev_name, ev_args };
+        if (comptime feat.events) {
+            _ = ProcessEvents.emitSlice(ev_name, ev_args);
+        } else {
+            _ = .{ ev_name, ev_args };
+        }
     }
 
     pub fn finishSend(ok: bool, f: *StateFlags, cb: ?V) V {
         if (!ok) {
             f.connected = false;
-            const fn_v = cb orelse return RtHelpers.throwCodeError("Error", "ERR_IPC_CHANNEL_CLOSED", "Channel closed");
+            const fn_v = cb orelse
+                return RtHelpers.throwCodeError("Error", "ERR_IPC_CHANNEL_CLOSED", "Channel closed");
             const err_v = makeCodeErr("ERR_IPC_CHANNEL_CLOSED", "Channel closed");
             defer err_v.drop();
             RtHelpers.scheduleCallback(fn_v, err_v);
             return boolean(false);
         }
+
         if (cb) |fn_v| RtHelpers.scheduleCallback(fn_v, V.nil);
         return boolean(true);
     }
 
-    fn sendViaPipe(args: []const V, f: *StateFlags, pipe: *IpcPipe, target_pid: u32, target_proc: if (is_windows) ?PipeHandle else void) V {
+    fn sendViaPipe(
+        args: []const V,
+        f: *StateFlags,
+        pipe: *IpcPipe,
+        target_pid: u32,
+        target_proc: if (is_windows) ?PipeHandle else void,
+    ) V {
         if (!f.connected) {
             return RtHelpers.throwCodeError("Error", "ERR_IPC_CHANNEL_CLOSED", "Channel closed");
         }
+
         if (args.len == 0 or args[0].isUndef()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"message\" argument must be specified");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"message\" argument must be specified",
+            );
         }
+
         const opts = NodeCpHandle.parseSendArgs(args[1..]) orelse return .undef;
         if (comptime !feat.json) fail("child_process IPC requires JSON runtime");
         const json_v = JsonBuiltin.stringify(&.{args[0].read()});
         defer json_v.drop();
         if (pending != null) return .undef;
         if (!json_v.isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"message\" argument cannot be serialized");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"message\" argument cannot be serialized",
+            );
         }
+
         if (opts.handle != null) {
             return NodeCpHandle.sendHandle(pipe, f, json_v.asStr().bytes, opts, target_pid, target_proc);
         }
+
         if (json_v.asStr().bytes.len > max_frame_len) {
             return Flow.throwError("RangeError", "IPC message exceeds maximum frame size");
         }
         pipe.w_mtx.lockUncancelable(global_io);
-        const ok = if (pipe.out_h) |h| writeFrame(h, &.{}, json_v.asStr().bytes, false) else false;
+        const ok = if (pipe.out_h) |h|
+            writeFrame(h, &.{}, json_v.asStr().bytes, false)
+        else
+            false;
         pipe.w_mtx.unlock(global_io);
         return finishSend(ok, f, opts.cb);
     }

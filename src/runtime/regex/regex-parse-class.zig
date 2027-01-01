@@ -17,7 +17,9 @@ pub const RegexParseClass = struct {
         const c = self.pat[self.pos];
         self.pos += 1;
         if (c != '\\') {
-            if (self.flags.isUnicode() and c >= 0xD800 and c <= 0xDBFF and self.pos < self.pat.len and self.pat[self.pos] >= 0xDC00 and self.pat[self.pos] <= 0xDFFF) {
+            const has_lo = self.pos < self.pat.len and
+                self.pat[self.pos] >= 0xDC00 and self.pat[self.pos] <= 0xDFFF;
+            if (self.flags.isUnicode() and c >= 0xD800 and c <= 0xDBFF and has_lo) {
                 const lo = self.pat[self.pos];
                 self.pos += 1;
                 return 0x10000 + ((@as(u32, c - 0xD800) << 10) | @as(u32, lo - 0xDC00));
@@ -103,7 +105,9 @@ pub const RegexParseClass = struct {
 
         while (self.pos < self.pat.len and self.pat[self.pos] != ']') {
             const first = try self.parseClassAtom(&cls, &ranges);
-            if (first != null and self.pos + 1 < self.pat.len and self.pat[self.pos] == '-' and self.pat[self.pos + 1] != ']') {
+            const has_dash = self.pos + 1 < self.pat.len and
+                self.pat[self.pos] == '-' and self.pat[self.pos + 1] != ']';
+            if (first != null and has_dash) {
                 self.pos += 1;
                 const second = try self.parseClassAtom(&cls, &ranges) orelse return error.InvalidPattern;
                 if (first.? > second) return error.InvalidPattern;
@@ -203,7 +207,9 @@ pub const RegexParseClass = struct {
         self.pos += 1;
         var min_val: usize = 0;
         const start = self.pos;
-        while (self.pos < self.pat.len and self.pat[self.pos] >= '0' and self.pat[self.pos] <= '9') : (self.pos += 1) {
+        while (self.pos < self.pat.len and
+            self.pat[self.pos] >= '0' and self.pat[self.pos] <= '9') : (self.pos += 1)
+        {
             min_val = @min(min_val *| 10 +| (self.pat[self.pos] - '0'), 1_000_000);
         }
 
@@ -220,7 +226,9 @@ pub const RegexParseClass = struct {
             } else {
                 var hi: usize = 0;
                 const hi_start = self.pos;
-                while (self.pos < self.pat.len and self.pat[self.pos] >= '0' and self.pat[self.pos] <= '9') : (self.pos += 1) {
+                while (self.pos < self.pat.len and
+                    self.pat[self.pos] >= '0' and self.pat[self.pos] <= '9') : (self.pos += 1)
+                {
                     hi = @min(hi *| 10 +| (self.pat[self.pos] - '0'), 1_000_000);
                 }
 

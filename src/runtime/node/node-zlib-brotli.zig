@@ -41,16 +41,39 @@ pub const NodeZlibBrotli = struct {
     const chunk_buf_size: usize = 16384;
     const empty_byte: [1]u8 = .{0};
 
-    extern "c" fn BrotliEncoderCreateInstance(alloc_func: ?*const anyopaque, free_func: ?*const anyopaque, opaque_ptr: ?*anyopaque) ?*BrotliEncoderState;
+    extern "c" fn BrotliEncoderCreateInstance(
+        alloc_func: ?*const anyopaque,
+        free_func: ?*const anyopaque,
+        opaque_ptr: ?*anyopaque,
+    ) ?*BrotliEncoderState;
     extern "c" fn BrotliEncoderDestroyInstance(state: *BrotliEncoderState) void;
     extern "c" fn BrotliEncoderSetParameter(state: *BrotliEncoderState, param: c_int, value: u32) c_int;
-    extern "c" fn BrotliEncoderCompressStream(state: *BrotliEncoderState, op: c_int, available_in: *usize, next_in: *[*]const u8, available_out: *usize, next_out: *[*]u8, total_out: ?*usize) c_int;
+    extern "c" fn BrotliEncoderCompressStream(
+        state: *BrotliEncoderState,
+        op: c_int,
+        available_in: *usize,
+        next_in: *[*]const u8,
+        available_out: *usize,
+        next_out: *[*]u8,
+        total_out: ?*usize,
+    ) c_int;
     extern "c" fn BrotliEncoderIsFinished(state: *BrotliEncoderState) c_int;
 
-    extern "c" fn BrotliDecoderCreateInstance(alloc_func: ?*const anyopaque, free_func: ?*const anyopaque, opaque_ptr: ?*anyopaque) ?*BrotliDecoderState;
+    extern "c" fn BrotliDecoderCreateInstance(
+        alloc_func: ?*const anyopaque,
+        free_func: ?*const anyopaque,
+        opaque_ptr: ?*anyopaque,
+    ) ?*BrotliDecoderState;
     extern "c" fn BrotliDecoderDestroyInstance(state: *BrotliDecoderState) void;
     extern "c" fn BrotliDecoderSetParameter(state: *BrotliDecoderState, param: c_int, value: u32) c_int;
-    extern "c" fn BrotliDecoderDecompressStream(state: *BrotliDecoderState, available_in: *usize, next_in: *[*]const u8, available_out: *usize, next_out: *[*]u8, total_out: ?*usize) c_int;
+    extern "c" fn BrotliDecoderDecompressStream(
+        state: *BrotliDecoderState,
+        available_in: *usize,
+        next_in: *[*]const u8,
+        available_out: *usize,
+        next_out: *[*]u8,
+        total_out: ?*usize,
+    ) c_int;
     extern "c" fn BrotliDecoderIsFinished(state: *const BrotliDecoderState) c_int;
     extern "c" fn BrotliDecoderGetErrorCode(state: *const BrotliDecoderState) c_int;
 
@@ -105,29 +128,48 @@ pub const NodeZlibBrotli = struct {
     }
 
     fn parseParamValue(val_v: V) ?u32 {
-        if (val_v.isBool()) return if (val_v.asBool()) 1 else 0;
+        if (val_v.isBool()) {
+            if (val_v.asBool()) return 1;
+            return 0;
+        }
         if (val_v.isNum()) {
             const n = val_v.asNum();
             if (!std.math.isFinite(n) or @trunc(n) != n or n < 0.0 or n > 4294967295.0) {
-                _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Brotli parameter value is out of range");
+                _ = RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "Brotli parameter value is out of range",
+                );
                 return null;
             }
             return @intFromFloat(n);
         }
-        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Brotli parameter value must be a number or boolean");
+        _ = RtHelpers.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "Brotli parameter value must be a number or boolean",
+        );
         return null;
     }
 
     fn applyParams(handle: CodecHandle, opts_arg: V) bool {
         if (opts_arg.isUndef() or opts_arg.isNil()) return true;
         if (!opts_arg.isCol() or opts_arg.asCol().kind != .object) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
             return false;
         }
         const params_slot = opts_arg.asCol().lookup("params") orelse return true;
         if (params_slot.*.isUndef() or params_slot.*.isNil()) return true;
         if (!params_slot.*.isCol() or params_slot.*.asCol().kind != .object) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.params\" property must be of type object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options.params\" property must be of type object",
+            );
             return false;
         }
         params_slot.*.asCol().ensurePairs();
@@ -142,7 +184,11 @@ pub const NodeZlibBrotli = struct {
             }
             if (val_v.isUndef()) continue;
             const param = parseParamKey(key_v) orelse {
-                _ = RtHelpers.throwCodeError("RangeError", "ERR_BROTLI_INVALID_PARAM", "Invalid Brotli parameter key");
+                _ = RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_BROTLI_INVALID_PARAM",
+                    "Invalid Brotli parameter key",
+                );
                 return false;
             };
             const val = parseParamValue(val_v) orelse return false;
@@ -172,7 +218,10 @@ pub const NodeZlibBrotli = struct {
             const written = scratch.len - avail_out;
             if (written > 0) {
                 if (written > BufferBuiltin.max_bytes - out.items.len) {
-                    _ = NodeZlib.throwZlibError("Z_BUF_ERROR", "Compressed output exceeds maximum buffer size");
+                    _ = NodeZlib.throwZlibError(
+                        "Z_BUF_ERROR",
+                        "Compressed output exceeds maximum buffer size",
+                    );
                     return false;
                 }
                 out.appendSlice(allocator, scratch[0..written]) catch @panic("out of memory");
@@ -186,7 +235,12 @@ pub const NodeZlibBrotli = struct {
         return true;
     }
 
-    fn decodePump(dec: *BrotliDecoderState, input: []const u8, require_finish: bool, out: *std.ArrayList(u8)) bool {
+    fn decodePump(
+        dec: *BrotliDecoderState,
+        input: []const u8,
+        require_finish: bool,
+        out: *std.ArrayList(u8),
+    ) bool {
         var avail_in: usize = input.len;
         var next_in: [*]const u8 = if (input.len > 0) input.ptr else &empty_byte;
         var scratch: [chunk_buf_size]u8 = undefined;
@@ -197,7 +251,10 @@ pub const NodeZlibBrotli = struct {
             const written = scratch.len - avail_out;
             if (written > 0) {
                 if (written > BufferBuiltin.max_bytes - out.items.len) {
-                    _ = NodeZlib.throwZlibError("Z_BUF_ERROR", "Decompressed output exceeds maximum buffer size");
+                    _ = NodeZlib.throwZlibError(
+                        "Z_BUF_ERROR",
+                        "Decompressed output exceeds maximum buffer size",
+                    );
                     return false;
                 }
                 out.appendSlice(allocator, scratch[0..written]) catch @panic("out of memory");
@@ -264,14 +321,22 @@ pub const NodeZlibBrotli = struct {
         if (!use_arc) fail("callback zlib APIs require ARC");
         defer Builtins.release(args);
         if (args.len == 0 or !args[args.len - 1].isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"callback\" argument must be of type function",
+            );
         }
         const cb = args[args.len - 1];
         const prefix = args[0 .. args.len - 1];
         const cloned = allocator.alloc(V, prefix.len) catch @panic("out of memory");
         defer allocator.free(cloned);
         for (prefix, 0..) |v, i| cloned[i] = v.read();
-        const res = if (comptime is_decompress) decompressSync(cloned) else compressSync(cloned);
+        const res =
+            if (comptime is_decompress)
+                decompressSync(cloned)
+            else
+                compressSync(cloned);
         if (pending != null) {
             const err_v = Flow.caught();
             res.drop();
@@ -398,8 +463,15 @@ pub const NodeZlibBrotli = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const opts_arg = Builtins.arg(args, 0);
-        if (!opts_arg.isUndef() and !opts_arg.isNil() and (!opts_arg.isCol() or opts_arg.asCol().kind != .object)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+        if (!opts_arg.isUndef() and
+            !opts_arg.isNil() and
+            (!opts_arg.isCol() or opts_arg.asCol().kind != .object))
+        {
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object",
+            );
         }
         var enc_opt: ?BufferEncoding = null;
         if (!parseStreamEncoding(opts_arg, &enc_opt)) return .undef;
@@ -425,7 +497,11 @@ pub const NodeZlibBrotli = struct {
         s.flush_hook = Callable.make(flushHook, 1, 0, &.{num(@floatFromInt(id))});
         StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
         const res = Collection.makeNodeStream(s);
-        CallableProps.ensureExpando(res.asCol()).appendPair(str("\x00tag"), str(if (comptime is_decompress) "ZlibBrotliDecompress" else "ZlibBrotliCompress"));
+        const tag = if (comptime is_decompress)
+            "ZlibBrotliDecompress"
+        else
+            "ZlibBrotliCompress";
+        CallableProps.ensureExpando(res.asCol()).appendPair(str("\x00tag"), str(tag));
         return res;
     }
 

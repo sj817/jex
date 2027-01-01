@@ -14,7 +14,25 @@ pub const CryptoKeyObj = struct {
 
     const KeyType = enum { secret, public, private };
 
-    const AlgoKind = enum { hmac, aes_gcm, aes_cbc, aes_ctr, hkdf, pbkdf2, ed25519, ecdsa_p256, ecdsa_p384, ecdh_p256, ecdh_p384, x25519, ml_kem_512, ml_kem_768, ml_kem_1024, rsa, rsa_pss };
+    const AlgoKind = enum {
+        hmac,
+        aes_gcm,
+        aes_cbc,
+        aes_ctr,
+        hkdf,
+        pbkdf2,
+        ed25519,
+        ecdsa_p256,
+        ecdsa_p384,
+        ecdh_p256,
+        ecdh_p384,
+        x25519,
+        ml_kem_512,
+        ml_kem_768,
+        ml_kem_1024,
+        rsa,
+        rsa_pss,
+    };
 
     const USE_ENCRYPT: u16 = 1;
     const USE_DECRYPT: u16 = 2;
@@ -92,7 +110,10 @@ pub const CryptoKeyObj = struct {
     fn algName(v: V) ?[]const u8 {
         if (v.isStr()) return v.asStr().bytes;
         const n = objField(v, "name");
-        return if (n.isStr()) n.asStr().bytes else null;
+        if (n.isStr()) {
+            return n.asStr().bytes;
+        }
+        return null;
     }
 
     fn parseWebHash(v: V) ?CryptoHasher.Algo {
@@ -128,7 +149,25 @@ pub const CryptoKeyObj = struct {
             defer item.drop();
             if (!item.isStr()) return null;
             const s = item.asStr().bytes;
-            if (eq(u8, s, "encrypt")) mask |= USE_ENCRYPT else if (eq(u8, s, "decrypt")) mask |= USE_DECRYPT else if (eq(u8, s, "sign")) mask |= USE_SIGN else if (eq(u8, s, "verify")) mask |= USE_VERIFY else if (eq(u8, s, "deriveBits")) mask |= USE_DERIVE_BITS else if (eq(u8, s, "deriveKey")) mask |= USE_DERIVE_KEY else if (eq(u8, s, "wrapKey")) mask |= USE_WRAP_KEY else if (eq(u8, s, "unwrapKey")) mask |= USE_UNWRAP_KEY else return null;
+            if (eq(u8, s, "encrypt")) {
+                mask |= USE_ENCRYPT;
+            } else if (eq(u8, s, "decrypt")) {
+                mask |= USE_DECRYPT;
+            } else if (eq(u8, s, "sign")) {
+                mask |= USE_SIGN;
+            } else if (eq(u8, s, "verify")) {
+                mask |= USE_VERIFY;
+            } else if (eq(u8, s, "deriveBits")) {
+                mask |= USE_DERIVE_BITS;
+            } else if (eq(u8, s, "deriveKey")) {
+                mask |= USE_DERIVE_KEY;
+            } else if (eq(u8, s, "wrapKey")) {
+                mask |= USE_WRAP_KEY;
+            } else if (eq(u8, s, "unwrapKey")) {
+                mask |= USE_UNWRAP_KEY;
+            } else {
+                return null;
+            }
         }
         return mask;
     }
@@ -142,9 +181,30 @@ pub const CryptoKeyObj = struct {
                 .sha512 => "HS512",
                 else => null,
             },
-            .aes_gcm => if (aes_bits == 128) "A128GCM" else if (aes_bits == 192) "A192GCM" else if (aes_bits == 256) "A256GCM" else null,
-            .aes_cbc => if (aes_bits == 128) "A128CBC" else if (aes_bits == 192) "A192CBC" else if (aes_bits == 256) "A256CBC" else null,
-            .aes_ctr => if (aes_bits == 128) "A128CTR" else if (aes_bits == 192) "A192CTR" else if (aes_bits == 256) "A256CTR" else null,
+            .aes_gcm => if (aes_bits == 128)
+                "A128GCM"
+            else if (aes_bits == 192)
+                "A192GCM"
+            else if (aes_bits == 256)
+                "A256GCM"
+            else
+                null,
+            .aes_cbc => if (aes_bits == 128)
+                "A128CBC"
+            else if (aes_bits == 192)
+                "A192CBC"
+            else if (aes_bits == 256)
+                "A256CBC"
+            else
+                null,
+            .aes_ctr => if (aes_bits == 128)
+                "A128CTR"
+            else if (aes_bits == 192)
+                "A192CTR"
+            else if (aes_bits == 256)
+                "A256CTR"
+            else
+                null,
             .ed25519 => "Ed25519",
             else => null,
         };

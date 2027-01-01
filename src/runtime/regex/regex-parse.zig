@@ -86,7 +86,7 @@ pub const RegexObject = struct {
     fast_pref_count: u8 = 0,
     fast_pref_lens: [4]u8 = .{ 0, 0, 0, 0 },
     fast_prefs: [4][12]u8 = undefined,
-    aot_fn: ?*const fn ([]const u8, *[32]isize) i32 = null,
+    aot_fn: ?*const fn ([]const u8, usize, bool, *[32]isize) i32 = null,
     pf_uid: u32 = 0,
 
     fn deinit(self: *RegexObject) void {
@@ -196,13 +196,19 @@ pub const RegexParser = struct {
 
                 try self.parseAlternation();
                 _ = self.emit(.match);
-                self.code.items[la_pc] = .{ .lookahead = .{ .positive = kind == '=', .body = body_pc, .next = self.code.items.len } };
+                self.code.items[la_pc] = .{ .lookahead = .{
+                    .positive = kind == '=',
+                    .body = body_pc,
+                    .next = self.code.items.len,
+                } };
             } else if (kind == '<') {
                 if (self.pos < self.pat.len and (self.pat[self.pos] == '=' or self.pat[self.pos] == '!')) {
                     const positive = self.pat[self.pos] == '=';
                     self.pos += 1;
                     quantifiable = false;
-                    const lb_pc = self.emit(.{ .lookbehind = .{ .positive = positive, .body = 0, .next = 0 } });
+                    const lb_pc = self.emit(.{
+                        .lookbehind = .{ .positive = positive, .body = 0, .next = 0 },
+                    });
                     const body_pc = self.code.items.len;
                     const prev_back = self.backward;
                     self.backward = true;
@@ -210,7 +216,11 @@ pub const RegexParser = struct {
 
                     try self.parseAlternation();
                     _ = self.emit(.match);
-                    self.code.items[lb_pc] = .{ .lookbehind = .{ .positive = positive, .body = body_pc, .next = self.code.items.len } };
+                    self.code.items[lb_pc] = .{ .lookbehind = .{
+                        .positive = positive,
+                        .body = body_pc,
+                        .next = self.code.items.len,
+                    } };
                 } else {
                     try RegexExt.skipGroupName(self.pat, &self.pos);
                     try self.parseCaptureBody();
@@ -244,7 +254,8 @@ pub const RegexParser = struct {
             self.pos += 1;
         }
 
-        const body_copy = allocator.dupe(RegInst, self.code.items[atom_start..]) catch @panic("out of memory");
+        const body_slice = self.code.items[atom_start..];
+        const body_copy = allocator.dupe(RegInst, body_slice) catch @panic("out of memory");
         defer allocator.free(body_copy);
 
         self.code.items.len = atom_start;
@@ -307,10 +318,13 @@ pub const RegexParser = struct {
             }
         } else {
             self.pos += 1;
-            if (self.flags.isUnicode() and c >= 0xD800 and c <= 0xDBFF and self.pos < self.pat.len and self.pat[self.pos] >= 0xDC00 and self.pat[self.pos] <= 0xDFFF) {
+            const has_lo = self.pos < self.pat.len and
+                self.pat[self.pos] >= 0xDC00 and self.pat[self.pos] <= 0xDFFF;
+            if (self.flags.isUnicode() and c >= 0xD800 and c <= 0xDBFF and has_lo) {
                 const lo = self.pat[self.pos];
                 self.pos += 1;
-                RegexExt.emitCodePoint(self, 0x10000 + ((@as(u32, c - 0xD800) << 10) | @as(u32, lo - 0xDC00)));
+                const cp: u32 = 0x10000 + ((@as(u32, c - 0xD800) << 10) | @as(u32, lo - 0xDC00));
+                RegexExt.emitCodePoint(self, cp);
             } else {
                 _ = self.emit(.{ .char = c });
             }
@@ -339,7 +353,10 @@ pub const RegexParser = struct {
         while (self.pos < self.pat.len and self.pat[self.pos] != '|' and self.pat[self.pos] != ')') {
             const t_start = self.code.items.len;
             try self.parseTerm();
-            spans.append(allocator, .{ .start = t_start, .end = self.code.items.len }) catch @panic("out of memory");
+            spans.append(allocator, .{
+                .start = t_start,
+                .end = self.code.items.len,
+            }) catch @panic("out of memory");
         }
 
         if (spans.items.len <= 1) return;
@@ -389,8 +406,15 @@ pub const RegexParser = struct {
         defer allocator.free(pat_u16);
         errdefer allocator.free(parsed_flags.str);
 
-        const scanned = RegexExt.scanGroups(pat_u16, parsed_flags.flags.unicode_sets) catch return error.InvalidPattern;
-        var p = RegexParser{ .pat = pat_u16, .flags = parsed_flags.flags, .total_caps = scanned.names.len, .group_names = scanned.names, .has_named_groups = scanned.has_named };
+        const scanned = RegexExt.scanGroups(pat_u16, parsed_flags.flags.unicode_sets) catch
+            return error.InvalidPattern;
+        var p = RegexParser{
+            .pat = pat_u16,
+            .flags = parsed_flags.flags,
+            .total_caps = scanned.names.len,
+            .group_names = scanned.names,
+            .has_named_groups = scanned.has_named,
+        };
         errdefer p.deinitOnError();
 
         try p.parseAlternation();

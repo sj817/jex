@@ -57,9 +57,13 @@ pub const SearchParams = struct {
             .fragment => b == ' ' or b == '"' or b == '<' or b == '>' or b == '`',
             .query => b == ' ' or b == '"' or b == '#' or b == '<' or b == '>',
             .special_query => b == ' ' or b == '"' or b == '#' or b == '<' or b == '>' or b == '\'',
-            .path => b == ' ' or b == '"' or b == '#' or b == '<' or b == '>' or b == '?' or b == '`' or b == '{' or b == '}',
-            .file_path => b == '%' or b == ' ' or b == '"' or b == '#' or b == '<' or b == '>' or b == '?' or b == '`' or b == '{' or b == '}' or b == '[' or b == ']' or b == '^' or b == '|',
-            .userinfo => b == ' ' or b == '"' or b == '#' or b == '<' or b == '>' or b == '?' or b == '`' or b == '{' or b == '}' or b == '/' or b == ':' or b == ';' or b == '=' or b == '@' or b == '[' or b == '\\' or b == ']' or b == '^' or b == '|',
+            .path => b == ' ' or b == '"' or b == '#' or b == '<' or b == '>' or b == '?' or b == '`' or
+                b == '{' or b == '}',
+            .file_path => b == '%' or b == ' ' or b == '"' or b == '#' or b == '<' or b == '>' or
+                b == '?' or b == '`' or b == '{' or b == '}' or b == '[' or b == ']' or b == '^' or b == '|',
+            .userinfo => b == ' ' or b == '"' or b == '#' or b == '<' or b == '>' or b == '?' or
+                b == '`' or b == '{' or b == '}' or b == '/' or b == ':' or b == ';' or b == '=' or
+                b == '@' or b == '[' or b == '\\' or b == ']' or b == '^' or b == '|',
         };
     }
 
@@ -68,7 +72,10 @@ pub const SearchParams = struct {
         defer out.deinit(allocator);
         for (raw) |b| {
             if (needsEncode(b, mode)) {
-                out.appendSlice(allocator, &.{ '%', hex_upper[b >> 4], hex_upper[b & 0x0F] }) catch @panic("out of memory");
+                out.appendSlice(
+                    allocator,
+                    &.{ '%', hex_upper[b >> 4], hex_upper[b & 0x0F] },
+                ) catch @panic("out of memory");
             } else out.append(allocator, b) catch @panic("out of memory");
         }
 
@@ -108,7 +115,10 @@ pub const SearchParams = struct {
         if (s.len == 0) return;
         var pos: usize = 0;
         while (pos <= s.len) {
-            const end = if (std.mem.indexOfScalar(u8, s[pos..], '&')) |rel| pos + rel else s.len;
+            const end = if (std.mem.indexOfScalar(u8, s[pos..], '&')) |rel|
+                pos + rel
+            else
+                s.len;
             const seg = s[pos..end];
             if (seg.len > 0) {
                 const eq_pos = std.mem.indexOfScalar(u8, seg, '=');
@@ -137,7 +147,10 @@ pub const SearchParams = struct {
             } else if (isFormSafe(b)) {
                 out.append(allocator, b) catch @panic("out of memory");
             } else {
-                out.appendSlice(allocator, &.{ '%', hex_upper[b >> 4], hex_upper[b & 0x0F] }) catch @panic("out of memory");
+                out.appendSlice(
+                    allocator,
+                    &.{ '%', hex_upper[b >> 4], hex_upper[b & 0x0F] },
+                ) catch @panic("out of memory");
             }
         }
     }

@@ -37,9 +37,13 @@ pub const NodeStreamConsumers = struct {
     }
 
     fn pushChunkBytes(chunks_col: *Collection, chunk: V) bool {
-        const raw: []const u8 = if (chunk.isStr()) chunk.asStr().bytes else BinaryViews.extractBytes(chunk) orelse return false;
+        const raw: []const u8 = if (chunk.isStr())
+            chunk.asStr().bytes
+        else
+            BinaryViews.extractBytes(chunk) orelse return false;
         if (raw.len == 0) return true;
-        appendArr(chunks_col, BufferBuiltin.makeFromRaw(allocator.dupe(u8, raw) catch @panic("out of memory"), true));
+        const copy = allocator.dupe(u8, raw) catch @panic("out of memory");
+        appendArr(chunks_col, BufferBuiltin.makeFromRaw(copy, true));
         return true;
     }
 
@@ -60,12 +64,28 @@ pub const NodeStreamConsumers = struct {
     fn finalizeBytes(p: *Collection, bytes: []const u8, comptime kind: ConsumerKind) void {
         switch (kind) {
             .text => PromiseBuiltin.resolvePromise(p, BufferBuiltin.decodeBytes(bytes, .utf8)),
-            .buffer => PromiseBuiltin.resolvePromise(p, BufferBuiltin.makeFromRaw(allocator.dupe(u8, bytes) catch @panic("out of memory"), true)),
-            .bytes => PromiseBuiltin.resolvePromise(p, BufferBuiltin.makeFromRaw(allocator.dupe(u8, bytes) catch @panic("out of memory"), false)),
-            .array_buffer => PromiseBuiltin.resolvePromise(p, Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(allocator.dupe(u8, bytes) catch @panic("out of memory"))))),
+            .buffer => {
+                const copy = allocator.dupe(u8, bytes) catch @panic("out of memory");
+                PromiseBuiltin.resolvePromise(p, BufferBuiltin.makeFromRaw(copy, true));
+            },
+            .bytes => {
+                const copy = allocator.dupe(u8, bytes) catch @panic("out of memory");
+                PromiseBuiltin.resolvePromise(p, BufferBuiltin.makeFromRaw(copy, false));
+            },
+            .array_buffer => {
+                const copy = allocator.dupe(u8, bytes) catch @panic("out of memory");
+                const ab = ArrayBufferObj.wrap(ByteStorage.adopt(copy));
+                PromiseBuiltin.resolvePromise(p, Collection.makeArrayBuffer(ab));
+            },
             .blob => {
                 const b = allocator.create(BlobObj) catch @panic("out of memory");
-                b.* = .{ .data = BlobObj.dupeBytes(bytes), .mime = &.{}, .is_file = false, .name = &.{}, .last_modified = 0 };
+                b.* = .{
+                    .data = BlobObj.dupeBytes(bytes),
+                    .mime = &.{},
+                    .is_file = false,
+                    .name = &.{},
+                    .last_modified = 0,
+                };
                 PromiseBuiltin.resolvePromise(p, Collection.makeBlob(b));
             },
             .json => {
@@ -110,7 +130,12 @@ pub const NodeStreamConsumers = struct {
                 defer chunk.drop();
                 const st = frame.env[0].asCol();
                 if (!st.items[0].asBool() and !pushChunkBytes(st.items[2].asCol(), chunk)) {
-                    settle(st, NodeStream.makeCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Stream chunk must be a string or binary view"));
+                    const err = NodeStream.makeCodeError(
+                        "TypeError",
+                        "ERR_INVALID_ARG_TYPE",
+                        "Stream chunk must be a string or binary view",
+                    );
+                    settle(st, err);
                 }
                 return .undef;
             }
@@ -199,7 +224,12 @@ pub const NodeStreamConsumers = struct {
                     return .undef;
                 }
                 if (!pushChunkBytes(st.items[2].asCol(), res.asCol().lookup("value").?.*)) {
-                    finish(st, NodeStream.makeCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Stream chunk must be a string or binary view"));
+                    const err = NodeStream.makeCodeError(
+                        "TypeError",
+                        "ERR_INVALID_ARG_TYPE",
+                        "Stream chunk must be a string or binary view",
+                    );
+                    finish(st, err);
                     return .undef;
                 }
                 step(st);
@@ -265,7 +295,11 @@ pub const DiagChannelObj = struct {
     }
 
     fn reaches(self: *const DiagChannelObj, target: *Collection) bool {
-        for (self.subscribers.items) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
+        for (self.subscribers.items) |v| {
+            if (v.storage()) |n| {
+                if (n.reaches(target)) return true;
+            }
+        }
         return false;
     }
 };
@@ -301,7 +335,11 @@ pub const NodeDiagChannel = struct {
 
     fn requireName(v: V) ?[]const u8 {
         if (!v.isStr()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"channel\" argument must be of type string");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"channel\" argument must be of type string",
+            );
             return null;
         }
         return v.asStr().bytes;
@@ -309,7 +347,11 @@ pub const NodeDiagChannel = struct {
 
     fn requireSub(v: V) bool {
         if (v.isCall()) return true;
-        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"subscription\" argument must be of type function");
+        _ = RtHelpers.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "The \"subscription\" argument must be of type function",
+        );
         return false;
     }
 

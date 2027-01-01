@@ -1,4 +1,5 @@
-// Extended native node:fs synchronous operations (lstat, mkdtemp, symlink, readlink, truncate, chmod, utimes).
+// Extended native node:fs synchronous operations
+// (lstat, mkdtemp, symlink, readlink, truncate, chmod, utimes).
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -42,10 +43,34 @@ pub const NodeFsExtra = struct {
         extern "kernel32" fn GetLastError() callconv(.winapi) u32;
         extern "kernel32" fn CloseHandle(hObject: *anyopaque) callconv(.winapi) i32;
         extern "kernel32" fn GetFileAttributesW(lpFileName: [*:0]const u16) callconv(.winapi) u32;
-        extern "kernel32" fn SetFileAttributesW(lpFileName: [*:0]const u16, dwFileAttributes: u32) callconv(.winapi) i32;
-        extern "kernel32" fn CreateSymbolicLinkW(lpSymlinkFileName: [*:0]const u16, lpTargetFileName: [*:0]const u16, dwFlags: u32) callconv(.winapi) u8;
-        extern "kernel32" fn CreateFileW(lpFileName: [*:0]const u16, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: ?*anyopaque, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: ?*anyopaque) callconv(.winapi) *anyopaque;
-        extern "kernel32" fn DeviceIoControl(hDevice: *anyopaque, dwIoControlCode: u32, lpInBuffer: ?*const anyopaque, nInBufferSize: u32, lpOutBuffer: ?*anyopaque, nOutBufferSize: u32, lpBytesReturned: ?*u32, lpOverlapped: ?*anyopaque) callconv(.winapi) i32;
+        extern "kernel32" fn SetFileAttributesW(
+            lpFileName: [*:0]const u16,
+            dwFileAttributes: u32,
+        ) callconv(.winapi) i32;
+        extern "kernel32" fn CreateSymbolicLinkW(
+            lpSymlinkFileName: [*:0]const u16,
+            lpTargetFileName: [*:0]const u16,
+            dwFlags: u32,
+        ) callconv(.winapi) u8;
+        extern "kernel32" fn CreateFileW(
+            lpFileName: [*:0]const u16,
+            dwDesiredAccess: u32,
+            dwShareMode: u32,
+            lpSecurityAttributes: ?*anyopaque,
+            dwCreationDisposition: u32,
+            dwFlagsAndAttributes: u32,
+            hTemplateFile: ?*anyopaque,
+        ) callconv(.winapi) *anyopaque;
+        extern "kernel32" fn DeviceIoControl(
+            hDevice: *anyopaque,
+            dwIoControlCode: u32,
+            lpInBuffer: ?*const anyopaque,
+            nInBufferSize: u32,
+            lpOutBuffer: ?*anyopaque,
+            nOutBufferSize: u32,
+            lpBytesReturned: ?*u32,
+            lpOverlapped: ?*anyopaque,
+        ) callconv(.winapi) i32;
 
         fn mapWinErr(code: u32) anyerror {
             return switch (code) {
@@ -60,21 +85,30 @@ pub const NodeFsExtra = struct {
     fn parseOutEncoding(opt: V) ?OutEnc {
         if (opt.isUndef() or opt.isNil()) return .{ .text = .utf8 };
         var raw_enc: V = .undef;
+
         if (opt.isStr()) {
             raw_enc = opt;
         } else if (opt.isCol() and opt.asCol().kind == .object) {
             const slot = opt.asCol().lookup("encoding") orelse return .{ .text = .utf8 };
+
             if (slot.*.isUndef() or slot.*.isNil()) return .{ .text = .utf8 };
             raw_enc = slot.*;
         } else {
-            _ = Flow.throwError("TypeError", "The \"options\" argument must be of type string or an object");
+            _ = Flow.throwError(
+                "TypeError",
+                "The \"options\" argument must be of type string or an object",
+            );
+
             return null;
         }
+
         if (raw_enc.isStr() and std.ascii.eqlIgnoreCase(raw_enc.asStr().bytes, "buffer")) {
             return .buffer;
         }
+
         if (BufferBuiltin.parseEncoding(raw_enc)) |enc| return .{ .text = enc };
         _ = Flow.throwError("TypeError", "Unknown encoding");
+
         return null;
     }
 
@@ -86,6 +120,7 @@ pub const NodeFsExtra = struct {
                     return String.adopt(owned_bytes);
                 }
                 defer allocator.free(owned_bytes);
+
                 return BufferBuiltin.decodeBytes(owned_bytes, e);
             },
         }
@@ -99,7 +134,10 @@ pub const NodeFsExtra = struct {
         const m = NodeFs.makeKindMethods(st.kind);
         const mtime_ms: f64 = @floatFromInt(st.mtime.toMilliseconds());
         const ctime_ms: f64 = @floatFromInt(st.ctime.toMilliseconds());
-        const atime_ms: f64 = if (st.atime) |at| @floatFromInt(at.toMilliseconds()) else mtime_ms;
+        const atime_ms: f64 = if (st.atime) |at|
+            @floatFromInt(at.toMilliseconds())
+        else
+            mtime_ms;
         return Collection.make(false, &.{
             str("\x00tag"),        str("FsStats"),
             str("size"),           num(@floatFromInt(st.size)),
@@ -181,10 +219,18 @@ pub const NodeFsExtra = struct {
             } else if (std.mem.eql(u8, t, "file")) {
                 is_dir = false;
             } else {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'type' must be one of 'dir', 'file', or 'junction'");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_VALUE",
+                    "The argument 'type' must be one of 'dir', 'file', or 'junction'",
+                );
             }
         } else {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"type\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"type\" argument must be of type string",
+            );
         }
 
         if (builtin.os.tag == .windows) {
@@ -202,7 +248,10 @@ pub const NodeFsExtra = struct {
             if (WinFs.CreateSymbolicLinkW(wpath.ptr, wtarget.ptr, flags) == 0) {
                 const err_code = WinFs.GetLastError();
                 if (err_code == 87) { // Retry without unprivileged flag on older Windows
-                    const fallback: u32 = if (is_dir) WinFs.SYMBOLIC_LINK_FLAG_DIRECTORY else 0;
+                    const fallback: u32 = if (is_dir)
+                        WinFs.SYMBOLIC_LINK_FLAG_DIRECTORY
+                    else
+                        0;
                     if (WinFs.CreateSymbolicLinkW(wpath.ptr, wtarget.ptr, fallback) != 0) {
                         return .undef;
                     }
@@ -248,7 +297,17 @@ pub const NodeFsExtra = struct {
         defer _ = WinFs.CloseHandle(h);
         var buf: [16384]u8 align(4) = undefined;
         var ret_len: u32 = 0;
-        if (WinFs.DeviceIoControl(h, WinFs.FSCTL_GET_REPARSE_POINT, null, 0, &buf, buf.len, &ret_len, null) == 0) {
+        const io_ok = WinFs.DeviceIoControl(
+            h,
+            WinFs.FSCTL_GET_REPARSE_POINT,
+            null,
+            0,
+            &buf,
+            buf.len,
+            &ret_len,
+            null,
+        );
+        if (io_ok == 0) {
             return NodeFs.throwFsError(WinFs.mapWinErr(WinFs.GetLastError()), "readlink", path);
         }
 
@@ -256,7 +315,15 @@ pub const NodeFsExtra = struct {
         const tag = std.mem.readInt(u32, buf[0..4], .little);
         const sub_off = std.mem.readInt(u16, buf[8..10], .little);
         const sub_len = std.mem.readInt(u16, buf[10..12], .little);
-        const base: usize = if (tag == WinFs.IO_REPARSE_TAG_SYMLINK) 20 else if (tag == WinFs.IO_REPARSE_TAG_MOUNT_POINT) 16 else return NodeFs.throwFsError(error.Unexpected, "readlink", path);
+        const base: usize = if_blk_1: {
+            if (tag == WinFs.IO_REPARSE_TAG_SYMLINK) {
+                break :if_blk_1 20;
+            }
+            if (tag == WinFs.IO_REPARSE_TAG_MOUNT_POINT) {
+                break :if_blk_1 16;
+            }
+            return NodeFs.throwFsError(error.Unexpected, "readlink", path);
+        };
         const start = base + sub_off;
         if (start + sub_len > ret_len or (sub_len & 1) != 0) {
             return NodeFs.throwFsError(error.Unexpected, "readlink", path);
@@ -291,12 +358,24 @@ pub const NodeFsExtra = struct {
         var len: u64 = 0;
         if (!len_v.isUndef() and !len_v.isNil()) {
             if (!len_v.isNum()) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"len\" argument must be of type number");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"len\" argument must be of type number",
+                );
             }
             if (!std.math.isFinite(len_v.asNum()) or len_v.asNum() > 9_007_199_254_740_991.0) {
-                return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"len\" is out of range");
+                return RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"len\" is out of range",
+                );
             }
-            len = if (len_v.asNum() <= 0) 0 else @intFromFloat(@trunc(len_v.asNum()));
+            if (len_v.asNum() <= 0) {
+                len = 0;
+            } else {
+                len = @intFromFloat(@trunc(len_v.asNum()));
+            }
         }
         const file = std.Io.Dir.cwd().openFile(global_io, path, .{ .mode = .read_write }) catch |err|
             return NodeFs.throwFsError(err, "open", path);
@@ -308,8 +387,14 @@ pub const NodeFsExtra = struct {
 
     fn parseMode(v: V) ?u32 {
         if (v.isNum()) {
-            if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < 0 or v.asNum() > 4_294_967_295.0) {
-                _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"mode\" is out of range");
+            if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or
+                v.asNum() < 0 or v.asNum() > 4_294_967_295.0)
+            {
+                _ = RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"mode\" is out of range",
+                );
                 return null;
             }
             return @intFromFloat(v.asNum());
@@ -317,7 +402,8 @@ pub const NodeFsExtra = struct {
         if (v.isStr()) {
             const trimmed = NumberBuiltin.trimUtf8(v.asStr().bytes);
             if (trimmed.len > 0) {
-                const parsed: ?u32 = if (trimmed.len > 2 and trimmed[0] == '0' and (trimmed[1] == 'o' or trimmed[1] == 'O'))
+                const parsed: ?u32 = if (trimmed.len > 2 and trimmed[0] == '0' and
+                    (trimmed[1] == 'o' or trimmed[1] == 'O'))
                     std.fmt.parseInt(u32, trimmed[2..], 8) catch null
                 else if (trimmed.len > 2 and trimmed[0] == '0' and (trimmed[1] == 'x' or trimmed[1] == 'X'))
                     std.fmt.parseInt(u32, trimmed[2..], 16) catch null
@@ -325,10 +411,18 @@ pub const NodeFsExtra = struct {
                     std.fmt.parseInt(u32, trimmed, 8) catch null;
                 if (parsed) |m| return m;
             }
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'mode' is invalid");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The argument 'mode' is invalid",
+            );
             return null;
         }
-        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"mode\" argument must be of type integer or string");
+        _ = RtHelpers.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "The \"mode\" argument must be of type integer or string",
+        );
         return null;
     }
 
@@ -356,7 +450,10 @@ pub const NodeFsExtra = struct {
             const file = std.Io.Dir.cwd().openFile(global_io, path, .{ .mode = .read_only }) catch |err|
                 return NodeFs.throwFsError(err, "chmod", path);
             defer file.close(global_io);
-            file.setPermissions(global_io, std.Io.File.Permissions.fromMode(@intCast(mode & 0o7777))) catch |err|
+            file.setPermissions(
+                global_io,
+                std.Io.File.Permissions.fromMode(@intCast(mode & 0o7777)),
+            ) catch |err|
                 return NodeFs.throwFsError(err, "chmod", path);
             return .undef;
         }
@@ -372,7 +469,11 @@ pub const NodeFsExtra = struct {
             if (trimmed.len == 0) break :blk std.math.nan(f64);
             break :blk NumberBuiltin.stringToNumber(trimmed);
         } else {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The time argument must be of type number, string, or Date");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The time argument must be of type number, string, or Date",
+            );
             return null;
         };
         if (!std.math.isFinite(sec) or @abs(sec) > 8.64e12) {

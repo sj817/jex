@@ -152,7 +152,11 @@ pub const NodeCryptoAsync = struct {
     fn extractCallback(args: []const V) ?V {
         if (args.len == 0 or !args[args.len - 1].isCall()) {
             Builtins.release(args);
-            _ = NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            _ = NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"callback\" argument must be of type function",
+            );
             return null;
         }
         return args[args.len - 1];
@@ -189,7 +193,11 @@ pub const NodeCryptoAsync = struct {
         defer Builtins.release(args);
         const buf_v = Builtins.arg(args, 0);
         if (!buf_v.isCol()) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView");
+            return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView",
+            );
         }
 
         const ViewInfo = struct { slice: []u8, elem_size: usize, elem_count: usize };
@@ -200,13 +208,21 @@ pub const NodeCryptoAsync = struct {
             },
             .typed_array => blk: {
                 const ta = buf_v.asCol().data.typed_array.?;
-                break :blk .{ .slice = ta.byteSlice(), .elem_size = TypedArrayObj.elemSize(ta.elem_kind), .elem_count = ta.len };
+                break :blk .{
+                    .slice = ta.byteSlice(),
+                    .elem_size = TypedArrayObj.elemSize(ta.elem_kind),
+                    .elem_count = ta.len,
+                };
             },
             .data_view => blk: {
                 const dv = buf_v.asCol().data.data_view.?;
                 break :blk .{ .slice = dv.slice(), .elem_size = 1, .elem_count = dv.byte_len };
             },
-            else => return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView"),
+            else => return NodeCrypto.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView",
+            ),
         };
         const off_v = Builtins.arg(args, 1);
         const offset: usize = if (off_v.isUndef()) 0 else NodeCrypto.parseRangeInt(
@@ -218,13 +234,16 @@ pub const NodeCryptoAsync = struct {
         ) orelse return .undef;
         const max_size = info.elem_count - offset;
         const size_v = Builtins.arg(args, 2);
-        const size: usize = if (size_v.isUndef()) max_size else NodeCrypto.parseRangeInt(
-            size_v,
-            0.0,
-            @floatFromInt(max_size),
-            "The \"size\" argument must be of type number",
-            "The value of \"size\" is out of range",
-        ) orelse return .undef;
+        const size: usize = if (size_v.isUndef())
+            max_size
+        else
+            NodeCrypto.parseRangeInt(
+                size_v,
+                0.0,
+                @floatFromInt(max_size),
+                "The \"size\" argument must be of type number",
+                "The value of \"size\" is out of range",
+            ) orelse return .undef;
         NodeCrypto.fillRandom(info.slice[offset * info.elem_size ..][0 .. size * info.elem_size]);
 
         return args[0].read();
@@ -275,7 +294,10 @@ pub const NodeCryptoAsync = struct {
             return .undef;
         }
         const pub_v = if (res.asCol().lookup("publicKey")) |s| s.read() else V.undef;
-        const priv_v = if (res.asCol().lookup("privateKey")) |s| s.read() else V.undef;
+        const priv_v = if (res.asCol().lookup("privateKey")) |s|
+            s.read()
+        else
+            V.undef;
         res.drop();
         Microtasks.enqueue(.{ .callback = Callable.make(callCb2, 0, 0, &.{ cb_owned, pub_v, priv_v }) });
         return .undef;
@@ -321,7 +343,11 @@ pub const NodeCryptoAsync = struct {
 
     fn parseArgon2Mode(v: V) ?std.crypto.pwhash.argon2.Mode {
         if (!v.isStr()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"algorithm\" argument must be of type string");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"algorithm\" argument must be of type string",
+            );
             return null;
         }
         const s = v.asStr().bytes;
@@ -334,16 +360,28 @@ pub const NodeCryptoAsync = struct {
 
     fn parseArgon2U32(obj: *Collection, key: []const u8, min_val: f64, max_val: f64) ?u32 {
         const slot = obj.lookup(key) orelse {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Missing required Argon2 integer parameter");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "Missing required Argon2 integer parameter",
+            );
             return null;
         };
         if (!slot.*.isNum()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Argon2 parameter must be of type number");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "Argon2 parameter must be of type number",
+            );
             return null;
         }
         const x = slot.asNum();
         if (!std.math.isFinite(x) or @trunc(x) != x or x < min_val or x > max_val) {
-            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Argon2 parameter is out of range");
+            _ = RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "Argon2 parameter is out of range",
+            );
             return null;
         }
         return @intFromFloat(x);
@@ -354,11 +392,18 @@ pub const NodeCryptoAsync = struct {
         const slot = obj.lookup(key) orelse return null;
         if (slot.*.isUndef()) return null;
         const bytes = extractBytesOrStr(slot.*) orelse {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Argon2 optional parameter must be a string or buffer");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "Argon2 optional parameter must be a string or buffer",
+            );
             ok.* = false;
             return null;
         };
-        return if (bytes.len > 0) bytes else null;
+        if (bytes.len > 0) {
+            return bytes;
+        }
+        return null;
     }
 
     fn argon2Sync(args: []const V) V {
@@ -366,20 +411,44 @@ pub const NodeCryptoAsync = struct {
         const mode = parseArgon2Mode(Builtins.arg(args, 0)) orelse return .undef;
         const params_v = Builtins.arg(args, 1);
         if (!params_v.isCol() or params_v.asCol().kind != .object) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters\" argument must be of type object");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"parameters\" argument must be of type object",
+            );
         }
         const obj = params_v.asCol();
         const msg_slot = obj.lookup("message") orelse
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters.message\" property must be a string or buffer");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"parameters.message\" property must be a string or buffer",
+            );
         const msg = extractBytesOrStr(msg_slot.*) orelse
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters.message\" property must be a string or buffer");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"parameters.message\" property must be a string or buffer",
+            );
         const nonce_slot = obj.lookup("nonce") orelse
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters.nonce\" property must be a string or buffer");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"parameters.nonce\" property must be a string or buffer",
+            );
         const nonce = extractBytesOrStr(nonce_slot.*) orelse
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters.nonce\" property must be a string or buffer");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"parameters.nonce\" property must be a string or buffer",
+            );
 
         if (nonce.len < 8) {
-            return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The \"parameters.nonce\" length must be at least 8 bytes");
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The \"parameters.nonce\" length must be at least 8 bytes",
+            );
         }
         var ok = true;
         const secret = parseArgon2OptBytes(obj, "secret", &ok);

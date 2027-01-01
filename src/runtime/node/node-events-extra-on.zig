@@ -29,29 +29,59 @@ var pending: ?V = null;
 
 pub const NodeEventsExtraOn = struct {
     const OnSignalOpt = NodeEventsExtra.OnSignalOpt;
+
     const errArg = NodeEventsExtra.errArg;
     pub fn parseOnSignal(opts: V) OnSignalOpt {
         if (opts.isUndef() or opts.isNil()) return .none;
+
         if (!opts.isCol() or opts.asCol().kind != .object)
             return .{ .invalid = "The \"options\" argument must be of type object" };
+
         const sig_slot = opts.asCol().lookup("signal") orelse return .none;
+
         if (sig_slot.*.isUndef() or sig_slot.*.isNil()) return .none;
+
         if (!sig_slot.*.isCol() or sig_slot.asCol().kind != .abort_signal)
             return .{ .invalid = "The \"options.signal\" property must be an instance of AbortSignal" };
+
         return .{ .signal = sig_slot.asCol() };
     }
 
     pub fn makeAbortErr(reason: V) V {
         const err_v = if (!reason.isUndef())
-            Collection.make(false, &.{ str("name"), str("AbortError"), str("message"), str("The operation was aborted"), str("code"), str("ABORT_ERR"), str("cause"), reason })
+            Collection.make(
+                false,
+                &.{
+                    str("name"),
+                    str("AbortError"),
+                    str("message"),
+                    str("The operation was aborted"),
+                    str("code"),
+                    str("ABORT_ERR"),
+                    str("cause"),
+                    reason,
+                },
+            )
         else
-            Collection.make(false, &.{ str("name"), str("AbortError"), str("message"), str("The operation was aborted"), str("code"), str("ABORT_ERR") });
+            Collection.make(
+                false,
+                &.{
+                    str("name"),
+                    str("AbortError"),
+                    str("message"),
+                    str("The operation was aborted"),
+                    str("code"),
+                    str("ABORT_ERR"),
+                },
+            );
         err_v.asCol().is_error = true;
+
         return err_v;
     }
 
     pub fn selfAsyncIterThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
+
         return frame.receiver.read();
     }
 
@@ -223,17 +253,49 @@ pub const NodeEventsExtraOn = struct {
         return AsyncIterOps.rejectedPromise(Builtins.arg(frame.args, 0).read());
     }
 
-    pub fn makeOnMethod(func: *const fn (Frame) V, arity: usize, st: V, emitter: V, ev_val: V, on_event: V, on_err: V, sig_v: V, on_abort: V) V {
-        return Callable.make(func, arity, 0, &.{ st.read(), emitter.read(), ev_val.read(), on_event.read(), on_err.read(), sig_v.read(), on_abort.read() });
+    pub fn makeOnMethod(
+        func: *const fn (Frame) V,
+        arity: usize,
+        st: V,
+        emitter: V,
+        ev_val: V,
+        on_event: V,
+        on_err: V,
+        sig_v: V,
+        on_abort: V,
+    ) V {
+        return Callable.make(
+            func,
+            arity,
+            0,
+            &.{
+                st.read(),
+                emitter.read(),
+                ev_val.read(),
+                on_event.read(),
+                on_err.read(),
+                sig_v.read(),
+                on_abort.read(),
+            },
+        );
     }
 
     pub fn makeOnIterObj(next_fn: V, ret_fn: V, throw_fn: V) V {
         if (comptime feat.symbol) {
-            const sym = SymbolRuntime.makeWellKnown(SymbolRuntime.ASYNC_ITERATOR_ID, "Symbol.asyncIterator");
+            const sym = SymbolRuntime.makeWellKnown(
+                SymbolRuntime.ASYNC_ITERATOR_ID,
+                "Symbol.asyncIterator",
+            );
             const self_fn = Callable.make(selfAsyncIterThunk, 0, 0, &.{});
-            return Collection.make(false, &.{ str("next"), next_fn, str("return"), ret_fn, str("throw"), throw_fn, sym, self_fn });
+            return Collection.make(
+                false,
+                &.{ str("next"), next_fn, str("return"), ret_fn, str("throw"), throw_fn, sym, self_fn },
+            );
         }
-        return Collection.make(false, &.{ str("next"), next_fn, str("return"), ret_fn, str("throw"), throw_fn });
+        return Collection.make(
+            false,
+            &.{ str("next"), next_fn, str("return"), ret_fn, str("throw"), throw_fn },
+        );
     }
 
     pub fn onAsync(args: []const V) V {
@@ -245,7 +307,8 @@ pub const NodeEventsExtraOn = struct {
             defer Builtins.release(args);
             const tv = Builtins.arg(args, 0);
             const ee_col = NodeEvents.unwrapEmitterCol(tv);
-            const is_target = tv.isCol() and (tv.asCol().kind == .event_target or tv.asCol().kind == .abort_signal);
+            const is_target = tv.isCol() and (tv.asCol().kind == .event_target or
+                tv.asCol().kind == .abort_signal);
             if (ee_col == null and !is_target)
                 return errArg("The \"emitter\" argument must be an instance of EventEmitter or EventTarget");
             var sig_col: ?*Collection = null;
@@ -260,7 +323,16 @@ pub const NodeEventsExtraOn = struct {
                 },
                 .invalid => |msg| return errArg(msg),
             }
-            const st = Collection.make(true, &.{ Collection.make(true, &.{}), Collection.make(true, &.{}), boolean(false), .undef, boolean(false) });
+            const st = Collection.make(
+                true,
+                &.{
+                    Collection.make(true, &.{}),
+                    Collection.make(true, &.{}),
+                    boolean(false),
+                    .undef,
+                    boolean(false),
+                },
+            );
             defer st.drop();
             const on_event = Callable.make(onEventThunk, 0, 0, &.{st.read()});
             defer on_event.drop();
@@ -285,7 +357,15 @@ pub const NodeEventsExtraOn = struct {
                         on_err = Callable.make(onErrThunk, 1, 0, &.{st.read()});
                         ee.addListener(tv, target_col, key, on_event, false, false, pid);
                         if (pending == null) {
-                            ee.addListener(tv, target_col, EventKey.strRef("error"), on_err, true, false, pid);
+                            ee.addListener(
+                                tv,
+                                target_col,
+                                EventKey.strRef("error"),
+                                on_err,
+                                true,
+                                false,
+                                pid,
+                            );
                         }
                     }
                     if (pending != null) {
@@ -297,7 +377,11 @@ pub const NodeEventsExtraOn = struct {
                     const ev_name = RtHelpers.toWebString(Builtins.arg(args, 1));
                     defer allocator.free(ev_name);
                     ev_val = RtHelpers.makeStr(ev_name);
-                    if (target_col.kind == .event_target) target_col.data.event_target.?.addEntry(target_col, ev_name, on_event, false) else target_col.data.abort_signal.?.addListener(target_col, ev_name, on_event, false);
+                    if (target_col.kind == .event_target) {
+                        target_col.data.event_target.?.addEntry(target_col, ev_name, on_event, false);
+                    } else {
+                        target_col.data.abort_signal.?.addListener(target_col, ev_name, on_event, false);
+                    }
                 },
                 else => unreachable,
             }
@@ -307,8 +391,28 @@ pub const NodeEventsExtraOn = struct {
             }
             const sig_v: V = if (sig_col) |sc| V.makeCol(sc) else .undef;
             const next_fn = makeOnMethod(onNextThunk, 0, st, tv, ev_val, on_event, on_err, sig_v, on_abort);
-            const ret_fn = makeOnMethod(onReturnThunk, 1, st, tv, ev_val, on_event, on_err, sig_v, on_abort);
-            const throw_fn = makeOnMethod(onThrowThunk, 1, st, tv, ev_val, on_event, on_err, sig_v, on_abort);
+            const ret_fn = makeOnMethod(
+                onReturnThunk,
+                1,
+                st,
+                tv,
+                ev_val,
+                on_event,
+                on_err,
+                sig_v,
+                on_abort,
+            );
+            const throw_fn = makeOnMethod(
+                onThrowThunk,
+                1,
+                st,
+                tv,
+                ev_val,
+                on_event,
+                on_err,
+                sig_v,
+                on_abort,
+            );
             return makeOnIterObj(next_fn, ret_fn, throw_fn);
         }
     }
@@ -342,7 +446,10 @@ pub const NodeEventsExtraOn = struct {
             fn run(frame: Frame) V {
                 defer Builtins.release(frame.args);
                 const ee_col = ensureEmitterCol(frame.receiver) orelse
-                    return Flow.throwError("TypeError", "EventEmitter method called on incompatible receiver");
+                    return Flow.throwError(
+                        "TypeError",
+                        "EventEmitter method called on incompatible receiver",
+                    );
                 return NodeEvents.emitterSubMethod(name, frame.receiver, V.makeCol(ee_col), frame.args);
             }
         };

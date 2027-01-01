@@ -50,10 +50,13 @@ pub const RegexCacheMeta = struct {
                     (cls.not_space and !RegexAscii.isSpaceByte(b));
                 if (!hit) {
                     const alt: ?u32 = if (ignore_case) RegexVm.altFold(cp) else null;
-                    for (cls.ranges) |r| if ((cp >= r.lo and cp <= r.hi) or (alt != null and alt.? >= r.lo and alt.? <= r.hi)) {
-                        hit = true;
-                        break;
-                    };
+                    for (cls.ranges) |r| {
+                        const hit_alt = alt != null and alt.? >= r.lo and alt.? <= r.hi;
+                        if ((cp >= r.lo and cp <= r.hi) or hit_alt) {
+                            hit = true;
+                            break;
+                        }
+                    }
                 }
 
                 if (cls.negated) hit = !hit;
@@ -66,7 +69,9 @@ pub const RegexCacheMeta = struct {
     }
 
     fn prepareFastAlt(obj: *RegexObject) void {
-        if (obj.flags.ignore_case or obj.flags.isUnicode() or obj.capture_count != 0 or obj.classes.len != 1) {
+        if (obj.flags.ignore_case or obj.flags.isUnicode() or
+            obj.capture_count != 0 or obj.classes.len != 1)
+        {
             return;
         }
 
@@ -284,9 +289,17 @@ pub const RegexCacheMeta = struct {
         }
 
         if (min_len >= 4 and @popCount(std.mem.readInt(u32, &m, .little)) >= 8) {
-            meta.* = .{ .qc_len = 4, .qc_mask = std.mem.readInt(u32, &m, .little), .qc_val = std.mem.readInt(u32, &v, .little) };
+            meta.* = .{
+                .qc_len = 4,
+                .qc_mask = std.mem.readInt(u32, &m, .little),
+                .qc_val = std.mem.readInt(u32, &v, .little),
+            };
         } else if (min_len >= 2 and @popCount(std.mem.readInt(u16, m[0..2], .little)) >= 6) {
-            meta.* = .{ .qc_len = 2, .qc_mask = std.mem.readInt(u16, m[0..2], .little), .qc_val = std.mem.readInt(u16, v[0..2], .little) };
+            meta.* = .{
+                .qc_len = 2,
+                .qc_mask = std.mem.readInt(u16, m[0..2], .little),
+                .qc_val = std.mem.readInt(u16, v[0..2], .little),
+            };
         }
     }
 
@@ -311,7 +324,8 @@ pub const RegexCacheMeta = struct {
                     const ab: u8 = @intCast(ch);
                     meta.anchor_off = @intCast(r.min + extra);
                     meta.anchor_byte = ab;
-                    meta.anchor_ic = obj.flags.ignore_case and ((ab >= 'a' and ab <= 'z') or (ab >= 'A' and ab <= 'Z'));
+                    const is_alpha = (ab >= 'a' and ab <= 'z') or (ab >= 'A' and ab <= 'Z');
+                    meta.anchor_ic = obj.flags.ignore_case and is_alpha;
                     if (extra == 0) {
                         meta.has_back_walk = true;
                         meta.lead_rep_cls = rep_mask;

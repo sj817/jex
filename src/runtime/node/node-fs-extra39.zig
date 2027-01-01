@@ -39,8 +39,21 @@ pub const NodeFs39 = struct {
 
         extern "kernel32" fn GetLastError() callconv(.winapi) u32;
         extern "kernel32" fn CloseHandle(hObject: *anyopaque) callconv(.winapi) i32;
-        extern "kernel32" fn CreateFileW(lpFileName: [*:0]const u16, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: ?*anyopaque, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: ?*anyopaque) callconv(.winapi) *anyopaque;
-        extern "kernel32" fn SetFileTime(hFile: *anyopaque, lpCreationTime: ?*const FILETIME, lpLastAccessTime: ?*const FILETIME, lpLastWriteTime: ?*const FILETIME) callconv(.winapi) i32;
+        extern "kernel32" fn CreateFileW(
+            lpFileName: [*:0]const u16,
+            dwDesiredAccess: u32,
+            dwShareMode: u32,
+            lpSecurityAttributes: ?*anyopaque,
+            dwCreationDisposition: u32,
+            dwFlagsAndAttributes: u32,
+            hTemplateFile: ?*anyopaque,
+        ) callconv(.winapi) *anyopaque;
+        extern "kernel32" fn SetFileTime(
+            hFile: *anyopaque,
+            lpCreationTime: ?*const FILETIME,
+            lpLastAccessTime: ?*const FILETIME,
+            lpLastWriteTime: ?*const FILETIME,
+        ) callconv(.winapi) i32;
     } else struct {};
 
     fn parseId(v: V, comptime name: []const u8) ?u32 {
@@ -60,7 +73,12 @@ pub const NodeFs39 = struct {
         const frac_100ns: i128 = @intFromFloat(@round((sec - fl) * 10_000_000.0));
         const epoch_offset: i128 = 116_444_736_000_000_000;
         const ticks_i = whole * 10_000_000 + frac_100ns + epoch_offset;
-        const ticks: u64 = if (ticks_i <= 0) 0 else @intCast(@min(ticks_i, std.math.maxInt(u64)));
+        const ticks: u64 = if_blk_1: {
+            if (ticks_i <= 0) {
+                break :if_blk_1 0;
+            }
+            break :if_blk_1 @intCast(@min(ticks_i, std.math.maxInt(u64)));
+        };
         return .{
             .dwLowDateTime = @truncate(ticks),
             .dwHighDateTime = @truncate(ticks >> 32),
@@ -76,7 +94,10 @@ pub const NodeFs39 = struct {
             _ = .{ ent, mode };
             return .undef;
         } else {
-            ent.file.setPermissions(global_io, std.Io.File.Permissions.fromMode(@intCast(mode & 0o7777))) catch |err|
+            ent.file.setPermissions(
+                global_io,
+                std.Io.File.Permissions.fromMode(@intCast(mode & 0o7777)),
+            ) catch |err|
                 return NodeFs.throwFsError(err, "fchmod", "");
             return .undef;
         }
@@ -183,9 +204,17 @@ pub const NodeFs39 = struct {
             return lutimesWin(path, atime_sec, mtime_sec);
         } else {
             if (st.kind == .sym_link) return .undef;
-            const file = std.Io.Dir.cwd().openFile(global_io, path, .{ .mode = .read_write }) catch |err| blk: {
+            const file = std.Io.Dir.cwd().openFile(
+                global_io,
+                path,
+                .{ .mode = .read_write },
+            ) catch |err| blk: {
                 if (err == error.IsDir) {
-                    break :blk std.Io.Dir.cwd().openFile(global_io, path, .{ .mode = .read_only }) catch |e2|
+                    break :blk std.Io.Dir.cwd().openFile(
+                        global_io,
+                        path,
+                        .{ .mode = .read_only },
+                    ) catch |e2|
                         return NodeFs.throwFsError(e2, "lutime", path);
                 }
                 return NodeFs.throwFsError(err, "lutime", path);
@@ -300,7 +329,12 @@ pub const NodeFs39 = struct {
             const cloned = NodeFsCb.cloneSlice(parts.prefix);
             defer allocator.free(cloned);
             const exists_v = NodeFs.existsSync(cloned);
-            Microtasks.enqueue(.{ .callback = Callable.make(NodeFsCb.cbThunk, 0, 0, &.{ parts.cb.read(), exists_v }) });
+            Microtasks.enqueue(.{ .callback = Callable.make(
+                NodeFsCb.cbThunk,
+                0,
+                0,
+                &.{ parts.cb.read(), exists_v },
+            ) });
             return .undef;
         }
     }

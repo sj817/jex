@@ -74,7 +74,13 @@ pub const AbortSignalObj = struct {
         return false;
     }
 
-    fn addListener(self: *AbortSignalObj, owner: *Collection, ev_type: []const u8, listener: V, once_flag: bool) void {
+    fn addListener(
+        self: *AbortSignalObj,
+        owner: *Collection,
+        ev_type: []const u8,
+        listener: V,
+        once_flag: bool,
+    ) void {
         if (self.aborted or !std.mem.eql(u8, ev_type, "abort")) return;
         for (self.listeners.items) |item| {
             if (std.mem.eql(u8, item.ev_type, ev_type) and V.same(item.listener, listener)) {
@@ -120,7 +126,12 @@ pub const AbortSignalObj = struct {
         }
     }
 
-    fn collectAndMark(self: *AbortSignalObj, sig_col: *Collection, reason_val: V, order: *std.ArrayList(*Collection)) void {
+    fn collectAndMark(
+        self: *AbortSignalObj,
+        sig_col: *Collection,
+        reason_val: V,
+        order: *std.ArrayList(*Collection),
+    ) void {
         if (self.aborted) {
             reason_val.drop();
             return;
@@ -155,7 +166,10 @@ pub const AbortSignalObj = struct {
             return;
         }
 
-        const reason_val = if (reason_opt) |r| r else RtHelpers.makeDomError("AbortError", "This operation was aborted", 20);
+        const reason_val = if (reason_opt) |r|
+            r
+        else
+            RtHelpers.makeDomError("AbortError", "This operation was aborted", 20);
         var order: std.ArrayList(*Collection) = .empty;
         defer {
             for (order.items) |col| col.drop();
@@ -220,7 +234,10 @@ pub const AbortBuiltin = struct {
     fn controllerMethod(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime eq(u8, name, "abort")) {
             const c = base.asCol().data.abort_controller.?;
-            const reason_opt: ?V = if (args.len > 0 and !args[0].isUndef()) args[0].read() else null;
+            const reason_opt: ?V = if (args.len > 0 and !args[0].isUndef())
+                args[0].read()
+            else
+                null;
             c.signal_col.data.abort_signal.?.triggerAbort(c.signal_col, reason_opt);
             return .undef;
         }
@@ -260,7 +277,10 @@ pub const AbortBuiltin = struct {
 
         const ms = NumberBuiltin.toNumber(args[0]);
         if (!std.math.isFinite(ms) or ms < 0) {
-            return Flow.throwError("RangeError", "AbortSignal.timeout delay must be a non-negative finite number");
+            return Flow.throwError(
+                "RangeError",
+                "AbortSignal.timeout delay must be a non-negative finite number",
+            );
         }
 
         const sig_v = Collection.makeAbortSignal(AbortSignalObj.create());
@@ -273,7 +293,10 @@ pub const AbortBuiltin = struct {
         if (!use_arc) fail("AbortSignal.any requires ARC");
         defer Builtins.release(args);
         if (args.len < 1 or !Iterator.canIterate(args[0])) {
-            return Flow.throwError("TypeError", "AbortSignal.any requires an iterable of AbortSignal objects");
+            return Flow.throwError(
+                "TypeError",
+                "AbortSignal.any requires an iterable of AbortSignal objects",
+            );
         }
 
         var sources: std.ArrayList(*Collection) = .empty;
@@ -308,7 +331,10 @@ pub const AbortBuiltin = struct {
         for (sources.items) |src_col| {
             const src_sig = src_col.data.abort_signal.?;
             if (std.mem.indexOfScalar(*Collection, src_sig.dependents.items, composite_col) == null) {
-                src_sig.dependents.append(allocator, composite_col.read().asCol()) catch @panic("out of memory");
+                src_sig.dependents.append(
+                    allocator,
+                    composite_col.read().asCol(),
+                ) catch @panic("out of memory");
             }
         }
 
@@ -318,7 +344,11 @@ pub const AbortBuiltin = struct {
     fn signalGetProperty(s: *const AbortSignalObj, name: []const u8) V {
         if (eq(u8, name, "aborted")) return boolean(s.aborted);
         if (eq(u8, name, "reason")) return s.reason.read();
-        if (eq(u8, name, "throwIfAborted") or eq(u8, name, "addEventListener") or eq(u8, name, "removeEventListener")) {
+        if (eq(u8, name, "throwIfAborted") or eq(u8, name, "addEventListener") or eq(
+            u8,
+            name,
+            "removeEventListener",
+        )) {
             fail("AbortSignal methods require direct calls");
         }
 
@@ -335,7 +365,10 @@ pub const AbortBuiltin = struct {
         if (comptime eq(u8, name, "addEventListener")) {
             if (!use_arc) fail("AbortSignal.addEventListener requires ARC");
             if (args.len < 2) {
-                return Flow.throwError("TypeError", "AbortSignal.addEventListener requires at least 2 arguments");
+                return Flow.throwError(
+                    "TypeError",
+                    "AbortSignal.addEventListener requires at least 2 arguments",
+                );
             }
 
             if (args[1].isNil() or args[1].isUndef()) return .undef;
@@ -353,7 +386,10 @@ pub const AbortBuiltin = struct {
 
         if (comptime eq(u8, name, "removeEventListener")) {
             if (args.len < 2) {
-                return Flow.throwError("TypeError", "AbortSignal.removeEventListener requires at least 2 arguments");
+                return Flow.throwError(
+                    "TypeError",
+                    "AbortSignal.removeEventListener requires at least 2 arguments",
+                );
             }
 
             if (!args[1].isCall()) return .undef;
