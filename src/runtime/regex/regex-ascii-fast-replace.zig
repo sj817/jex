@@ -27,7 +27,7 @@ pub const RegexAsciiFastReplace = struct {
 
     inline fn sliceV(input_v: V, bytes: []const u8, start: usize, end: usize) V {
         if (start == 0 and end == bytes.len) return input_v.read();
-        if (input_v.isStr()) return String.sliceOf(input_v.asStr(), bytes[start..end]);
+        if (input_v.isStr()) return String.sliceAscii(input_v.asStr(), bytes[start..end]);
         return String.copy(bytes[start..end]);
     }
 

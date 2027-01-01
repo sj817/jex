@@ -261,12 +261,12 @@ pub const RegexCache = struct {
         col.items[0] = if (s0 == 0 and e0 == bytes.len)
             in_v.read()
         else
-            String.sliceOf(in_s, bytes[s0..e0]);
+            String.sliceAscii(in_s, bytes[s0..e0]);
         for (0..n) |i| {
             const cs = caps[(1 + i) * 2];
             const ce = caps[(1 + i) * 2 + 1];
             col.items[1 + i] = if (cs >= 0 and ce >= cs and @as(usize, @intCast(ce)) <= bytes.len)
-                String.sliceOf(in_s, bytes[@intCast(cs)..@intCast(ce)])
+                String.sliceAscii(in_s, bytes[@intCast(cs)..@intCast(ce)])
             else
                 .undef;
         }
@@ -300,7 +300,7 @@ pub const RegexCache = struct {
         } else if (s0 == 0 and e0 == bytes.len) {
             col.items[0] = in_v.read();
         } else {
-            col.items[0] = String.sliceOf(in_s, bytes[s0..e0]);
+            col.items[0] = String.sliceAscii(in_s, bytes[s0..e0]);
         }
         for (0..n) |i| {
             const k: u5 = @intCast(1 + i);
@@ -311,7 +311,7 @@ pub const RegexCache = struct {
             const cs = caps[(1 + i) * 2];
             const ce = caps[(1 + i) * 2 + 1];
             col.items[k] = if (cs >= 0 and ce >= cs and @as(usize, @intCast(ce)) <= bytes.len)
-                String.sliceOf(in_s, bytes[@intCast(cs)..@intCast(ce)])
+                String.sliceAscii(in_s, bytes[@intCast(cs)..@intCast(ce)])
             else
                 .undef;
         }

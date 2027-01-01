@@ -43,43 +43,8 @@ pub const RegexProps = struct {
         return true;
     }
 
-    fn appendPropRanges(name: []const u8, out: *std.ArrayList(CharRange)) bool {
-        for ([_][]const u8{ "sc=", "Script=", "scx=", "Script_Extensions=" }) |pfx| {
-            if (std.mem.startsWith(u8, name, pfx)) {
-                return appendScriptProp(name[pfx.len..], out);
-            }
-        }
-
-        const prop = if (std.mem.startsWith(u8, name, "gc="))
-            name[3..]
-        else if (std.mem.startsWith(u8, name, "General_Category="))
-            name[17..]
-        else
-            name;
-        const id_start: []const CharRange = &.{
-            .{ .lo = 'A', .hi = 'Z' },
-            .{ .lo = 'a', .hi = 'z' },
-            .{ .lo = 0x00AA, .hi = 0x00AA },
-            .{ .lo = 0x00B5, .hi = 0x00B5 },
-            .{ .lo = 0x00BA, .hi = 0x00BA },
-            .{ .lo = 0x00C0, .hi = 0x00D6 },
-            .{ .lo = 0x00D8, .hi = 0x00F6 },
-            .{ .lo = 0x00F8, .hi = 0x02C1 },
-            .{ .lo = 0x0370, .hi = 0x0377 },
-            .{ .lo = 0x0386, .hi = 0x03FF },
-            .{ .lo = 0x0400, .hi = 0x052F },
-            .{ .lo = 0x3041, .hi = 0x3096 },
-            .{ .lo = 0x30A1, .hi = 0x30FA },
-            .{ .lo = 0x4E00, .hi = 0x9FFF },
-            .{ .lo = 0xAC00, .hi = 0xD7A3 },
-        };
-        const id_extra: []const CharRange = &.{
-            .{ .lo = '0', .hi = '9' },
-            .{ .lo = '_', .hi = '_' },
-            .{ .lo = 0x0300, .hi = 0x036F },
-            .{ .lo = 0x200C, .hi = 0x200D },
-        };
-        const slices: []const CharRange = if (eq(u8, prop, "Any"))
+    fn appendCoreProp(prop: []const u8) ?[]const CharRange {
+        return if (eq(u8, prop, "Any"))
             &.{.{ .lo = 0x00, .hi = RegexSet.max_cp }}
         else if (eq(u8, prop, "ASCII"))
             &.{.{ .lo = 0x00, .hi = 0x7F }}
@@ -109,7 +74,12 @@ pub const RegexProps = struct {
         else if (eq(u8, prop, "N") or eq(u8, prop, "Number") or eq(u8, prop, "Nd") or
             eq(u8, prop, "Decimal_Number"))
             &.{.{ .lo = '0', .hi = '9' }}
-        else if (eq(u8, prop, "P") or eq(u8, prop, "Punctuation"))
+        else
+            null;
+    }
+
+    fn appendPunctProp(prop: []const u8) ?[]const CharRange {
+        return if (eq(u8, prop, "P") or eq(u8, prop, "Punctuation"))
             &.{
                 .{ .lo = 0x21, .hi = 0x23 },
                 .{ .lo = 0x25, .hi = 0x2A },
@@ -204,17 +174,67 @@ pub const RegexProps = struct {
                 .{ .lo = 0x2600, .hi = 0x27BF },
                 .{ .lo = 0x1F300, .hi = 0x1FAFF },
             }
-        else if (eq(u8, prop, "L") or eq(u8, prop, "Letter") or eq(u8, prop, "Alphabetic") or
+        else
+            null;
+    }
+
+    fn appendIdProp(prop: []const u8, out: *std.ArrayList(CharRange)) bool {
+        const id_start: []const CharRange = &.{
+            .{ .lo = 'A', .hi = 'Z' },
+            .{ .lo = 'a', .hi = 'z' },
+            .{ .lo = 0x00AA, .hi = 0x00AA },
+            .{ .lo = 0x00B5, .hi = 0x00B5 },
+            .{ .lo = 0x00BA, .hi = 0x00BA },
+            .{ .lo = 0x00C0, .hi = 0x00D6 },
+            .{ .lo = 0x00D8, .hi = 0x00F6 },
+            .{ .lo = 0x00F8, .hi = 0x02C1 },
+            .{ .lo = 0x0370, .hi = 0x0377 },
+            .{ .lo = 0x0386, .hi = 0x03FF },
+            .{ .lo = 0x0400, .hi = 0x052F },
+            .{ .lo = 0x3041, .hi = 0x3096 },
+            .{ .lo = 0x30A1, .hi = 0x30FA },
+            .{ .lo = 0x4E00, .hi = 0x9FFF },
+            .{ .lo = 0xAC00, .hi = 0xD7A3 },
+        };
+        const id_extra: []const CharRange = &.{
+            .{ .lo = '0', .hi = '9' },
+            .{ .lo = '_', .hi = '_' },
+            .{ .lo = 0x0300, .hi = 0x036F },
+            .{ .lo = 0x200C, .hi = 0x200D },
+        };
+        if (eq(u8, prop, "L") or eq(u8, prop, "Letter") or eq(u8, prop, "Alphabetic") or
             eq(u8, prop, "Alpha") or eq(u8, prop, "ID_Start") or eq(u8, prop, "IDS") or
             eq(u8, prop, "XID_Start"))
-            id_start
-        else if (eq(u8, prop, "ID_Continue") or eq(u8, prop, "IDC") or eq(u8, prop, "XID_Continue")) {
+        {
+            out.appendSlice(allocator, id_start) catch @panic("out of memory");
+            return true;
+        }
+        if (eq(u8, prop, "ID_Continue") or eq(u8, prop, "IDC") or eq(u8, prop, "XID_Continue")) {
             out.appendSlice(allocator, id_start) catch @panic("out of memory");
             out.appendSlice(allocator, id_extra) catch @panic("out of memory");
             return true;
-        } else return false;
-        out.appendSlice(allocator, slices) catch @panic("out of memory");
-        return true;
+        }
+        return false;
+    }
+
+    fn appendPropRanges(name: []const u8, out: *std.ArrayList(CharRange)) bool {
+        for ([_][]const u8{ "sc=", "Script=", "scx=", "Script_Extensions=" }) |pfx| {
+            if (std.mem.startsWith(u8, name, pfx)) {
+                return appendScriptProp(name[pfx.len..], out);
+            }
+        }
+
+        const prop = if (std.mem.startsWith(u8, name, "gc="))
+            name[3..]
+        else if (std.mem.startsWith(u8, name, "General_Category="))
+            name[17..]
+        else
+            name;
+        if (appendCoreProp(prop) orelse appendPunctProp(prop)) |slices| {
+            out.appendSlice(allocator, slices) catch @panic("out of memory");
+            return true;
+        }
+        return appendIdProp(prop, out);
     }
 
     fn appendStringProp(name: []const u8, out: *RegexSet.ClassSet, ignore_case: bool) bool {

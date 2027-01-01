@@ -22,7 +22,7 @@ pub const RegexAscii = struct {
     backward: bool = false,
 
     const max_steps: usize = 500_000;
-    const max_stack_caps: usize = 16;
+    const max_stack_caps: usize = 64;
     const max_stack_reps: usize = 8;
 
     inline fn canUse(re: *const RegexObject, bytes: []const u8) bool {

@@ -57,7 +57,7 @@ pub const RegexBuiltin = struct {
     inline fn sliceToV(input_v: V, units: []const u16, ascii: bool, start: usize, end: usize) V {
         if (start == 0 and end == units.len) return input_v.read();
         if (ascii) {
-            return String.sliceOf(input_v.asStr(), input_v.asStr().bytes[start..end]);
+            return String.sliceAscii(input_v.asStr(), input_v.asStr().bytes[start..end]);
         }
         return Builtins.fromUnits(units[start..end]);
     }

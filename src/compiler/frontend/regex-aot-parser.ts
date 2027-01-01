@@ -99,17 +99,22 @@ export class Parser {
     if (!hasQuant) {
       return { atom, min: 1, max: 1, greedy: true }
     }
-    if (atom.kind === 'anchor') {
+    if (atom.kind === 'anchor' || atom.kind === 'lookahead') {
       return null
     }
     if (atom.kind === 'group' && (min !== 0 || max !== 1)) {
-      return null
+      if (atom.capIndex !== 0 || max !== null || (min !== 0 && min !== 1)) {
+        return null
+      }
     }
 
     const greedy = (this.src[this.pos] ?? '') !== '?'
 
     if (!greedy) {
       this.pos++
+    }
+    if (atom.kind === 'group' && (min !== 0 || max !== 1) && !greedy) {
+      return null
     }
 
     return { atom, min, max, greedy }
@@ -216,7 +221,17 @@ export class Parser {
     let capIndex = 0
 
     if ((this.src[this.pos] ?? '') === '?') {
-      if (this.src[this.pos + 1] !== ':') {
+      const next = this.src[this.pos + 1]
+      if (next === '=' || next === '!') {
+        this.pos += 2
+        const laAlts = this.parseAlts(depth + 1)
+        if (!laAlts || (this.src[this.pos] ?? '') !== ')') {
+          return null
+        }
+        this.pos++
+        return { kind: 'lookahead', negative: next === '!', alts: laAlts }
+      }
+      if (next !== ':') {
         return null
       }
       this.pos += 2
@@ -329,7 +344,23 @@ export class Parser {
       return 0x08
     }
 
-    if ((ch >= '1' && ch <= '9') || 'ucpPk'.includes(ch)) {
+    if (ch === 'u') {
+      const h1 = hexVal(this.src.charCodeAt(this.pos + 1))
+      const h2 = hexVal(this.src.charCodeAt(this.pos + 2))
+      const h3 = hexVal(this.src.charCodeAt(this.pos + 3))
+      const h4 = hexVal(this.src.charCodeAt(this.pos + 4))
+      if (h1 < 0 || h2 < 0 || h3 < 0 || h4 < 0) {
+        return null
+      }
+      const val = (h1 << 12) | (h2 << 8) | (h3 << 4) | h4
+      if (val >= 0x80) {
+        return null
+      }
+      this.pos += 5
+      return val
+    }
+
+    if ((ch >= '1' && ch <= '9') || 'cpPk'.includes(ch)) {
       return null
     }
 

@@ -58,6 +58,10 @@ export function computeFollowSet(
       continue
     }
 
+    if (q.atom.kind === 'lookahead') {
+      return { mask: 0n, nullable: false, endAnchored: false, unknown: true }
+    }
+
     if (q.atom.kind === 'group') {
       let groupNullable = q.min === 0
       for (const sub of q.atom.alts) {
@@ -184,4 +188,108 @@ export function anchorCond(anchor: '^' | '$' | 'b' | 'B', flags: RegexAotFlags):
   const curr = '(pos < input.len and jex_re_aot_is_word(input[pos]))'
 
   return anchor === 'b' ? `(${prev} != ${curr})` : `(${prev} == ${curr})`
+}
+
+function simpleAltFirstMask(sub: RegexAotAlt, flags: RegexAotFlags): bigint | null {
+  let mask = 0n
+  let consumed = false
+  for (const q of sub) {
+    if (q.atom.kind === 'group' || q.atom.kind === 'lookahead' || q.atom.kind === 'anchor') {
+      return null
+    }
+    if (q.max === null) {
+      return null
+    }
+    const am = atomAsciiMask(q.atom, flags)
+    if (am === null) {
+      return null
+    }
+    mask |= am
+    if (q.min >= 1) {
+      consumed = true
+      break
+    }
+  }
+  return consumed && mask !== 0n ? mask : null
+}
+
+function isSimpleAltPossessive(sub: RegexAotAlt, flags: RegexAotFlags): boolean {
+  let minBytes = 0
+  for (let i = 0; i < sub.length; i++) {
+    const q = sub[i]
+    if (q.atom.kind === 'group' || q.atom.kind === 'lookahead' || q.atom.kind === 'anchor') {
+      return false
+    }
+    if (q.max === null || !q.greedy) {
+      return false
+    }
+    if (q.min < q.max) {
+      const am = atomAsciiMask(q.atom, flags)
+      if (am === null) {
+        return false
+      }
+      const fs = computeFollowSet(sub, i + 1, flags, 0)
+      if (fs.unknown || fs.nullable || (fs.mask & am) !== 0n) {
+        return false
+      }
+    }
+    minBytes += q.min
+  }
+  return minBytes >= 1
+}
+
+export function isPossessiveRepeatingGroup(
+  alt: RegexAotAlt,
+  idx: number,
+  flags: RegexAotFlags,
+): boolean {
+  const q = alt[idx]
+  if (q.atom.kind !== 'group' || q.atom.capIndex !== 0 || !q.greedy) {
+    return false
+  }
+  if (q.max !== null || (q.min !== 0 && q.min !== 1)) {
+    return false
+  }
+  let unionMask = 0n
+  for (const sub of q.atom.alts) {
+    if (!isSimpleAltPossessive(sub, flags)) {
+      return false
+    }
+    const fm = simpleAltFirstMask(sub, flags)
+    if (fm === null || (unionMask & fm) !== 0n) {
+      return false
+    }
+    unionMask |= fm
+  }
+  if (idx === alt.length - 1) {
+    return true
+  }
+  const fs = computeFollowSet(alt, idx + 1, flags, 0)
+  if (fs.unknown || (fs.mask & unionMask) !== 0n) {
+    return false
+  }
+  return !fs.nullable || fs.endAnchored
+}
+
+export function validateRepeatingGroups(alts: RegexAotAlt[], flags: RegexAotFlags): boolean {
+  for (const alt of alts) {
+    for (let i = 0; i < alt.length; i++) {
+      const q = alt[i]
+      if (q.atom.kind === 'group') {
+        if ((q.min !== 0 || q.max !== 1) && (q.min !== 1 || q.max !== 1)) {
+          if (!isPossessiveRepeatingGroup(alt, i, flags)) {
+            return false
+          }
+        }
+        if (!validateRepeatingGroups(q.atom.alts, flags)) {
+          return false
+        }
+      } else if (q.atom.kind === 'lookahead') {
+        if (!validateRepeatingGroups(q.atom.alts, flags)) {
+          return false
+        }
+      }
+    }
+  }
+  return true
 }

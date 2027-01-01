@@ -449,6 +449,11 @@ export function lowerRegexLitMemberCall(
     return emitRegexLitIR('search', argLit, [lowerExpr(env, c.object)])
   }
 
+  if (name === 'match' && n.arguments.length === 1 && !argLit.flags.includes('g')) {
+    env.state.control = env.state.exceptions = true
+    return emitRegexLitIR('exec', argLit, [lowerExpr(env, c.object)])
+  }
+
   if ((name === 'replace' || name === 'replaceAll') && n.arguments.length === 2) {
     if (name === 'replaceAll' && !argLit.flags.includes('g')) {
       return null

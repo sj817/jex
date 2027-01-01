@@ -24,12 +24,14 @@ import {
   getZigVersion,
   materializeBinary,
   pruneBinaryCache,
+  pruneGeneratorCache,
   storeBinaryInCache,
   touchCacheEntry,
   writeFileIfChanged,
   type ZigOptMode,
 } from './src/compiler/backend/build-cache.ts'
 import { ensureNativeDeps } from './src/compiler/backend/native-deps.ts'
+import { prepareRegexObjBuild, splitRegexAotUnit } from './src/compiler/backend/regex-obj-build.ts'
 import { type ResolvedTarget, resolveTarget } from './src/compiler/backend/targets.ts'
 import { compactGeneratedZig } from './src/compiler/backend/zig-compact.ts'
 import { lower } from './src/compiler/frontend/frontend.ts'
@@ -55,27 +57,21 @@ function clean() {
     throw Error('check active builds or leftover files in .jex/tmp before cleaning')
   }
 
-  for (const d of [cache, state]) {
+  const genRe = /^gen-[0-9a-f]{16}(?:.exe|.pdb)?$/
+  const binRe = /^[0-9a-f]{64}(?:.exe|.compiler_rt.dll)?$/
+  for (const [d, re] of [
+    [cache, genRe],
+    [state, genRe],
+    [binCache, binRe],
+  ] as const) {
     if (!existsSync(d)) {
       continue
     }
     for (const item of readdirSync(d, { withFileTypes: true })) {
-      if (!item.isFile() || !/^gen-[0-9a-f]{16}(?:.exe|.pdb)?$/.test(item.name)) {
+      if (!item.isFile() || !re.test(item.name)) {
         continue
       }
       const target = join(d, item.name)
-      bytes += statSync(target).size
-      unlinkSync(target)
-      files++
-    }
-  }
-
-  if (existsSync(binCache)) {
-    for (const item of readdirSync(binCache, { withFileTypes: true })) {
-      if (!item.isFile() || !/^[0-9a-f]{64}(?:.exe)?$/.test(item.name)) {
-        continue
-      }
-      const target = join(binCache, item.name)
       bytes += statSync(target).size
       unlinkSync(target)
       files++
@@ -192,6 +188,9 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
     }
   }
 
+  if (!hit) {
+    pruneGeneratorCache(cache)
+  }
   return { compiler, hit }
 }
 
@@ -216,21 +215,22 @@ async function buildNativeOutput(opts: {
 }): Promise<string> {
   const { work, zig, native, dst, target, features, dev, fast, stats, noCache } = opts
   const depLink = await ensureNativeDeps(cache, tmp, features, target)
-  let optMode: ZigOptMode = 'ReleaseSmall'
+  let optMode: ZigOptMode = fast ? 'ReleaseFast' : 'ReleaseSmall'
   if (dev) {
     optMode = 'Debug'
-  } else if (fast) {
-    optMode = 'ReleaseFast'
   }
   const strip = !dev
   const selfHosted =
     target.isNative && dev && depLink.libs.length === 0 && depLink.linkFlags.length === 0
   const mcpu = target.isNative && optMode === 'ReleaseFast' ? 'native' : undefined
-  const compacted = compactGeneratedZig(readFileSync(zig, 'utf8'))
-
+  const rawZig = readFileSync(zig, 'utf8')
+  const splitRe = !selfHosted ? splitRegexAotUnit(rawZig) : null
+  const compacted = compactGeneratedZig(splitRe ? splitRe.mainZig : rawZig)
+  const compactedRe = splitRe ? compactGeneratedZig(splitRe.regexZig) : undefined
+  const zigVer = getZigVersion()
   const cacheKey = computeBinaryCacheKey({
     target: target.triple,
-    zigVersion: getZigVersion(),
+    zigVersion: zigVer,
     optMode,
     strip,
     selfHosted,
@@ -238,7 +238,7 @@ async function buildNativeOutput(opts: {
     memoryStats: stats,
     extraLibs: depLink.libs,
     linkFlags: depLink.linkFlags,
-    zigSource: compacted,
+    zigSource: compactedRe ? `${compacted}\0re:\0${compactedRe}` : compacted,
   })
 
   const cachedBin = getBinaryCachePath(cache, cacheKey, target.suffix)
@@ -260,15 +260,31 @@ async function buildNativeOutput(opts: {
   }
 
   const compactZigPath = join(work, 'app-compact.zig')
+  const localCache = getZigLocalCacheDir(cache)
   writeFileIfChanged(compactZigPath, compacted)
+
+  const { mainInput, reObj, binStatusSuffix } = compactedRe
+    ? await prepareRegexObjBuild({
+        work,
+        cache,
+        localCache,
+        compactZigPath,
+        compactedRe,
+        target,
+        zigVersion: zigVer,
+        optMode,
+        mcpu,
+        noCache,
+      })
+    : { mainInput: compactZigPath, reObj: [] as string[], binStatusSuffix: '' }
   zigBuildExe(
-    compactZigPath,
+    mainInput,
     native,
     target,
     optMode,
-    depLink.libs,
+    [...reObj, ...depLink.libs],
     depLink.linkFlags,
-    getZigLocalCacheDir(cache),
+    localCache,
     strip,
     selfHosted,
     mcpu,
@@ -282,14 +298,14 @@ async function buildNativeOutput(opts: {
       materializeBinary(existsSync(cachedCrt) ? cachedCrt : nativeCrt, dstCrt)
     }
     pruneBinaryCache(cache, target.suffix)
-    return ', binary cache miss'
+    return `, binary cache miss${binStatusSuffix}`
   }
 
   copyFileSync(native, dst)
   if (needCrt && existsSync(nativeCrt)) {
     copyFileSync(nativeCrt, dstCrt)
   }
-  return ', binary cache bypass'
+  return `, binary cache bypass${binStatusSuffix}`
 }
 
 async function main([cmd, file, ...options]: string[]) {
@@ -304,15 +320,11 @@ async function main([cmd, file, ...options]: string[]) {
   const dev = options.includes('--dev')
   const noCache = options.includes('--no-cache')
   const builtinCompat = !options.includes('--no-builtin-compat')
-  const flags = new Set([
-    '--no-arc',
-    '--strict-acyclic',
-    '--memory-stats',
-    '--fast',
-    '--dev',
-    '--no-cache',
-    '--no-builtin-compat',
-  ])
+  const flags = new Set(
+    '--no-arc --strict-acyclic --memory-stats --fast --dev --no-cache --no-builtin-compat'.split(
+      ' ',
+    ),
+  )
   let targetSpec: string | undefined
   const rest: string[] = []
   for (let i = 0; i < options.length; i++) {
@@ -333,6 +345,7 @@ async function main([cmd, file, ...options]: string[]) {
     }
     rest.push(x)
   }
+
   const target = resolveTarget(targetSpec)
   if (cmd === 'run' && !target.isNative) {
     throw Error(
@@ -359,6 +372,7 @@ async function main([cmd, file, ...options]: string[]) {
   ) {
     throw Error('invalid arguments, see --help')
   }
+
   const isShebangEntry = (p: string): boolean => {
     if (extname(p) !== '' || !existsSync(p)) {
       return false

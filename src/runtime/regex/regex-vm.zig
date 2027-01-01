@@ -36,7 +36,7 @@ pub const RegexVm = struct {
     backward: bool = false,
 
     const max_steps: usize = 500_000;
-    const max_stack_caps: usize = 32;
+    const max_stack_caps: usize = 64;
     const max_stack_reps: usize = 8;
 
     const CapSave = struct {

@@ -1,4 +1,10 @@
-import { type RegexAotAlt, type RegexAotAtom, SPACE_MASK } from './regex-aot.ts'
+import {
+  type RegexAotAlt,
+  type RegexAotAtom,
+  type RegexAotCompiled,
+  SPACE_MASK,
+} from './regex-aot.ts'
+import { byteExpr, fmtHexU16, fmtHexU32, fmtHexU128 } from './regex-aot-possessive.ts'
 
 // Shared Zig runtime prelude and lookup-table emitter for AOT-compiled regexes.
 
@@ -118,7 +124,10 @@ function altsHaveWordBoundary(alts: RegexAotAlt[]): boolean {
       if (q.atom.kind === 'anchor' && (q.atom.anchor === 'b' || q.atom.anchor === 'B')) {
         return true
       }
-      if (q.atom.kind === 'group' && altsHaveWordBoundary(q.atom.alts)) {
+      if (
+        (q.atom.kind === 'group' || q.atom.kind === 'lookahead') &&
+        altsHaveWordBoundary(q.atom.alts)
+      ) {
         return true
       }
     }
@@ -134,7 +143,10 @@ function altsHaveMixedSpaceClass(alts: RegexAotAlt[]): boolean {
           return true
         }
       }
-      if (q.atom.kind === 'group' && altsHaveMixedSpaceClass(q.atom.alts)) {
+      if (
+        (q.atom.kind === 'group' || q.atom.kind === 'lookahead') &&
+        altsHaveMixedSpaceClass(q.atom.alts)
+      ) {
         return true
       }
     }
@@ -151,5 +163,161 @@ export function needsFullAsciiScan(
   return (
     mayCrossNonAscii &&
     (multiline || ignoreCase || altsHaveWordBoundary(alts) || altsHaveMixedSpaceClass(alts))
+  )
+}
+
+export function collectGroupCaps(alts: RegexAotAlt[], out: Set<number>): void {
+  for (const alt of alts) {
+    for (const q of alt) {
+      if (q.atom.kind === 'group') {
+        if (q.atom.capIndex > 0) {
+          out.add(q.atom.capIndex)
+        }
+        collectGroupCaps(q.atom.alts, out)
+      } else if (q.atom.kind === 'lookahead') {
+        collectGroupCaps(q.atom.alts, out)
+      }
+    }
+  }
+}
+
+function emitPrefixScan(compiled: RegexAotCompiled, out: string[]): void {
+  const p = compiled.prefix
+  if (p.kind === 'byte') {
+    const h = `std.mem.indexOfScalarPos(u8, input, start, ${byteExpr(p.byte)}) orelse return .missed;`
+    out.push(
+      `        const hit = ${h}`,
+      `        if (hit > max_start) return .missed;`,
+      `        start = hit;`,
+    )
+    return
+  }
+  let c: string | null = null
+  if (p.kind === 'u32') {
+    c = `(std.mem.readInt(u32, input[start..][0..4], .little) & ${fmtHexU32(p.mask)}) == ${fmtHexU32(p.val)}`
+  } else if (p.kind === 'u16') {
+    c = `(std.mem.readInt(u16, input[start..][0..2], .little) & ${fmtHexU16(p.mask)}) == ${fmtHexU16(p.val)}`
+  } else if (p.kind === 'class') {
+    c = `jex_re_aot_match_mask(input[start], ${fmtHexU128(p.mask)})`
+  }
+  if (c) {
+    out.push(
+      `        while (start <= max_start) : (start += 1) {`,
+      `            if (${c}) break;`,
+      `        }`,
+      `        if (start > max_start) return .missed;`,
+    )
+  }
+}
+
+export function emitRegexAotDriver(
+  compiled: RegexAotCompiled,
+  fullScan: boolean,
+  lazyUtf8: boolean,
+  out: string[],
+  sig: string,
+  call: string,
+  atCall: string,
+  loop: string,
+  hasK: boolean,
+): void {
+  if (compiled.anchoredStart && !compiled.parsedFlags.multiline && !fullScan && !lazyUtf8) {
+    const lenChk = compiled.minLen > 0 ? ` and input.len >= ${compiled.minLen}` : ''
+    out.push(sig)
+    if (hasK) {
+      out.push('    _ = known_ascii;')
+    }
+    out.push(
+      '    _ = anchored_only;',
+      `    return if (from == 0${lenChk} and ${atCall.replace('$S', '0')}) .matched else .missed;`,
+      '}',
+      '',
+    )
+    return
+  }
+  out.push(
+    sig,
+    `    if (from > input.len or input.len - from < ${compiled.minLen}) return .missed;`,
+  )
+  if (fullScan) {
+    out.push(
+      `    if (${hasK ? '!known_ascii and ' : ''}!jex_re_aot_is_ascii(input)) return .fallback_utf8;`,
+    )
+  } else if (hasK) {
+    out.push('    _ = known_ascii;')
+  }
+  if (compiled.anchoredStart) {
+    out.push(
+      '    _ = anchored_only;',
+      '    if (from != 0) return .missed;',
+      `    return ${call.replace('$S', '0')};`,
+      '}',
+      '',
+    )
+    return
+  }
+  out.push(
+    `    if (anchored_only) return ${call.replace('$S', 'from')};`,
+    `    const max_start: usize = input.len - ${compiled.minLen};`,
+    '    var start: usize = from;',
+    '    while (start <= max_start) : (start += 1) {',
+  )
+  emitPrefixScan(compiled, out)
+  out.push(loop, '    }', '    return .missed;', '}', '')
+}
+
+export function emitRegexAotAt(
+  out: string[],
+  lazyUtf8: boolean,
+  sig: string,
+  lines: string[],
+  chkCaps: boolean,
+): void {
+  out.push(sig)
+  if (!lines.some((l) => l.includes('input'))) {
+    out.push('    _ = input;')
+  }
+  if (chkCaps && !lines.some((l) => l.includes('caps'))) {
+    out.push('    _ = caps;')
+  }
+  out.push(...lines, lazyUtf8 ? '    return .missed;' : '    return false;', '}', '')
+}
+
+export function emitRegexAotPair(
+  compiled: RegexAotCompiled,
+  fullScan: boolean,
+  lazyUtf8: boolean,
+  out: string[],
+  base: string,
+  at: string,
+  extra: string,
+  arg: string,
+): void {
+  const atCall = `${at}(input, $S${arg})`
+  const call = lazyUtf8 ? atCall : `if (${atCall}) .matched else .missed`
+  const loop = lazyUtf8
+    ? `        const r = ${at}(input, start${arg}); if (r != .missed) return r;`
+    : `        if (${at}(input, start${arg})) return .matched;`
+  emitRegexAotDriver(
+    compiled,
+    fullScan,
+    lazyUtf8,
+    out,
+    `pub fn ${base}_ascii(input: []const u8, from: usize, anchored_only: bool${extra}, known_ascii: bool) RegexAotResult {`,
+    call,
+    atCall,
+    loop,
+    true,
+  )
+  emitRegexAotDriver(
+    compiled,
+    fullScan,
+    lazyUtf8,
+    out,
+    `pub fn ${base}(input: []const u8, from: usize, anchored_only: bool${extra}) RegexAotResult {`,
+    call,
+    atCall,
+    loop,
+    false,
   )
 }

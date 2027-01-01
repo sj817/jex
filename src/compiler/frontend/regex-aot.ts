@@ -1,4 +1,5 @@
 import { Parser } from './regex-aot-parser.ts'
+import { validateRepeatingGroups } from './regex-aot-possessive.ts'
 import {
   ALL_ASCII_MASK,
   DOT_MASK,
@@ -42,7 +43,7 @@ function parseFlags(flags: string): RegexAotFlags | null {
 function altMinLen(alt: RegexAotAlt): number {
   let len = 0
   for (const q of alt) {
-    if (q.atom.kind === 'anchor') {
+    if (q.atom.kind === 'anchor' || q.atom.kind === 'lookahead') {
       continue
     }
     if (q.atom.kind === 'group') {
@@ -79,7 +80,7 @@ function firstByteMask(alts: RegexAotAlt[], flags: RegexAotFlags): bigint | null
     let acc = 0n
     let found = false
     for (const q of alt) {
-      if (q.atom.kind === 'anchor') {
+      if (q.atom.kind === 'anchor' || q.atom.kind === 'lookahead') {
         continue
       }
       const am = atomMask(q.atom, flags)
@@ -153,7 +154,7 @@ function estimateExpansion(alts: RegexAotAlt[]): number {
   for (const alt of alts) {
     let paths = 1
     for (const q of alt) {
-      if (q.atom.kind === 'group') {
+      if (q.atom.kind === 'group' || q.atom.kind === 'lookahead') {
         paths *= estimateExpansion(q.atom.alts) + (q.min === 0 ? 1 : 0)
         if (paths > 128) {
           return 999
@@ -188,6 +189,9 @@ export function tryCompileRegexAot(pattern: string, flags: string): RegexAotComp
   const alts = parser.parseTop()
 
   if (!alts || estimateExpansion(alts) > 256) {
+    return null
+  }
+  if (!validateRepeatingGroups(alts, parsedFlags)) {
     return null
   }
 

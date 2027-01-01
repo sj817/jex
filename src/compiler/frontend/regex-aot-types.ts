@@ -18,6 +18,7 @@ export type RegexAotAtom =
   | { kind: 'dot' }
   | { kind: 'anchor'; anchor: RegexAotAnchor }
   | { kind: 'group'; capIndex: number; alts: RegexAotAlt[] }
+  | { kind: 'lookahead'; negative: boolean; alts: RegexAotAlt[] }
 
 export interface RegexAotQuant {
   atom: RegexAotAtom

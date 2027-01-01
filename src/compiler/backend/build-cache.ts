@@ -18,7 +18,8 @@ import { basename, join } from 'node:path'
 
 export type ZigOptMode = 'ReleaseSmall' | 'ReleaseFast' | 'Debug'
 
-export const DEFAULT_MAX_BIN_CACHE_ENTRIES = 128
+export const DEFAULT_MAX_BIN_CACHE_ENTRIES = 512
+export const DEFAULT_MAX_GEN_CACHE_ENTRIES = 8
 export const DEFAULT_MAX_STAGE_SLOTS = 24
 const STALE_SLOT_LOCK_MS = 5 * 60 * 1000
 
@@ -33,8 +34,17 @@ export function getZigVersion(): string {
   return cachedZigVersion
 }
 
+const fileHashCache = new Map<string, { size: number; mtimeMs: number; hash: string }>()
+
 export function hashFileContent(filePath: string): string {
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+  const st = statSync(filePath)
+  const cached = fileHashCache.get(filePath)
+  if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+    return cached.hash
+  }
+  const hash = createHash('sha256').update(readFileSync(filePath)).digest('hex')
+  fileHashCache.set(filePath, { size: st.size, mtimeMs: st.mtimeMs, hash })
+  return hash
 }
 
 export type BuildCacheKeyInput = {
@@ -76,6 +86,32 @@ export function computeBinaryCacheKey(input: BuildCacheKeyInput): string {
 
 export function getBinaryCachePath(cacheDir: string, key: string, suffix: string): string {
   return join(cacheDir, 'bin', `${key}${suffix}`)
+}
+
+export type ObjectCacheKeyInput = {
+  target: string
+  zigVersion: string
+  optMode: ZigOptMode
+  mcpu?: string
+  zigSource: string
+}
+
+export function computeObjectCacheKey(input: ObjectCacheKeyInput): string {
+  const h = createHash('sha256')
+  h.update(`jex-obj-v1\0target:${input.target}\0host:${process.platform}-${process.arch}\0`)
+  h.update(`zig:${input.zigVersion}\0opt:${input.optMode}\0`)
+  if (input.mcpu) {
+    h.update(`mcpu:${input.mcpu}\0`)
+  }
+  h.update('src:\0')
+  h.update(input.zigSource)
+  return h.digest('hex')
+}
+
+export function getObjectCachePath(cacheDir: string, key: string, ext: string): string {
+  const dir = join(cacheDir, 'obj')
+  mkdirSync(dir, { recursive: true })
+  return join(dir, `re-${key}${ext}`)
 }
 
 export function getZigLocalCacheDir(cacheDir: string): string {
@@ -168,9 +204,7 @@ export function acquireStageSlot(
       }
       try {
         writeFileSync(join(lockDir, 'owner.json'), ownerPayload)
-      } catch {
-        // Best-effort owner metadata.
-      }
+      } catch {}
       const dir = join(stageRoot, id)
       mkdirSync(dir, { recursive: true })
       return {
@@ -203,9 +237,7 @@ export function writeFileIfChanged(filePath: string, content: string): boolean {
     if (existsSync(filePath) && readFileSync(filePath, 'utf8') === content) {
       return false
     }
-  } catch {
-    // Fall through to rewrite.
-  }
+  } catch {}
   writeFileSync(filePath, content, 'utf8')
   return true
 }
@@ -214,9 +246,7 @@ export function touchCacheEntry(filePath: string): void {
   const now = new Date()
   try {
     utimesSync(filePath, now, now)
-  } catch {
-    // Best-effort LRU timestamp update.
-  }
+  } catch {}
 }
 
 export function materializeBinary(cachedPath: string, dstPath: string): void {
@@ -225,9 +255,7 @@ export function materializeBinary(cachedPath: string, dstPath: string): void {
     if (existsSync(tmpPath)) {
       unlinkSync(tmpPath)
     }
-  } catch {
-    // Ignore stale temp file cleanup failure.
-  }
+  } catch {}
   try {
     linkSync(cachedPath, tmpPath)
   } catch {
@@ -238,9 +266,7 @@ export function materializeBinary(cachedPath: string, dstPath: string): void {
   } catch {
     try {
       rmSync(tmpPath, { force: true })
-    } catch {
-      // Ignore cleanup failure.
-    }
+    } catch {}
     copyFileSync(cachedPath, dstPath)
   }
 }
@@ -263,9 +289,7 @@ export function storeBinaryInCache(stagedExe: string, cachePath: string): void {
     } finally {
       try {
         rmSync(tempTarget, { force: true })
-      } catch {
-        // Ignore cleanup failure.
-      }
+      } catch {}
     }
   }
 }
@@ -287,16 +311,15 @@ export function pruneBinaryCache(
     if (suffix && !item.name.endsWith(suffix)) {
       continue
     }
-    if (!/^[0-9a-f]{64}(?:.exe)?$/.test(item.name)) {
+    if (!/^[0-9a-f]{64}(?:\.exe)?$/.test(item.name)) {
       continue
     }
     const full = join(binDir, item.name)
     try {
       entries.push({ full, mtimeMs: statSync(full).mtimeMs })
-    } catch {
-      // File may have been removed concurrently.
-    }
+    } catch {}
   }
+
   if (entries.length <= maxEntries) {
     return 0
   }
@@ -307,13 +330,66 @@ export function pruneBinaryCache(
     try {
       unlinkSync(entries[i].full)
       removed++
-    } catch {
-      // Ignore concurrent deletion or busy file.
-    }
+      const crtPath = suffix
+        ? `${entries[i].full.slice(0, -suffix.length)}.compiler_rt.dll`
+        : `${entries[i].full}.compiler_rt.dll`
+      if (crtPath !== entries[i].full && existsSync(crtPath)) {
+        unlinkSync(crtPath)
+        removed++
+      }
+    } catch {}
   }
   return removed
 }
 
 export function writeCompactZig(zigPath: string, compacted: string): void {
   writeFileIfChanged(zigPath, compacted)
+}
+export function pruneGeneratorCache(
+  cacheDir: string,
+  keep: number = DEFAULT_MAX_GEN_CACHE_ENTRIES,
+): number {
+  if (!existsSync(cacheDir)) {
+    return 0
+  }
+  const re = /^gen-([0-9a-f]{16})(?:\.exe|\.pdb)?$/
+  const groups = new Map<string, { files: string[]; mtimeMs: number }>()
+  for (const item of readdirSync(cacheDir, { withFileTypes: true })) {
+    if (!item.isFile()) {
+      continue
+    }
+    const m = re.exec(item.name)
+    if (!m) {
+      continue
+    }
+    const full = join(cacheDir, item.name)
+    try {
+      const mt = statSync(full).mtimeMs
+      const g = groups.get(m[1])
+      if (g) {
+        g.files.push(full)
+        if (mt > g.mtimeMs) {
+          g.mtimeMs = mt
+        }
+      } else {
+        groups.set(m[1], { files: [full], mtimeMs: mt })
+      }
+    } catch {}
+  }
+
+  if (groups.size <= keep) {
+    return 0
+  }
+  const sorted = [...groups.values()].sort((a, b) => a.mtimeMs - b.mtimeMs)
+  const excess = sorted.length - keep
+  let removed = 0
+  for (let i = 0; i < excess; i++) {
+    for (const f of sorted[i].files) {
+      try {
+        unlinkSync(f)
+        removed++
+      } catch {}
+    }
+  }
+  return removed
 }

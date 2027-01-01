@@ -22,9 +22,9 @@ fn is(a: S, b: S) bool {
 pub fn emitRegexAot(out: *std.Io.Writer, ir: Json) WriteError!void {
     if (ir.object.get("regexAotZig")) |v| {
         if (v == .string and v.string.len > 0) {
-            try out.writeByte('\n');
-
+            try out.writeAll("\n// @jex-re-aot:begin\n");
             try out.writeAll(v.string);
+            try out.writeAll("\n// @jex-re-aot:end\n");
 
             return;
         }
@@ -179,6 +179,7 @@ pub fn tryEmitBorrowedExpr(e: anytype, op: S, args: []const Json, id: usize) Wri
             try e.put("))");
             return true;
         }
+
         if (e.isHeapBorrowable(args[1]) or isLiteralNode(args[1])) {
             try e.out.print("eq{d}: {{ const _e{d}: V = ", .{ id, id });
             try e.emit(args[0]);
@@ -190,6 +191,7 @@ pub fn tryEmitBorrowedExpr(e: anytype, op: S, args: []const Json, id: usize) Wri
             return true;
         }
     }
+
     return false;
 }
 
@@ -200,6 +202,7 @@ pub fn lookupClassCapHint(hints: []const Json, slot: i64) ?i64 {
             if (cap > 0 and cap <= 16) return cap;
         }
     }
+
     return null;
 }
 

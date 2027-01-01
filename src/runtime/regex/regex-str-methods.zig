@@ -70,25 +70,39 @@ pub const RegexStrMethods = struct {
             return RegexAsciiFast.split(base, bytes, re, limit);
         }
 
-        if (!re.flags.global) return null;
+        if (!re.flags.global) {
+            return RegexBuiltin.method("exec", args[0], &.{base});
+        }
         if (use_arc) re.last_index = 0.0;
         if (!re.flags.sticky and RegexPrefilter.findFirstStartByte(re, bytes, 0) == null) return V.nil;
+        var stack: [16]V = undefined;
+        var count: usize = 0;
         var res: ?V = null;
         var pos: usize = 0;
         while (pos <= bytes.len) {
             const sp = RegexAscii.testAt(re, bytes, pos, re.flags.sticky) orelse break;
-            if (res == null) res = Collection.make(true, &.{});
             const item = if (sp.start == 0 and sp.end == bytes.len)
                 base.read()
             else
                 String.sliceAscii(base.asStr(), bytes[sp.start..sp.end]);
-            res.?.asCol().pushItem(item);
+            if (res) |r| {
+                r.asCol().pushItem(item);
+            } else if (count < stack.len) {
+                stack[count] = item;
+                count += 1;
+            } else {
+                const col = Collection.make(true, stack[0..count]);
+                col.asCol().pushItem(item);
+                res = col;
+            }
             pos = if (sp.end == sp.start)
                 sp.end + 1
             else
                 sp.end;
         }
-        return res orelse V.nil;
+        if (res) |r| return r;
+        if (count == 0) return V.nil;
+        return Collection.make(true, stack[0..count]);
     }
 
     fn compileFromArg(arg: V, extra_flags: []const u8) ?*RegexObject {

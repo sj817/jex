@@ -4,31 +4,16 @@
 
 import type { RegexAotAlt, RegexAotAtom, RegexAotCompiled, RegexAotFlags } from './regex-aot.ts'
 
-import { isLazyUtf8Atom, needsFullAsciiScan } from './regex-aot-emit-runtime.ts'
 import {
-  anchorCond,
-  atomByteCond,
-  byteExpr,
-  fmtHexU16,
-  fmtHexU32,
-  fmtHexU128,
-  isPossessiveDisjoint,
-} from './regex-aot-possessive.ts'
+  collectGroupCaps,
+  emitRegexAotAt,
+  emitRegexAotPair,
+  isLazyUtf8Atom,
+  needsFullAsciiScan,
+} from './regex-aot-emit-runtime.ts'
+import { anchorCond, atomByteCond, isPossessiveDisjoint } from './regex-aot-possessive.ts'
 
 export { emitRegexAotLookup, emitRegexAotPrelude } from './regex-aot-emit-runtime.ts'
-
-function collectGroupCaps(alts: RegexAotAlt[], out: Set<number>): void {
-  for (const alt of alts) {
-    for (const q of alt) {
-      if (q.atom.kind === 'group') {
-        if (q.atom.capIndex > 0) {
-          out.add(q.atom.capIndex)
-        }
-        collectGroupCaps(q.atom.alts, out)
-      }
-    }
-  }
-}
 
 class ZigEmitter {
   private readonly flags: RegexAotFlags
@@ -36,6 +21,8 @@ class ZigEmitter {
   private readonly writeCaps: boolean
   private readonly lines: string[] = []
   private uid = 0
+  private curOkVar: string | null = null
+  private nonTailDepth = 0
 
   constructor(flags: RegexAotFlags, lazyUtf8: boolean, writeCaps = true) {
     this.flags = flags
@@ -57,6 +44,18 @@ class ZigEmitter {
   }
 
   getLines = () => this.lines
+
+  private emitCapRestore(
+    indent: number,
+    capList: number[],
+    sfx: (c: number) => [string, string],
+  ): void {
+    for (const c of capList) {
+      const [vs, ve] = sfx(c)
+      this.emit(indent, `caps[${c * 2}] = ${vs};`)
+      this.emit(indent, `caps[${c * 2 + 1}] = ${ve};`)
+    }
+  }
 
   emitTopAlts(alts: RegexAotAlt[], indent: number): void {
     for (const alt of alts) {
@@ -86,6 +85,11 @@ class ZigEmitter {
       this.emit(indent, `if (${anchorCond(q.atom.anchor, this.flags)}) {`)
       this.emitSeq(alt, idx + 1, indent + 1, onSuccess)
       this.emit(indent, '}')
+      return
+    }
+
+    if (q.atom.kind === 'lookahead') {
+      this.emitLookahead(alt, idx, indent, onSuccess)
       return
     }
 
@@ -160,9 +164,14 @@ class ZigEmitter {
       collectGroupCaps(group.alts, savedCaps)
     }
     const capList = [...savedCaps]
+    const isNonTail = idx < alt.length - 1
     for (const sub of group.alts) {
       const id = this.nextId()
-      this.emit(indent, '{')
+      if (this.curOkVar !== null) {
+        this.emit(indent, `if (!${this.curOkVar}) {`)
+      } else {
+        this.emit(indent, '{')
+      }
       const gsIdx = this.lines.length
       this.emit(indent + 1, `const gs_${id}: usize = pos;`)
       const savedStart = this.lines.length
@@ -170,13 +179,25 @@ class ZigEmitter {
         this.emit(indent + 1, `const os_${id}_${c}: isize = caps[${c * 2}];`)
         this.emit(indent + 1, `const oe_${id}_${c}: isize = caps[${c * 2 + 1}];`)
       }
+      if (isNonTail) {
+        this.nonTailDepth++
+      }
       this.emitSeq(sub, 0, indent + 1, () => {
         if (cap > 0) {
           this.emit(indent + 1, `caps[${cap * 2}] = @intCast(gs_${id});`)
           this.emit(indent + 1, `caps[${cap * 2 + 1}] = @intCast(pos);`)
         }
+        if (isNonTail) {
+          this.nonTailDepth--
+        }
         this.emitSeq(alt, idx + 1, indent + 1, onSuccess)
+        if (isNonTail) {
+          this.nonTailDepth++
+        }
       })
+      if (isNonTail) {
+        this.nonTailDepth--
+      }
       if (this.lastLineReturnsAt(indent + 1)) {
         this.lines.splice(savedStart, capList.length * 2)
         if (cap === 0) {
@@ -185,18 +206,110 @@ class ZigEmitter {
         this.emit(indent, '}')
         break
       }
-      for (const c of capList) {
-        this.emit(indent + 1, `caps[${c * 2}] = os_${id}_${c};`)
-        this.emit(indent + 1, `caps[${c * 2 + 1}] = oe_${id}_${c};`)
+      const rInd = this.curOkVar !== null ? indent + 2 : indent + 1
+      if (this.curOkVar !== null) {
+        this.emit(indent + 1, `if (!${this.curOkVar}) {`)
       }
-      this.emit(indent + 1, `pos = gs_${id};`)
+      this.emitCapRestore(rInd, capList, (c) => [`os_${id}_${c}`, `oe_${id}_${c}`])
+      this.emit(rInd, `pos = gs_${id};`)
+      if (this.curOkVar !== null) {
+        this.emit(indent + 1, '}')
+      }
       this.emit(indent, '}')
     }
+  }
+
+  private emitLookahead(
+    alt: RegexAotAlt,
+    idx: number,
+    indent: number,
+    onSuccess: () => void,
+  ): void {
+    const q = alt[idx]
+    if (q.atom.kind !== 'lookahead') {
+      return
+    }
+    const id = this.nextId()
+    const savedCaps = new Set<number>()
+    if (this.writeCaps) {
+      collectGroupCaps(q.atom.alts, savedCaps)
+    }
+    const capList = [...savedCaps]
+    this.emit(indent, '{')
+    this.emit(indent + 1, `const la_${id}_pos: usize = pos;`)
+    this.emit(indent + 1, `var la_${id}_ok: bool = false;`)
+    for (const c of capList) {
+      this.emit(indent + 1, `const la_${id}_s${c}: isize = caps[${c * 2}];`)
+      this.emit(indent + 1, `const la_${id}_e${c}: isize = caps[${c * 2 + 1}];`)
+    }
+    const prevOk = this.curOkVar
+    const prevNonTail = this.nonTailDepth
+    this.curOkVar = `la_${id}_ok`
+    this.nonTailDepth = 0
+    for (const sub of q.atom.alts) {
+      this.emit(indent + 1, `if (!la_${id}_ok) {`)
+      this.emit(indent + 2, `pos = la_${id}_pos;`)
+      this.emitSeq(sub, 0, indent + 2, () => this.emit(indent + 2, `la_${id}_ok = true;`))
+      if (capList.length > 0) {
+        this.emit(indent + 2, `if (!la_${id}_ok) {`)
+        this.emitCapRestore(indent + 3, capList, (c) => [`la_${id}_s${c}`, `la_${id}_e${c}`])
+        this.emit(indent + 2, '}')
+      }
+      this.emit(indent + 1, '}')
+    }
+    this.curOkVar = prevOk
+    this.nonTailDepth = prevNonTail
+    this.emit(indent + 1, `pos = la_${id}_pos;`)
+    if (q.atom.negative && capList.length > 0) {
+      this.emitCapRestore(indent + 1, capList, (c) => [`la_${id}_s${c}`, `la_${id}_e${c}`])
+    }
+    const okCond = q.atom.negative ? `!la_${id}_ok` : `la_${id}_ok`
+    this.emit(indent + 1, `if (${okCond}) {`)
+    this.emitSeq(alt, idx + 1, indent + 2, onSuccess)
+    this.emit(indent + 1, '}')
+    this.emit(indent, '}')
+  }
+
+  private emitRepeatingGroup(
+    alt: RegexAotAlt,
+    idx: number,
+    indent: number,
+    onSuccess: () => void,
+  ): void {
+    const q = alt[idx]
+    if (q.atom.kind !== 'group') {
+      return
+    }
+    const id = this.nextId()
+    this.emit(indent, `var rg_${id}_pos: usize = pos;`)
+    this.emit(indent, `var rg_${id}_cnt: usize = 0;`)
+    this.emit(indent, 'while (true) {')
+    this.emit(indent + 1, `var rg_${id}_adv: bool = false;`)
+    for (const sub of q.atom.alts) {
+      this.emit(indent + 1, `if (!rg_${id}_adv) {`)
+      this.emit(indent + 2, `pos = rg_${id}_pos;`)
+      this.emitSeq(sub, 0, indent + 2, () => {
+        this.emit(indent + 2, `rg_${id}_pos = pos;`)
+        this.emit(indent + 2, `rg_${id}_cnt += 1;`)
+        this.emit(indent + 2, `rg_${id}_adv = true;`)
+      })
+      this.emit(indent + 1, '}')
+    }
+    this.emit(indent + 1, `if (!rg_${id}_adv) break;`)
+    this.emit(indent, '}')
+    this.emit(indent, `pos = rg_${id}_pos;`)
+    this.emit(indent, `if (rg_${id}_cnt >= ${q.min}) {`)
+    this.emitSeq(alt, idx + 1, indent + 1, onSuccess)
+    this.emit(indent, '}')
   }
 
   private emitGroup(alt: RegexAotAlt, idx: number, indent: number, onSuccess: () => void): void {
     const q = alt[idx]
     if (q.atom.kind !== 'group') {
+      return
+    }
+    if (q.max === null) {
+      this.emitRepeatingGroup(alt, idx, indent, onSuccess)
       return
     }
     const isOpt = q.min === 0 && q.max === 1
@@ -221,7 +334,13 @@ class ZigEmitter {
     this.emitGroupAlts(q.atom, alt, idx, indent, onSuccess)
 
     if (isOpt) {
-      this.emitSeq(alt, idx + 1, indent, onSuccess)
+      if (this.curOkVar !== null) {
+        this.emit(indent, `if (!${this.curOkVar}) {`)
+        this.emitSeq(alt, idx + 1, indent + 1, onSuccess)
+        this.emit(indent, '}')
+      } else {
+        this.emitSeq(alt, idx + 1, indent, onSuccess)
+      }
     }
   }
 
@@ -235,7 +354,7 @@ class ZigEmitter {
     const id = this.nextId()
     const cond = atomByteCond(q.atom, `input[p_${id}]`, this.flags)
     const maxCond = q.max === null ? '' : ` and c_${id} < ${q.max}`
-    const isTail = idx === alt.length - 1
+    const isTail = idx === alt.length - 1 && this.nonTailDepth === 0
     this.emit(indent, `var p_${id}: usize = pos;`)
     this.emit(indent, `var c_${id}: usize = 0;`)
 
@@ -268,6 +387,9 @@ class ZigEmitter {
         this.emit(indent + 1, '}')
         this.emit(indent, '}')
         return
+      }
+      if (this.curOkVar !== null) {
+        this.emit(indent + 2, `if (${this.curOkVar}) break;`)
       }
       this.emit(indent + 2, `pos = sp_${id};`)
       this.emit(indent + 2, `if (c_${id} == ${q.min}) break;`)
@@ -312,6 +434,9 @@ class ZigEmitter {
       this.emit(indent, `}`)
       return
     }
+    if (this.curOkVar !== null) {
+      this.emit(indent + 2, `if (${this.curOkVar}) break;`)
+    }
     this.emit(indent + 2, `pos = sp_${id};`)
     const maxStop = q.max === null ? '' : ` or c_${id} >= ${q.max}`
     this.emit(indent + 2, `if (p_${id} >= input.len${maxStop}) break;`)
@@ -323,35 +448,6 @@ class ZigEmitter {
     this.emit(indent + 2, `c_${id} += 1;`)
     this.emit(indent + 1, `}`)
     this.emit(indent, `}`)
-  }
-}
-
-function emitPrefixScan(compiled: RegexAotCompiled, out: string[]): void {
-  const p = compiled.prefix
-  if (p.kind === 'byte') {
-    const h = `std.mem.indexOfScalarPos(u8, input, start, ${byteExpr(p.byte)}) orelse return .missed;`
-    out.push(
-      `        const hit = ${h}`,
-      `        if (hit > max_start) return .missed;`,
-      `        start = hit;`,
-    )
-    return
-  }
-  let c: string | null = null
-  if (p.kind === 'u32') {
-    c = `(std.mem.readInt(u32, input[start..][0..4], .little) & ${fmtHexU32(p.mask)}) == ${fmtHexU32(p.val)}`
-  } else if (p.kind === 'u16') {
-    c = `(std.mem.readInt(u16, input[start..][0..2], .little) & ${fmtHexU16(p.mask)}) == ${fmtHexU16(p.val)}`
-  } else if (p.kind === 'class') {
-    c = `jex_re_aot_match_mask(input[start], ${fmtHexU128(p.mask)})`
-  }
-  if (c) {
-    out.push(
-      `        while (start <= max_start) : (start += 1) {`,
-      `            if (${c}) break;`,
-      `        }`,
-      `        if (start > max_start) return .missed;`,
-    )
   }
 }
 
@@ -376,84 +472,11 @@ export function emitRegexAotZig(compiled: RegexAotCompiled, id: number): string 
   testEmitter.emitTopAlts(compiled.alts, 1)
   const testBody = testEmitter.getLines()
   const kw = 'fn'
-  const emitDrv = (sig: string, call: string, atCall: string, loop: string, hasK: boolean) => {
-    if (compiled.anchoredStart && !compiled.parsedFlags.multiline && !fullScan && !lazyUtf8) {
-      const lenChk = compiled.minLen > 0 ? ` and input.len >= ${compiled.minLen}` : ''
-      out.push(sig)
-      if (hasK) {
-        out.push(`    _ = known_ascii;`)
-      }
-      out.push(
-        `    _ = anchored_only;`,
-        `    return if (from == 0${lenChk} and ${atCall.replace('$S', '0')}) .matched else .missed;`,
-        `}`,
-        ``,
-      )
-      return
-    }
-    out.push(
-      sig,
-      `    if (from > input.len or input.len - from < ${compiled.minLen}) return .missed;`,
-    )
-    if (fullScan) {
-      out.push(
-        `    if (${hasK ? '!known_ascii and ' : ''}!jex_re_aot_is_ascii(input)) return .fallback_utf8;`,
-      )
-    } else if (hasK) {
-      out.push(`    _ = known_ascii;`)
-    }
-    if (compiled.anchoredStart) {
-      out.push(
-        `    _ = anchored_only;`,
-        `    if (from != 0) return .missed;`,
-        `    return ${call.replace('$S', '0')};`,
-        `}`,
-        ``,
-      )
-      return
-    }
-    out.push(
-      `    if (anchored_only) return ${call.replace('$S', 'from')};`,
-      `    const max_start: usize = input.len - ${compiled.minLen};`,
-      `    var start: usize = from;`,
-      `    while (start <= max_start) : (start += 1) {`,
-    )
-    emitPrefixScan(compiled, out)
-    out.push(loop, `    }`, `    return .missed;`, `}`, ``)
-  }
-
   const emitAt = (sig: string, lines: string[], chkCaps: boolean) => {
-    out.push(sig)
-    if (!lines.some((l) => l.includes('input'))) {
-      out.push(`    _ = input;`)
-    }
-    if (chkCaps && !lines.some((l) => l.includes('caps'))) {
-      out.push(`    _ = caps;`)
-    }
-    out.push(...lines, lazyUtf8 ? `    return .missed;` : `    return false;`, `}`, ``)
+    emitRegexAotAt(out, lazyUtf8, sig, lines, chkCaps)
   }
-
   const mkPair = (base: string, at: string, extra: string, arg: string) => {
-    const atCall = `${at}(input, $S${arg})`
-    const call = lazyUtf8 ? atCall : `if (${atCall}) .matched else .missed`
-    const loop = lazyUtf8
-      ? `        const r = ${at}(input, start${arg}); if (r != .missed) return r;`
-      : `        if (${at}(input, start${arg})) return .matched;`
-    const drvKw = 'fn'
-    emitDrv(
-      `pub ${drvKw} ${base}_ascii(input: []const u8, from: usize, anchored_only: bool${extra}, known_ascii: bool) RegexAotResult {`,
-      call,
-      atCall,
-      loop,
-      true,
-    )
-    emitDrv(
-      `pub ${drvKw} ${base}(input: []const u8, from: usize, anchored_only: bool${extra}) RegexAotResult {`,
-      call,
-      atCall,
-      loop,
-      false,
-    )
+    emitRegexAotPair(compiled, fullScan, lazyUtf8, out, base, at, extra, arg)
   }
   emitAt(
     `${kw} ${atName}(input: []const u8, start: usize, caps: []isize) ${atRet} {`,
