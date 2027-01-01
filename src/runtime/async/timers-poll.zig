@@ -16,6 +16,7 @@ const EventLoop = _zls.EventLoop;
 const FetchRuntime = _zls.FetchRuntime;
 const Flow = _zls.Flow;
 const HttpClientRuntime = _zls.HttpClientRuntime;
+const HttpNbIo = _zls.HttpNbIo;
 const HttpServerRuntime = _zls.HttpServerRuntime;
 const IoPool = _zls.IoPool;
 const MessageChannelRuntime = _zls.MessageChannelRuntime;
@@ -48,6 +49,7 @@ pub const EventLoopPoll = struct {
 
     fn wake() void {
         if (wake_state.swap(2, .seq_cst) == 1) global_io.futexWake(u32, &wake_state.raw, 1);
+        if (comptime feat.http_node) HttpNbIo.wakePoll();
     }
 
     fn hasFastWakeIo() bool {

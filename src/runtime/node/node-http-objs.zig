@@ -43,6 +43,7 @@ pub const HttpIncoming = struct {
     scratch: std.ArrayList(u8) = .empty,
     body: []u8 = &.{},
     delivered: bool = false,
+    body_emitted: bool = false,
     destroyed: bool = false,
     paused: bool = false,
     resumed: bool = false,
@@ -98,7 +99,7 @@ pub const HttpIncoming = struct {
         self.url_v = .undef;
         self.headers_obj = .undef;
         self.body = &.{};
-        self.delivered, self.destroyed, self.paused, self.resumed = .{ false, false, false, false };
+        self.delivered, self.body_emitted, self.destroyed, self.paused, self.resumed = .{ false, false, false, false, false };
         self.in_dispatch, self.flush_scheduled, self.encoding = .{ false, false, null };
     }
 

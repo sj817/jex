@@ -88,7 +88,11 @@ pub const NodeHttpAgentDispatch = struct {
                             inc.paused = false;
                             inc.resumed = true;
                         }
-                        if ((idx == 0 or idx == 1) and !inc.in_dispatch and !inc.paused) {
+                        if (idx == 0 and inc.in_dispatch and inc.body.len > 0 and !inc.body_emitted) {
+                            NodeHttpAgent.emitIncomingBody(inc, base);
+                        } else if (idx == 1 and inc.in_dispatch and inc.body_emitted and !inc.paused) {
+                            NodeHttpAgent.emitIncomingEnd(inc, base);
+                        } else if ((idx == 0 or idx == 1) and !inc.in_dispatch and !inc.paused) {
                             scheduleIncomingFlush(inc, base);
                         }
                     }
@@ -102,7 +106,9 @@ pub const NodeHttpAgentDispatch = struct {
             return base.read();
         }
         if (comptime eq(u8, name, "listeners")) return if (Builtins.arg(args, 0).isStr()) (if (eventIdx(if (is_res) .http_server_res else .http_incoming, args[0].asStr().bytes)) |idx| lists[idx].toArray() else Collection.make(true, &.{})) else Collection.make(true, &.{});
+
         if (comptime eq(u8, name, "listenerCount")) return if (Builtins.arg(args, 0).isStr()) (if (eventIdx(if (is_res) .http_server_res else .http_incoming, args[0].asStr().bytes)) |idx| Builtins.size(lists[idx].count(if (args.len > 1 and args[1].isCall()) args[1] else null)) else num(0)) else num(0);
+
         if (comptime eq(u8, name, "emit")) {
             if (!Builtins.arg(args, 0).isStr()) return boolean(false);
             const rest = if (args.len > 1) args[1..] else &.{};

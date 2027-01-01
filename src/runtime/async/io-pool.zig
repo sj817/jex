@@ -232,8 +232,18 @@ pub const IoPool = struct {
         defer file.close(global_io);
         const st = file.stat(global_io) catch |err| return failFs(done, err, "fstat", path);
         if (st.kind == .directory) return failFs(done, error.IsDir, "read", path);
-        done.bytes = std.Io.Dir.cwd().readFileAlloc(global_io, path, work_alloc, .limited(max_file_bytes)) catch |err|
-            return failFs(done, err, "open", path);
+        if (st.size > max_file_bytes) return failFs(done, error.StreamTooLong, "read", path);
+        const size: usize = @intCast(st.size);
+        const buf = work_alloc.alloc(u8, size) catch @panic("out of memory");
+        const n = file.readPositionalAll(global_io, buf, 0) catch |err| {
+            work_alloc.free(buf);
+            return failFs(done, err, "read", path);
+        };
+        done.bytes = if (n == size) buf else work_alloc.realloc(buf, n) catch blk: {
+            const shrunk = work_alloc.dupe(u8, buf[0..n]) catch @panic("out of memory");
+            work_alloc.free(buf);
+            break :blk shrunk;
+        };
     }
 
     fn executeFsWrite(job: Job, done: *DoneJob) void {

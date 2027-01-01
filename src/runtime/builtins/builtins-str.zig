@@ -12,11 +12,9 @@ const RegexCache = _zls.RegexCache;
 const String = _zls.String;
 const StringExtra = _zls.StringExtra;
 const V = _zls.V;
-const ascii_chars = _zls.ascii_chars;
 const boolean = _zls.boolean;
 const fail = _zls.fail;
 const num = _zls.num;
-const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
 pub const BuiltinsStr = struct {
@@ -157,22 +155,22 @@ pub const BuiltinsStr = struct {
     }
 
     fn fromUnits(s: []const u16) V {
-        if (s.len == 0) return str("");
-        if (s.len == 1 and s[0] < 128) return str(ascii_chars[s[0]..][0..1]);
+        if (s.len == 0) return V.empty_str;
+        if (s.len == 1 and s[0] < 128) return V.mk(V.TAG_CHAR1_STR, s[0]);
         return String.adopt(std.unicode.utf16LeToUtf8Alloc(allocator, s) catch fail("isolated UTF-16 surrogate"));
     }
 
     fn stringProperty(s_val: String, key: []const u8) V {
         const bytes = s_val.bytes;
         if (eq(u8, key, "length")) {
-            return size(if (String.isAscii(s_val)) bytes.len else std.unicode.calcUtf16LeLen(bytes) catch fail("invalid UTF-8"));
+            return size(String.utf16Len(s_val));
         }
 
         if (key.len == 0 or (key.len > 1 and key[0] == '0')) return .undef;
         for (key) |c| if (c < '0' or c > '9') return .undef;
         const i = std.fmt.parseInt(usize, key, 10) catch return .undef;
         if (String.isAscii(s_val)) {
-            return if (i < bytes.len) str(ascii_chars[bytes[i]..][0..1]) else .undef;
+            return if (i < bytes.len) V.mk(V.TAG_CHAR1_STR, bytes[i]) else .undef;
         }
 
         const s = units(bytes);
@@ -217,6 +215,18 @@ pub const BuiltinsStr = struct {
             if (StringExtra.splitUtf8(base, arg(args, 0), arg(args, 1))) |res| {
                 return res;
             }
+        }
+
+        if (comptime eq(u8, name, "charCodeAt")) {
+            const n = integer(arg(args, 0));
+            if (n < 0 or !std.math.isFinite(n) or n >= @as(f64, @floatFromInt(bytes.len))) return num(Builtins.nan);
+            return if (String.charCodeAtUsize(base.asStr(), @intFromFloat(n))) |cu| size(cu) else num(Builtins.nan);
+        }
+
+        if (comptime eq(u8, name, "codePointAt")) {
+            const n = integer(arg(args, 0));
+            if (n < 0 or !std.math.isFinite(n) or n >= @as(f64, @floatFromInt(bytes.len))) return .undef;
+            return if (String.codePointAtUsize(base.asStr(), @intFromFloat(n))) |cp| size(cp) else .undef;
         }
 
         if (String.isAscii(base.asStr())) {

@@ -4,20 +4,16 @@ const std = _zls.std;
 const use_arc = _zls.use_arc;
 const report_memory = _zls.report_memory;
 const Builtins = _zls.Builtins;
-const NumberBuiltin = _zls.NumberBuiltin;
 const Ops = _zls.Ops;
-const SliceObj = _zls.SliceObj;
 const SlicePool = _zls.SlicePool;
-const StringExt = @import("rt-string-ext.zig").StringExt;
+const StringExt = _zls.StringExt;
 const V = _zls.V;
-const plus = _zls.plus;
-const str = _zls.str;
+const ValueNanbox = _zls.ValueNanbox;
 var allocated: usize = 0;
 var allocator: std.mem.Allocator = undefined;
 var freed: usize = 0;
 var live_bytes: usize = 0;
 var peak_bytes: usize = 0;
-var pending: ?V = null;
 // @jex-zls:end
 pub const String = struct {
     const Header = extern struct { refs: u32, raw_hash: u32 = 0, alloc_len: usize };
@@ -234,7 +230,13 @@ pub const String = struct {
         if (sub.len == 0) return V.empty_str;
         if (sub.len == 1) return V.mk(V.TAG_CHAR1_STR, sub[0]);
         if (sub.len == 2) return V.mk(V.TAG_CHAR2_STR, (@as(u64, sub[0]) << 7) | sub[1]);
-        if (!use_arc or base.owner == 0) return if (base.owner == 0) str(sub) else copyAscii(sub);
+        if (!use_arc or base.owner == 0) {
+            if (base.owner == 0) {
+                if (ValueNanbox.internStatic(sub)) |ss| return V.mk(V.TAG_STATIC_STR, @intFromPtr(ss));
+                return V.mk(V.TAG_SLICE_STR, @intFromPtr(SlicePool.alloc(.{ .ptr = sub.ptr, .len = sub.len, .owner = 0 })));
+            }
+            return copyAscii(sub);
+        }
         const plen = ownerLen(base.owner);
         if (plen <= max_shared_alloc or sub.len >= (plen + 3) / 4) {
             @as(*u32, @ptrFromInt(base.owner & ~@as(usize, 1))).* += 1;
@@ -246,7 +248,13 @@ pub const String = struct {
     }
     inline fn sliceOf(base: String, sub: []const u8) V {
         if (immShort(sub)) |v| return v;
-        if (!use_arc or base.owner == 0) return if (base.owner == 0) str(sub) else @call(.never_inline, copy, .{sub});
+        if (!use_arc or base.owner == 0) {
+            if (base.owner == 0) {
+                if (ValueNanbox.internStatic(sub)) |ss| return V.mk(V.TAG_STATIC_STR, @intFromPtr(ss));
+                return V.mk(V.TAG_SLICE_STR, @intFromPtr(SlicePool.alloc(.{ .ptr = sub.ptr, .len = sub.len, .owner = 0 })));
+            }
+            return @call(.never_inline, copy, .{sub});
+        }
         const plen = ownerLen(base.owner);
         if (plen <= max_shared_alloc or sub.len >= (plen + 3) / 4) {
             @as(*u32, @ptrFromInt(base.owner & ~@as(usize, 1))).* += 1;
@@ -301,7 +309,99 @@ pub const String = struct {
         cnt.* -= 1;
         if (cnt.* == 0) @call(.never_inline, dropOwnerZero, .{owner});
     }
+    const Utf16LenSlot = struct { ptr: ?[*]const u8 = null, byte_len: usize = 0, u16_len: usize = 0, owner: usize = 0 };
+    const Utf8CurSlot = struct { ptr: ?[*]const u8 = null, byte_len: usize = 0, u16_idx: usize = 0, byte_off: usize = 0, owner: usize = 0 };
+    var utf16_len_cache: [2]Utf16LenSlot = .{ .{}, .{} };
+    var utf16_len_next: u1 = 0;
+    var utf8_cur_cache: [2]Utf8CurSlot = .{ .{}, .{} };
+    var utf8_cur_next: u1 = 0;
+
+    inline fn invalidateUtf8Caches(owner: usize) void {
+        inline for (0..2) |k| {
+            if (utf16_len_cache[k].owner == owner) utf16_len_cache[k].ptr = null;
+            if (utf8_cur_cache[k].owner == owner) utf8_cur_cache[k].ptr = null;
+        }
+    }
+
+    pub fn utf16Len(s: String) usize {
+        if (isAscii(s)) return s.bytes.len;
+        inline for (0..2) |k| {
+            if (utf16_len_cache[k].ptr == s.bytes.ptr and utf16_len_cache[k].byte_len == s.bytes.len) return utf16_len_cache[k].u16_len;
+        }
+        const n = std.unicode.calcUtf16LeLen(s.bytes) catch @panic("invalid UTF-8");
+        const idx: usize = utf16_len_next;
+        utf16_len_next +%= 1;
+        utf16_len_cache[idx] = .{ .ptr = s.bytes.ptr, .byte_len = s.bytes.len, .u16_len = n, .owner = s.owner };
+        return n;
+    }
+
+    fn decodeAtU16(s: String, target_u16: usize, comptime as_cp: bool) ?(if (as_cp) u21 else u16) {
+        const bytes = s.bytes;
+        var slot: *Utf8CurSlot = undefined;
+        var hit = false;
+        inline for (0..2) |k| {
+            if (utf8_cur_cache[k].ptr == bytes.ptr and utf8_cur_cache[k].byte_len == bytes.len) {
+                slot = &utf8_cur_cache[k];
+                hit = true;
+                break;
+            }
+        }
+        if (!hit) {
+            const idx: usize = utf8_cur_next;
+            utf8_cur_next +%= 1;
+            slot = &utf8_cur_cache[idx];
+        }
+        var i: usize = if (hit and target_u16 >= slot.u16_idx) slot.byte_off else 0;
+        var u: usize = if (hit and target_u16 >= slot.u16_idx) slot.u16_idx else 0;
+        while (i < bytes.len) {
+            const b0 = bytes[i];
+            if (b0 < 0x80) {
+                if (u == target_u16) {
+                    slot.* = .{ .ptr = bytes.ptr, .byte_len = bytes.len, .u16_idx = u, .byte_off = i, .owner = s.owner };
+                    return b0;
+                }
+                i += 1;
+                u += 1;
+                continue;
+            }
+            const seq_len = std.unicode.utf8ByteSequenceLength(b0) catch return null;
+            if (i + seq_len > bytes.len) return null;
+            const cp = std.unicode.utf8Decode(bytes[i .. i + seq_len]) catch return null;
+            if (cp < 0x10000) {
+                if (u == target_u16) {
+                    slot.* = .{ .ptr = bytes.ptr, .byte_len = bytes.len, .u16_idx = u, .byte_off = i, .owner = s.owner };
+                    return @intCast(cp);
+                }
+                i += seq_len;
+                u += 1;
+            } else {
+                if (u == target_u16) {
+                    slot.* = .{ .ptr = bytes.ptr, .byte_len = bytes.len, .u16_idx = u, .byte_off = i, .owner = s.owner };
+                    return if (comptime as_cp) cp else @intCast(0xD800 + ((cp - 0x10000) >> 10));
+                }
+                if (u + 1 == target_u16) {
+                    slot.* = .{ .ptr = bytes.ptr, .byte_len = bytes.len, .u16_idx = u, .byte_off = i, .owner = s.owner };
+                    return @intCast(0xDC00 + ((cp - 0x10000) & 0x3FF));
+                }
+                i += seq_len;
+                u += 2;
+            }
+        }
+        return null;
+    }
+
+    pub inline fn charCodeAtUsize(s: String, target_u16: usize) ?u16 {
+        if (isAscii(s)) return if (target_u16 < s.bytes.len) s.bytes[target_u16] else null;
+        return decodeAtU16(s, target_u16, false);
+    }
+
+    pub inline fn codePointAtUsize(s: String, target_u16: usize) ?u21 {
+        if (isAscii(s)) return if (target_u16 < s.bytes.len) s.bytes[target_u16] else null;
+        return decodeAtU16(s, target_u16, true);
+    }
+
     fn dropOwnerZero(owner: usize) void {
+        invalidateUtf8Caches(owner);
         const addr = owner & ~@as(usize, 1);
         if ((owner & 1) != 0) {
             const hdr = hdrPtr(owner);

@@ -45,6 +45,7 @@ pub const HttpNbIo = struct {
             listen: *const fn (usize, i32) callconv(.winapi) i32,
             getsockname: *const fn (usize, *anyopaque, *i32) callconv(.winapi) i32,
             accept: *const fn (usize, ?*anyopaque, ?*i32) callconv(.winapi) usize,
+            connect: *const fn (usize, *const anyopaque, i32) callconv(.winapi) i32,
             recv: *const fn (usize, [*]u8, i32, i32) callconv(.winapi) i32,
             send: *const fn (usize, [*]const u8, i32, i32) callconv(.winapi) i32,
             WSASend: *const fn (usize, [*]const WsaBuf, u32, *u32, u32, ?*anyopaque, ?*anyopaque) callconv(.winapi) i32,
@@ -87,7 +88,84 @@ pub const HttpNbIo = struct {
         }
     } else struct {};
 
+    var wake_rx: Sock = invalid_sock;
+    var wake_tx: Sock = invalid_sock;
+    var wake_init_state: std.atomic.Value(u8) = .init(0);
+    var wake_pending: std.atomic.Value(bool) = .init(false);
+    var poll_waiting: std.atomic.Value(bool) = .init(false);
+
+    fn createWakeClient(port: u16) Sock {
+        const Sa = if (is_win) WinWs.SockAddrIn else std.posix.sockaddr.in;
+        var sa: Sa = .{ .family = if (is_win) 2 else std.posix.AF.INET, .port = std.mem.nativeToBig(u16, port), .addr = if (is_win) .{ 127, 0, 0, 1 } else @bitCast([4]u8{ 127, 0, 0, 1 }) };
+        const tx = if (is_win) WinWs.api.socket(2, 1, 6) else std.posix.socket(std.posix.AF.INET, std.posix.SOCK.STREAM, std.posix.IPPROTO.TCP) catch return invalid_sock;
+        if (tx == invalid_sock) return invalid_sock;
+        setNonBlockAndNoDelay(tx, true);
+        const ok = if (is_win) (WinWs.api.connect(tx, &sa, @sizeOf(Sa)) == 0 or WinWs.api.WSAGetLastError() == 10035) else blk: {
+            std.posix.connect(tx, @ptrCast(&sa), @sizeOf(Sa)) catch |e| break :blk (e == error.WouldBlock or e == error.ConnectionPending);
+            break :blk true;
+        };
+        if (!ok) {
+            nbClose(tx);
+            return invalid_sock;
+        }
+        return tx;
+    }
+
+    fn ensureWakePair() void {
+        if (wake_init_state.load(.acquire) != 0 or wake_init_state.cmpxchgStrong(0, 1, .acq_rel, .acquire) != null) return;
+        const ls = nbListen(.{ .ip4 = .loopback(0) }) catch {
+            wake_init_state.store(3, .release);
+            return;
+        };
+        defer nbClose(ls.sock);
+        const tx = createWakeClient(ls.bound.ip4.port);
+        if (tx == invalid_sock) {
+            wake_init_state.store(3, .release);
+            return;
+        }
+        var pfd = [_]PollFd{.{ .fd = ls.sock, .events = ev_in, .revents = 0 }};
+        _ = nbPoll(&pfd, 20);
+        const rx = nbAccept(ls.sock) orelse {
+            nbClose(tx);
+            wake_init_state.store(3, .release);
+            return;
+        };
+        wake_rx, wake_tx = .{ rx, tx };
+        wake_init_state.store(2, .release);
+    }
+
+    fn getWakeRx() Sock {
+        return if (wake_init_state.load(.acquire) == 2) wake_rx else invalid_sock;
+    }
+    fn beginPollWait() void {
+        poll_waiting.store(true, .seq_cst);
+    }
+    fn endPollWait() void {
+        poll_waiting.store(false, .seq_cst);
+    }
+
+    fn drainWake() void {
+        if (wake_rx == invalid_sock) return;
+        var buf: [64]u8 = undefined;
+        while (true) {
+            const r = nbRecv(wake_rx, &buf);
+            if (r.status != .ok or r.n == 0) break;
+        }
+        wake_pending.store(false, .release);
+    }
+
+    fn wakePoll() void {
+        if (!poll_waiting.load(.seq_cst) or wake_init_state.load(.acquire) != 2 or wake_pending.swap(true, .acq_rel)) return;
+        if (nbSend(wake_tx, &.{1}).status == .err) wake_pending.store(false, .release);
+    }
+
     fn cleanup() void {
+        poll_waiting.store(false, .seq_cst);
+        wake_pending.store(false, .seq_cst);
+        if (wake_rx != invalid_sock) nbClose(wake_rx);
+        if (wake_tx != invalid_sock) nbClose(wake_tx);
+        wake_rx, wake_tx = .{ invalid_sock, invalid_sock };
+        wake_init_state.store(0, .seq_cst);
         if (comptime is_win) WinWs.deinit();
     }
 

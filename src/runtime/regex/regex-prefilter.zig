@@ -22,6 +22,9 @@ pub const RegexPrefilter = struct {
         has_prefilter: bool = false,
         allows_empty: bool = false,
         start_bitmap: [4]u64 = .{ 0, 0, 0, 0 },
+        any_has_bitmap: bool = false,
+        any_allows_empty: bool = false,
+        any_start_bitmap: [4]u64 = .{ 0, 0, 0, 0 },
         kind: FastSchemaKind = .none,
         lit_count: u8 = 0,
         lit_allows_empty: bool = false,
@@ -345,9 +348,32 @@ pub const RegexPrefilter = struct {
         return true;
     }
 
+    fn buildAnyStart(re: *const RegexObject, pf: *Prefilter) void {
+        if (re.code.len == 2 and re.code[0] == .class and re.code[1] == .match) {
+            const cls = re.classes[re.code[0].class];
+            var abm: [4]u64 = .{ 0, 0, 0, 0 };
+            orMask128(&abm, cls.ascii_mask);
+            if (cls.negated) setHighBits(&abm);
+            pf.any_has_bitmap = true;
+            pf.any_allows_empty = false;
+            pf.any_start_bitmap = abm;
+            return;
+        }
+
+        var abm: [4]u64 = .{ 0, 0, 0, 0 };
+        var aempty = false;
+        var avis: u128 = 0;
+        if (collectStartBytes(re, 0, &abm, &aempty, &avis, 0)) {
+            pf.any_has_bitmap = true;
+            pf.any_allows_empty = aempty;
+            pf.any_start_bitmap = abm;
+        }
+    }
+
     pub fn build(re: *const RegexObject) Prefilter {
         var pf: Prefilter = .{ .ignore_case = re.flags.ignore_case };
         if (re.flags.isUnicode() or re.flags.multiline or re.code.len == 0) return pf;
+        buildAnyStart(re, &pf);
         var pc: usize = 0;
         while (pc < re.code.len and (re.code[pc] == .save_start or re.code[pc] == .save_end)) pc += 1;
         if (pc >= re.code.len or re.code[pc] != .anchor_start) return pf;
@@ -386,6 +412,26 @@ pub const RegexPrefilter = struct {
         const pf = build(re);
         sl.* = .{ .uid = uid, .pf = pf };
         return pf;
+    }
+
+    pub inline fn anyStartBitmap(re: *const RegexObject) ?[4]u64 {
+        if (re.flags.isUnicode() or re.flags.multiline) return null;
+        const pf = getOrBuild(re);
+        if (!pf.any_has_bitmap or pf.any_allows_empty) return null;
+        return pf.any_start_bitmap;
+    }
+
+    pub inline fn hasStartBit(bm: [4]u64, b: u8) bool {
+        return hasBit(bm, b);
+    }
+
+    pub fn findFirstStartByte(re: *const RegexObject, bytes: []const u8, from: usize) ?usize {
+        const bm = anyStartBitmap(re) orelse return from;
+        var i = from;
+        while (i < bytes.len) : (i += 1) {
+            if (hasBit(bm, bytes[i])) return i;
+        }
+        return null;
     }
 
     pub inline fn rejectStart(re: *const RegexObject, bytes: []const u8) bool {

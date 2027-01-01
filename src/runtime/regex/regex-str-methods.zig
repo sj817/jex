@@ -7,6 +7,7 @@ const Builtins = _zls.Builtins;
 const CharRange = _zls.CharRange;
 const Collection = _zls.Collection;
 const Flow = _zls.Flow;
+const RegexAsciiFast = _zls.RegexAsciiFast;
 const RegexBuiltin = _zls.RegexBuiltin;
 const RegexCache = _zls.RegexCache;
 const RegexExt = _zls.RegexExt;
@@ -206,6 +207,12 @@ pub const RegexStrMethods = struct {
         if (require_global and !re.flags.global)
             return Flow.throwError("TypeError", "String.prototype.replaceAll called with a non-global RegExp argument");
         const ascii = base.asStr().bytes.len == s.len;
+        if (ascii) {
+            if (RegexAsciiFast.tryReplaceAscii(re, base, base.asStr().bytes, rep_arg, re.flags.global, true)) |fast_res| {
+                return fast_res;
+            }
+        }
+
         var rep_buf: RegexBuiltin.UnitsBuf = .{};
         defer rep_buf.deinit();
 

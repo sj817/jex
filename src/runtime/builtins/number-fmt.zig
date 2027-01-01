@@ -252,7 +252,7 @@ pub const NumberFmt = struct {
             if (start_f < 0) start_f = 0;
         }
 
-        if (start_f >= limit) return str("");
+        if (start_f >= limit) return V.empty_str;
         const start: usize = @intFromFloat(start_f);
         const rem = s.len - start;
         const len_arg = Builtins.arg(args, 1);
@@ -264,7 +264,7 @@ pub const NumberFmt = struct {
             if (!std.math.isFinite(len_f)) break :blk rem;
             break :blk @min(rem, @as(usize, @intFromFloat(@min(len_f, @as(f64, @floatFromInt(rem))))));
         };
-        if (count == 0) return str("");
+        if (count == 0) return V.empty_str;
         return Builtins.fromUnits(s[start..][0..count]);
     }
 

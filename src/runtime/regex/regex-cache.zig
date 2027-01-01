@@ -7,6 +7,7 @@ const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
 const Flow = _zls.Flow;
 const RegexAscii = _zls.RegexAscii;
+const RegexAsciiFast = _zls.RegexAsciiFast;
 const RegexBuiltin = _zls.RegexBuiltin;
 const RegexCacheMeta = _zls.RegexCacheMeta;
 const RegexFlags = _zls.RegexFlags;
@@ -388,12 +389,8 @@ pub const RegexCache = struct {
             break :blk s;
         };
         const recv_bytes = recv_v.asStr().bytes;
-        if (RegexAscii.canUse(re, recv_bytes) and !repl_v.isCall()) {
-            var rbuf: [64]u8 = undefined;
-            const rep_bytes = Builtins.asText(repl_v, &rbuf);
-            if (std.mem.indexOfScalar(u8, rep_bytes, '$') == null) {
-                return RegexAscii.replacePlain(recv_v, recv_bytes, re, rep_bytes, re.flags.global);
-            }
+        if (RegexAsciiFast.tryReplaceAscii(re, recv_v, recv_bytes, repl_v, re.flags.global, false)) |fast_res| {
+            return fast_res;
         }
 
         var ubuf: RegexBuiltin.UnitsBuf = .{};

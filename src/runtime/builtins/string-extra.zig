@@ -10,7 +10,6 @@ const RegexBuiltin = _zls.RegexBuiltin;
 const String = _zls.String;
 const StringCasePad = _zls.StringCasePad;
 const V = _zls.V;
-const ascii_chars = _zls.ascii_chars;
 const fail = _zls.fail;
 const num = _zls.num;
 const str = _zls.str;
@@ -111,15 +110,15 @@ pub const StringExtra = struct {
 
         if (comptime eq(u8, name, "at")) {
             const i = Builtins.at(first, data.len) orelse return V.undef;
-            return if (T == u8) str(ascii_chars[data[i]..][0..1]) else Builtins.fromUnits(data[i..][0..1]);
+            return if (T == u8) V.mk(V.TAG_CHAR1_STR, data[i]) else Builtins.fromUnits(data[i..][0..1]);
         }
 
         if (comptime eq(u8, name, "charAt") or eq(u8, name, "charCodeAt") or (T == u8 and eq(u8, name, "codePointAt"))) {
             const n = Builtins.integer(first);
             if (n < 0 or n >= @as(f64, @floatFromInt(data.len)))
-                return if (comptime eq(u8, name, "charAt")) str("") else if (comptime eq(u8, name, "charCodeAt")) num(Builtins.nan) else V.undef;
+                return if (comptime eq(u8, name, "charAt")) V.empty_str else if (comptime eq(u8, name, "charCodeAt")) num(Builtins.nan) else V.undef;
             const u = data[@intFromFloat(n)];
-            return if (comptime eq(u8, name, "charAt")) (if (T == u8) str(ascii_chars[u..][0..1]) else Builtins.fromUnits(&.{u})) else Builtins.size(u);
+            return if (comptime eq(u8, name, "charAt")) (if (T == u8) V.mk(V.TAG_CHAR1_STR, u) else Builtins.fromUnits(&.{u})) else Builtins.size(u);
         }
 
         if (comptime eq(u8, name, "split")) return splitImpl(T, base, data, first, second);
@@ -274,7 +273,14 @@ pub const StringExtra = struct {
     fn fromCharCode(args: []const V) V {
         defer Builtins.release(args);
 
-        if (args.len == 0) return str("");
+        if (args.len == 0) return V.empty_str;
+        if (args.len == 1) {
+            const c: u16 = @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(args[0])));
+            if (c < 128) return V.mk(V.TAG_CHAR1_STR, @intCast(c));
+            const single = [1]u16{c};
+            return Builtins.fromUnits(&single);
+        }
+
         var stack: [256]u8 = undefined;
         const out = if (args.len <= 256) stack[0..args.len] else allocator.alloc(u8, args.len) catch @panic("out of memory");
         for (args, 0..) |v, i| {
@@ -293,7 +299,7 @@ pub const StringExtra = struct {
             out[i] = @intCast(c);
         }
 
-        return if (args.len <= 256) String.copy(out) else String.adopt(out);
+        return if (args.len <= 256) String.copyAscii(out) else String.adopt(out);
     }
 
     inline fn clampSlicePos(v: V, limit: usize) usize {
@@ -314,7 +320,7 @@ pub const StringExtra = struct {
 
             const b = if (!has_end or end_v.isUndef()) data.len else clampSlicePos(end_v, data.len);
 
-            if (a >= b) return str("");
+            if (a >= b) return V.empty_str;
 
             if (a == 0 and b == data.len) return base.read();
 
@@ -380,6 +386,24 @@ pub const StringExtra = struct {
         }
 
         return Builtins.method("charAt", base.read(), &.{idx_v.read()});
+    }
+
+    pub fn atFast(base: V, idx_v: V) V {
+        if (base.isStr()) {
+            const bs = base.asStr();
+            if (String.isAscii(bs)) {
+                const i = Builtins.at(idx_v, bs.bytes.len) orelse return V.undef;
+                return V.mk(V.TAG_CHAR1_STR, bs.bytes[i]);
+            }
+
+            const units = Builtins.units(bs.bytes);
+            defer allocator.free(units);
+
+            const i = Builtins.at(idx_v, units.len) orelse return V.undef;
+            return Builtins.fromUnits(units[i..][0..1]);
+        }
+
+        return Builtins.method("at", base.read(), &.{idx_v.read()});
     }
 
     inline fn trimFast(base: V) V {

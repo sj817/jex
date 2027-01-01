@@ -295,11 +295,34 @@ pub const NodeHttpAgent = struct {
         RtHelpers.scheduleCallback(thunk, null);
     }
 
+    fn emitIncomingBody(self: *HttpIncoming, receiver: V) void {
+        if (self.body_emitted or self.delivered or self.destroyed or self.paused) return;
+        if (self.body.len == 0 or self.listeners[0].items.items.len == 0) return;
+        self.body_emitted = true;
+        const chunk: V = if (self.encoding) |enc| BufferBuiltin.decodeBytes(self.body, enc) else BufferBuiltin.makeFromRaw(allocator.dupe(u8, self.body) catch @panic("out of memory"), true);
+        defer chunk.drop();
+        _ = emitListWithReceiver(&self.listeners[0], receiver, &.{chunk});
+    }
+
+    fn emitIncomingEnd(self: *HttpIncoming, receiver: V) void {
+        if (self.delivered or self.destroyed or self.paused) return;
+        self.delivered = true;
+        self.flush_scheduled = false;
+        if (pending == null and self.listeners[1].items.items.len > 0) {
+            _ = emitListWithReceiver(&self.listeners[1], receiver, &.{});
+        }
+        if (pending == null and self.listeners[2].items.items.len > 0) {
+            _ = emitListWithReceiver(&self.listeners[2], receiver, &.{});
+        }
+        self.clearListeners();
+    }
+
     fn flushIncoming(self: *HttpIncoming, receiver: V) void {
         if (self.delivered or self.destroyed or self.paused) return;
         self.delivered = true;
         self.flush_scheduled = false;
-        if (self.body.len > 0 and self.listeners[0].items.items.len > 0) {
+        if (!self.body_emitted and self.body.len > 0 and self.listeners[0].items.items.len > 0) {
+            self.body_emitted = true;
             const chunk: V = if (self.encoding) |enc| BufferBuiltin.decodeBytes(self.body, enc) else BufferBuiltin.makeFromRaw(allocator.dupe(u8, self.body) catch @panic("out of memory"), true);
             defer chunk.drop();
             _ = emitListWithReceiver(&self.listeners[0], receiver, &.{chunk});

@@ -102,11 +102,13 @@ pub const PromiseBuiltin = struct {
     }
 
     fn checkCycle(p: *Collection, val: V) void {
-        const node = val.storage() orelse return;
-        Collection.epoch += 1;
-        if (node.reaches(p)) {
-            val.drop();
-            fail("cyclic reference");
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            const node = val.storage() orelse return;
+            Collection.epoch += 1;
+            if (node.reaches(p)) {
+                val.drop();
+                fail("cyclic reference");
+            }
         }
     }
 
@@ -157,22 +159,26 @@ pub const PromiseBuiltin = struct {
         if (ps.status == .pending) {
             if (r.async_frame) |af_col| {
                 const af = af_col.data.async_frame.?;
-                if (af.out) |out_p| {
-                    Collection.epoch += 1;
-                    if (out_p.reaches(p)) {
-                        r.deinit();
-                        fail("cyclic reference");
+                if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+                    if (af.out) |out_p| {
+                        Collection.epoch += 1;
+                        if (out_p.reaches(p)) {
+                            r.deinit();
+                            fail("cyclic reference");
+                        }
                     }
                 }
 
                 Microtasks.registerSuspended(af);
             }
 
-            if (r.child) |child_p| {
-                Collection.epoch += 1;
-                if (child_p.reaches(p)) {
-                    r.deinit();
-                    fail("cyclic reference");
+            if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+                if (r.child) |child_p| {
+                    Collection.epoch += 1;
+                    if (child_p.reaches(p)) {
+                        r.deinit();
+                        fail("cyclic reference");
+                    }
                 }
             }
 

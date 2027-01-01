@@ -11,7 +11,6 @@ const RegexBuiltin = _zls.RegexBuiltin;
 const String = _zls.String;
 const StringExtra = _zls.StringExtra;
 const V = _zls.V;
-const ascii_chars = _zls.ascii_chars;
 const boolean = _zls.boolean;
 const fail = _zls.fail;
 const num = _zls.num;
@@ -293,7 +292,7 @@ pub const StringCasePad = struct {
             const n = @min(data.len, limit);
             Collection.next_id += 1;
             const col = Collection.create(.array, n, Collection.next_id);
-            for (0..n) |i| col.items[i] = if (T == u8) str(ascii_chars[data[i]..][0..1]) else Builtins.fromUnits(data[i..][0..1]);
+            for (0..n) |i| col.items[i] = if (T == u8) V.mk(V.TAG_CHAR1_STR, data[i]) else Builtins.fromUnits(data[i..][0..1]);
             return V.makeCol(col);
         }
 

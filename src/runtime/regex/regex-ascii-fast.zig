@@ -2,16 +2,21 @@
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
+const use_arc = _zls.use_arc;
+const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
 const RegInst = _zls.RegInst;
 const RegexAscii = _zls.RegexAscii;
+const RegexBuiltin = _zls.RegexBuiltin;
 const RegexCache = _zls.RegexCache;
 const RegexObject = _zls.RegexObject;
+const RegexPrefilter = _zls.RegexPrefilter;
 const RegexVm = _zls.RegexVm;
 const String = _zls.String;
 const V = _zls.V;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
+var pending: ?V = null;
 // @jex-zls:end
 pub const RegexAsciiFast = struct {
     inline fn findLeadPos(input: []const u8, pos: usize, lead_b: u8, ic_alpha: bool) ?usize {
@@ -169,6 +174,41 @@ pub const RegexAsciiFast = struct {
         return String.copy(bytes[start..end]);
     }
 
+    const StackGrowBuf = struct {
+        stack: [512]u8 = undefined,
+        buf: []u8 = &.{},
+        len: usize = 0,
+        heap: bool = false,
+
+        inline fn init(self: *StackGrowBuf) void {
+            self.buf = &self.stack;
+            self.len = 0;
+            self.heap = false;
+        }
+
+        inline fn deinit(self: *StackGrowBuf) void {
+            if (self.heap) allocator.free(self.buf);
+        }
+
+        fn appendSlice(self: *StackGrowBuf, s: []const u8) void {
+            if (s.len == 0) return;
+            if (self.len + s.len > self.buf.len) {
+                const new_cap = @max(self.buf.len * 2, self.len + s.len);
+                const next = allocator.alloc(u8, new_cap) catch @panic("out of memory");
+                if (self.len > 0) @memcpy(next[0..self.len], self.buf[0..self.len]);
+                if (self.heap) allocator.free(self.buf);
+                self.buf = next;
+                self.heap = true;
+            }
+            @memcpy(self.buf[self.len..][0..s.len], s);
+            self.len += s.len;
+        }
+
+        inline fn toString(self: *const StackGrowBuf) V {
+            return String.copy(self.buf[0..self.len]);
+        }
+    };
+
     fn replacePlain(base: V, bytes: []const u8, re: *const RegexObject, rep_bytes: []const u8, is_all: bool) V {
         const first = RegexAscii.testAt(re, bytes, 0, re.flags.sticky) orelse return base.read();
         if (!is_all) {
@@ -181,23 +221,140 @@ pub const RegexAsciiFast = struct {
             return if (total <= 256) String.copy(dst) else String.adopt(dst);
         }
 
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
+        var out: StackGrowBuf = .{};
+        out.init();
+        defer out.deinit();
 
-        out.appendSlice(allocator, bytes[0..first.start]) catch @panic("out of memory");
-        out.appendSlice(allocator, rep_bytes) catch @panic("out of memory");
+        out.appendSlice(bytes[0..first.start]);
+        out.appendSlice(rep_bytes);
         var last_end = first.end;
         var pos = if (first.end == first.start) first.end + 1 else first.end;
         while (pos <= bytes.len) {
             const sp = RegexAscii.testAt(re, bytes, pos, re.flags.sticky) orelse break;
-            out.appendSlice(allocator, bytes[last_end..sp.start]) catch @panic("out of memory");
-            out.appendSlice(allocator, rep_bytes) catch @panic("out of memory");
+            out.appendSlice(bytes[last_end..sp.start]);
+            out.appendSlice(rep_bytes);
             last_end = sp.end;
             pos = if (sp.end == sp.start) sp.end + 1 else sp.end;
         }
 
-        out.appendSlice(allocator, bytes[last_end..]) catch @panic("out of memory");
-        return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
+        out.appendSlice(bytes[last_end..]);
+        return out.toString();
+    }
+
+    fn buildGroupsAscii(re: *const RegexObject, base: V, bytes: []const u8, m: RegexVm.Match) V {
+        const obj = Collection.make(false, &.{});
+        for (re.group_names, 0..) |gn, i| {
+            const name = gn orelse continue;
+            const gv: V = if (m.groups[i]) |sp| sliceV(base, bytes, sp.start, sp.end) else .undef;
+            obj.asCol().appendPair(String.copy(name), gv);
+        }
+        return obj;
+    }
+
+    fn invokeReplaceCb(out: *StackGrowBuf, base: V, bytes: []const u8, m: RegexVm.Match, rep_arg: V) bool {
+        var cb_stack: [16]V = undefined;
+        const need = 3 + m.groups.len + @intFromBool(m.re.has_named_groups);
+        const cb_args = if (need <= cb_stack.len) cb_stack[0..need] else allocator.alloc(V, need) catch @panic("out of memory");
+        defer if (need > cb_stack.len) allocator.free(cb_args);
+
+        cb_args[0] = sliceV(base, bytes, m.start, m.end);
+        for (m.groups, 0..) |g, i| {
+            cb_args[1 + i] = if (g) |sp| sliceV(base, bytes, sp.start, sp.end) else .undef;
+        }
+        cb_args[1 + m.groups.len] = Builtins.size(m.start);
+        cb_args[2 + m.groups.len] = base.read();
+        if (m.re.has_named_groups) {
+            cb_args[3 + m.groups.len] = buildGroupsAscii(m.re, base, bytes, m);
+        }
+        defer Builtins.release(cb_args);
+
+        const res = rep_arg.asCall().callback(cb_args);
+        defer res.drop();
+
+        if (pending != null) return false;
+        var rbuf: [64]u8 = undefined;
+        out.appendSlice(Builtins.asText(res, &rbuf));
+        return true;
+    }
+
+    fn replaceCallback(base: V, bytes: []const u8, re: *const RegexObject, rep_arg: V, is_all: bool, start_pos: usize) V {
+        const single_cls = re.code.len == 2 and re.code[0] == .class and re.code[1] == .match and re.capture_count == 0;
+        var out: StackGrowBuf = .{};
+        out.init();
+        defer out.deinit();
+
+        var last_end: usize = 0;
+        var pos: usize = start_pos;
+        var matched = false;
+        while (pos <= bytes.len) {
+            if (single_cls) {
+                const mask = re.classes[re.code[0].class].ascii_mask;
+                const hit = if (re.flags.sticky) (if (pos < bytes.len and ((mask >> @intCast(bytes[pos])) & 1) != 0) pos else break) else (findMaskPos(bytes, pos, mask) orelse break);
+                matched = true;
+                out.appendSlice(bytes[last_end..hit]);
+                const m: RegexVm.Match = .{ .re = re, .start = hit, .end = hit + 1, .groups = &.{} };
+                if (!invokeReplaceCb(&out, base, bytes, m, rep_arg)) return .undef;
+                last_end = hit + 1;
+                pos = hit + 1;
+                if (!is_all) break;
+                continue;
+            }
+
+            var gbuf: [RegexVm.max_stack_caps]?RegexVm.Span = undefined;
+            const m = RegexAscii.execAtBuf(re, bytes, pos, re.flags.sticky, &gbuf) orelse break;
+            defer if (re.capture_count > gbuf.len) m.deinit();
+
+            matched = true;
+            out.appendSlice(bytes[last_end..m.start]);
+            if (!invokeReplaceCb(&out, base, bytes, m, rep_arg)) return .undef;
+            last_end = m.end;
+            pos = if (m.end == m.start) m.end + 1 else m.end;
+            if (!is_all) break;
+        }
+
+        if (!matched) return base.read();
+        out.appendSlice(bytes[last_end..]);
+        return out.toString();
+    }
+
+    pub fn tryReplaceAscii(re: *RegexObject, base: V, bytes: []const u8, repl_v: V, is_all: bool, mutate_last_index: bool) ?V {
+        if (!RegexAscii.canUse(re, bytes)) return null;
+        if (is_all) {
+            if (mutate_last_index and use_arc) re.last_index = 0.0;
+            const hit = RegexPrefilter.findFirstStartByte(re, bytes, 0) orelse return base.read();
+            if (!repl_v.isCall()) {
+                var rbuf: [64]u8 = undefined;
+                const rep_bytes = Builtins.asText(repl_v, &rbuf);
+                if (std.mem.indexOfScalar(u8, rep_bytes, '$') != null) return null;
+                return replacePlain(base, bytes, re, rep_bytes, true);
+            }
+
+            const start_pos: usize = if (re.flags.sticky) 0 else hit;
+            return replaceCallback(base, bytes, re, repl_v, true, start_pos);
+        }
+
+        if (re.flags.sticky) {
+            const start_idx: usize = if (mutate_last_index) (RegexBuiltin.startIndexFor(re, bytes.len) orelse return base.read()) else 0;
+            if (RegexPrefilter.anyStartBitmap(re)) |bm| {
+                if (start_idx >= bytes.len or !RegexPrefilter.hasStartBit(bm, bytes[start_idx])) {
+                    if (mutate_last_index and use_arc) re.last_index = 0.0;
+                    return base.read();
+                }
+            }
+            if (mutate_last_index) return null;
+        } else if (RegexPrefilter.findFirstStartByte(re, bytes, 0) == null) {
+            return base.read();
+        }
+
+        if (!repl_v.isCall()) {
+            var rbuf: [64]u8 = undefined;
+            const rep_bytes = Builtins.asText(repl_v, &rbuf);
+            if (std.mem.indexOfScalar(u8, rep_bytes, '$') != null) return null;
+            return replacePlain(base, bytes, re, rep_bytes, false);
+        }
+
+        const start_pos: usize = if (re.flags.sticky) 0 else (RegexPrefilter.findFirstStartByte(re, bytes, 0) orelse return base.read());
+        return replaceCallback(base, bytes, re, repl_v, false, start_pos);
     }
 
     fn split(base: V, bytes: []const u8, re: *const RegexObject, limit: usize) V {

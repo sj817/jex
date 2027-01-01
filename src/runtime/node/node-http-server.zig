@@ -5,6 +5,7 @@ const std = _zls.std;
 const feat = _zls.feat;
 const Collection = _zls.Collection;
 const EventLoop = _zls.EventLoop;
+const EventLoopPoll = _zls.EventLoopPoll;
 const HttpNbConn = _zls.HttpNbConn;
 const HttpNbIo = _zls.HttpNbIo;
 const HttpObjPool = _zls.HttpObjPool;
@@ -352,13 +353,38 @@ pub const HttpServerRuntime = struct {
                 }
             };
         }
+        HttpNbIo.ensureWakePair();
+        const wake_rx = HttpNbIo.getWakeRx();
+        var wake_idx: ?usize = null;
+        if (wake_rx != HttpNbIo.invalid_sock) {
+            wake_idx = fd_count;
+            const wf: HttpNbIo.PollFd = .{ .fd = wake_rx, .events = HttpNbIo.ev_in, .revents = 0 };
+            const we: PollEntry = .{ .srv = snap[0].data.http_server.?, .conn = null, .fd_idx = fd_count };
+            pushPollFd(&fds_stack, &entries_stack, &fds_heap, &entries_heap, &fd_count, &use_heap, wf, we);
+        }
         const fds = if (use_heap) fds_heap.items else fds_stack[0..fd_count];
         const entries = if (use_heap) entries_heap.items else entries_stack[0..fd_count];
 
         defer for (entries) |e| if (e.conn) |c| c.release();
-        if (fds.len > 0) _ = HttpNbIo.nbPoll(fds, if (any_pipe) 0 else timeout_ms);
+        var eff_timeout: i32 = if (any_pipe) 0 else timeout_ms;
+        const arm_wake = wake_idx != null and eff_timeout > 0;
+        if (arm_wake) {
+            HttpNbIo.beginPollWait();
+            if (EventLoopPoll.wake_state.load(.seq_cst) == 2 or hasPendingPipeline()) eff_timeout = 0;
+        }
+        if (fds.len > 0) _ = HttpNbIo.nbPoll(fds, eff_timeout);
+        if (arm_wake) HttpNbIo.endPollWait();
+        if (wake_idx) |wi| {
+            if (fds[wi].revents != 0) {
+                HttpNbIo.drainWake();
+                did_work = true;
+            }
+        }
         for (entries) |e| {
             if (pending != null) break;
+            if (wake_idx) |wi| {
+                if (e.fd_idx == wi) continue;
+            }
             const rev = fds[e.fd_idx].revents;
             if (e.conn) |c| {
                 if (e.srv.findWs(c)) |w| {
