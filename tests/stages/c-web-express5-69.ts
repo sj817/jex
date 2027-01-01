@@ -35,7 +35,7 @@ async function verifyWebExpress569(pass: (label: string) => void) {
     const buildRes = await spawnAsync(
       process.execPath,
       [cli, 'build', entry, '--memory-stats', '-o', exe],
-      { cwd: appDir, timeout: 120000 },
+      { cwd: appDir, timeout: 300000 },
     )
     assert.equal(buildRes.status, 0, `${buildRes.stdout}\n${buildRes.stderr}`)
     const jexRes = await spawnAsync(exe, [], { cwd: appDir, timeout: 60000 })

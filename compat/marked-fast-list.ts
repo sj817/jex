@@ -14,30 +14,63 @@ export type EmitBlocksFn = (
   out: string[],
 ) => void
 
-export function emitList(
-  emitBlocksFn: EmitBlocksFn,
+function isSameListHead(s: string, p: number, nl: number, bKind: number, bMark: number): boolean {
+  return (
+    !isHr(s, p, nl) &&
+    matchListHead(s, p, nl) &&
+    bKind === lhKind &&
+    (bKind > 0 || bMark === lhMark)
+  )
+}
+
+function skipBlanks(s: string, start: number, len: number): number {
+  let pk = start
+
+  while (pk < len) {
+    const pknl = nlAfter(s, pk, len)
+
+    if (!isBlankRange(s, pk, pknl)) {
+      break
+    }
+    pk = nextLine(pknl, len)
+  }
+
+  return pk
+}
+
+function emitCheckbox(s: string, ia: number, ib: number, out: string[]): number {
+  if (
+    ib - ia >= 4 &&
+    s.charCodeAt(ia) === 91 &&
+    (s.charCodeAt(ia + 1) === 32 || s.charCodeAt(ia + 1) === 120 || s.charCodeAt(ia + 1) === 88) &&
+    s.charCodeAt(ia + 2) === 93 &&
+    (s.charCodeAt(ia + 3) === 32 || s.charCodeAt(ia + 3) === 9)
+  ) {
+    out.push(
+      s.charCodeAt(ia + 1) !== 32
+        ? '<input checked="" disabled="" type="checkbox"> '
+        : '<input disabled="" type="checkbox"> ',
+    )
+
+    let k = ia + 4
+
+    while (k < ib && (s.charCodeAt(k) === 32 || s.charCodeAt(k) === 9)) {
+      k++
+    }
+
+    return k
+  }
+
+  return ia
+}
+
+function scanFastListBounds(
   s: string,
   p0: number,
   len: number,
-  gfm: boolean,
-  breaks: boolean,
-  links: M.Links | null,
-  out: string[],
-): number {
-  const nl0 = nlAfter(s, p0, len)
-  if (isHr(s, p0, nl0) || !matchListHead(s, p0, nl0)) {
-    return -1
-  }
-
-  const bKind = lhKind
-
-  const bMark = lhMark
-
-  const ordered = bKind > 0
-
-  const tag = ordered ? 'ol' : 'ul'
-
-  const startNum = ordered ? bMark : 1
+  bKind: number,
+  bMark: number,
+): { fastOk: boolean; fp: number } {
   listBounds.length = 0
 
   let fp = p0
@@ -45,47 +78,28 @@ export function emitList(
   let fastOk = true
 
   let firstL = true
+
   while (fp < len) {
     const nl = nlAfter(s, fp, len)
     if (firstL) {
       firstL = false
-    } else if (
-      isHr(s, fp, nl) ||
-      !matchListHead(s, fp, nl) ||
-      bKind !== lhKind ||
-      (bKind === 0 && bMark !== lhMark)
-    ) {
+    } else if (!isSameListHead(s, fp, nl, bKind, bMark)) {
       break
     }
-
     const ia = fp + lhInd
     const q = nextLine(nl, len)
     if (q < len) {
       const qnl = nlAfter(s, q, len)
       if (isBlankRange(s, q, qnl)) {
-        let pk = nextLine(qnl, len)
-        while (pk < len) {
-          const pknl = nlAfter(s, pk, len)
-          if (!isBlankRange(s, pk, pknl)) {
-            break
-          }
-          pk = nextLine(pknl, len)
-        }
+        const pk = skipBlanks(s, nextLine(qnl, len), len)
         if (pk < len) {
           const pknl = nlAfter(s, pk, len)
-          if (
-            countSp(s, pk, pknl) >= lhInd ||
-            (!isHr(s, pk, pknl) &&
-              matchListHead(s, pk, pknl) &&
-              bKind === lhKind &&
-              (bKind > 0 || bMark === lhMark))
-          ) {
+          if (countSp(s, pk, pknl) >= lhInd || isSameListHead(s, pk, pknl, bKind, bMark)) {
             fastOk = false
             break
           }
         }
-        listBounds.push(ia)
-        listBounds.push(nl)
+        listBounds.push(ia, nl)
         fp = q
         break
       }
@@ -102,65 +116,28 @@ export function emitList(
         break
       }
     }
-
-    listBounds.push(ia)
-    listBounds.push(nl)
+    listBounds.push(ia, nl)
     fp = q
   }
-  if (fastOk && listBounds.length > 0) {
-    out.push(ordered && startNum !== 1 ? `<${tag} start="${startNum}">\n` : `<${tag}>\n`)
-    for (let i = 0; i < listBounds.length; i += 2) {
-      let ia = Number(listBounds[i])
-      const ib = Number(listBounds[i + 1])
-      out.push('<li>')
-      if (
-        gfm &&
-        ib - ia >= 4 &&
-        s.charCodeAt(ia) === 91 &&
-        (s.charCodeAt(ia + 1) === 32 ||
-          s.charCodeAt(ia + 1) === 120 ||
-          s.charCodeAt(ia + 1) === 88) &&
-        s.charCodeAt(ia + 2) === 93 &&
-        (s.charCodeAt(ia + 3) === 32 || s.charCodeAt(ia + 3) === 9)
-      ) {
-        out.push(
-          s.charCodeAt(ia + 1) !== 32
-            ? '<input checked="" disabled="" type="checkbox"> '
-            : '<input disabled="" type="checkbox"> ',
-        )
-        ia += 4
-        while (ia < ib && (s.charCodeAt(ia) === 32 || s.charCodeAt(ia) === 9)) {
-          ia++
-        }
-      }
-      if (!isBlockStart(s, ia, ib, 0, 0, gfm)) {
-        emitInline(s, ia, ib, gfm, breaks, links, false, out)
-      } else {
-        emitBlocksFn(s, ia, ib, gfm, breaks, links, out)
-      }
-      out.push('</li>\n')
-    }
-    out.push(`</${tag}>\n`)
-    return fp
-  }
-  out.push(ordered && startNum !== 1 ? `<${tag} start="${startNum}">\n` : `<${tag}>\n`)
+  return { fastOk, fp }
+}
 
+function parseSlowListItems(
+  s: string,
+  p0: number,
+  len: number,
+  bKind: number,
+  bMark: number,
+  gfm: boolean,
+): { items: string[]; p: number; loose: boolean } {
   const items: string[] = []
-
   let p = p0
-
   let loose = false
   while (p < len) {
     const nl = nlAfter(s, p, len)
-    if (
-      isHr(s, p, nl) ||
-      !matchListHead(s, p, nl) ||
-      bKind !== lhKind ||
-      (bKind === 0 && bMark !== lhMark)
-    ) {
+    if (!isSameListHead(s, p, nl, bKind, bMark)) {
       break
     }
-
     const ind = lhInd
     const b0 = s.slice(p + ind, nl)
     let bp: string[] | null = null
@@ -168,14 +145,7 @@ export function emitList(
     while (q < len) {
       const qnl = nlAfter(s, q, len)
       if (isBlankRange(s, q, qnl)) {
-        let pk = nextLine(qnl, len)
-        while (pk < len) {
-          const pknl = nlAfter(s, pk, len)
-          if (!isBlankRange(s, pk, pknl)) {
-            break
-          }
-          pk = nextLine(pknl, len)
-        }
+        const pk = skipBlanks(s, nextLine(qnl, len), len)
         if (pk >= len) {
           break
         }
@@ -189,16 +159,10 @@ export function emitList(
           q = pk
           continue
         }
-        if (
-          !isHr(s, pk, pknl) &&
-          matchListHead(s, pk, pknl) &&
-          bKind === lhKind &&
-          (bKind > 0 || bMark === lhMark)
-        ) {
+        if (isSameListHead(s, pk, pknl, bKind, bMark)) {
           loose = true
           q = pk
         }
-
         break
       }
       if (isHr(s, q, qnl)) {
@@ -221,42 +185,69 @@ export function emitList(
         q = nextLine(qnl, len)
       } else {
         const nq = nextLine(qnl, len)
-        if (!isBlockStart(s, q, qnl, nq, nlAfter(s, nq, len), gfm)) {
-          if (!bp) {
-            bp = [b0]
-          }
-          bp.push(s.slice(q + ci, qnl))
-          q = nq
-        } else {
+        if (isBlockStart(s, q, qnl, nq, nlAfter(s, nq, len), gfm)) {
           break
         }
+        if (!bp) {
+          bp = [b0]
+        }
+        bp.push(s.slice(q + ci, qnl))
+        q = nq
       }
     }
-
     items.push(bp ? bp.join('\n') : b0)
     p = q
   }
+  return { items, p, loose }
+}
+
+export function emitList(
+  emitBlocksFn: EmitBlocksFn,
+  s: string,
+  p0: number,
+  len: number,
+  gfm: boolean,
+  breaks: boolean,
+  links: M.Links | null,
+  out: string[],
+): number {
+  const nl0 = nlAfter(s, p0, len)
+  if (isHr(s, p0, nl0) || !matchListHead(s, p0, nl0)) {
+    return -1
+  }
+  const bKind = lhKind
+  const bMark = lhMark
+  const ordered = bKind > 0
+  const tag = ordered ? 'ol' : 'ul'
+  const startNum = ordered ? bMark : 1
+  const openTag = ordered && startNum !== 1 ? `<${tag} start="${startNum}">\n` : `<${tag}>\n`
+  const { fastOk, fp } = scanFastListBounds(s, p0, len, bKind, bMark)
+  if (fastOk && listBounds.length > 0) {
+    out.push(openTag)
+    for (let i = 0; i < listBounds.length; i += 2) {
+      const ib = Number(listBounds[i + 1])
+      out.push('<li>')
+      const ia = gfm ? emitCheckbox(s, Number(listBounds[i]), ib, out) : Number(listBounds[i])
+      if (!isBlockStart(s, ia, ib, 0, 0, gfm)) {
+        emitInline(s, ia, ib, gfm, breaks, links, false, out)
+      } else {
+        emitBlocksFn(s, ia, ib, gfm, breaks, links, out)
+      }
+      out.push('</li>\n')
+    }
+    out.push(`</${tag}>\n`)
+    return fp
+  }
+  out.push(openTag)
+  const { items, p, loose } = parseSlowListItems(s, p0, len, bKind, bMark, gfm)
   for (let i = 0; i < items.length; i++) {
     let b = String(items[i])
     out.push('<li>')
-    if (
-      gfm &&
-      b.length >= 4 &&
-      b.charCodeAt(0) === 91 &&
-      (b.charCodeAt(1) === 32 || b.charCodeAt(1) === 120 || b.charCodeAt(1) === 88) &&
-      b.charCodeAt(2) === 93 &&
-      (b.charCodeAt(3) === 32 || b.charCodeAt(3) === 9)
-    ) {
-      out.push(
-        b.charCodeAt(1) !== 32
-          ? '<input checked="" disabled="" type="checkbox"> '
-          : '<input disabled="" type="checkbox"> ',
-      )
-      let k = 4
-      while (k < b.length && (b.charCodeAt(k) === 32 || b.charCodeAt(k) === 9)) {
-        k++
+    if (gfm) {
+      const k = emitCheckbox(b, 0, b.length, out)
+      if (k > 0) {
+        b = b.slice(k)
       }
-      b = b.slice(k)
     }
     const bnl = nlAfter(b, 0, b.length)
     if (!loose && !isBlockStart(b, 0, bnl, 0, 0, gfm)) {

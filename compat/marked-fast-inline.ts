@@ -277,6 +277,74 @@ function isHttpAt(s: string, i: number, end: number): number {
   return 0
 }
 
+function emitLineBreak(
+  s: string,
+  i: number,
+  ts: number,
+  end: number,
+  breaks: boolean,
+  out: string[],
+): number {
+  if (getHardSp() && i >= ts + 2 && s.charCodeAt(i - 1) === 32 && s.charCodeAt(i - 2) === 32) {
+    let sp = i - 2
+    while (sp > ts && s.charCodeAt(sp - 1) === 32) {
+      sp--
+    }
+    let q = i + 1
+    while (q < end && isWs(s.charCodeAt(q))) {
+      q++
+    }
+    if (q < end) {
+      if (sp > ts) {
+        out.push(s.slice(ts, sp))
+      }
+      out.push('<br>')
+      return i + 1
+    }
+  }
+  if (breaks && i + 1 < end) {
+    if (i > ts) {
+      out.push(s.slice(ts, i))
+    }
+    out.push('<br>')
+    return i + 1
+  }
+  return -1
+}
+
+function emitAmpEntity(s: string, i: number, ts: number, end: number, out: string[]): number {
+  const cp = decodeNumEntity(s, i + 1, end)
+  if (cp >= 0) {
+    if (i > ts) {
+      out.push(s.slice(ts, i))
+    }
+    let rep: string
+    if (cp === 38) {
+      rep = '&amp;'
+    } else if (cp === 60) {
+      rep = '&lt;'
+    } else if (cp === 62) {
+      rep = '&gt;'
+    } else if (cp === 34) {
+      rep = '&quot;'
+    } else if (cp === 39) {
+      rep = '&#39;'
+    } else {
+      rep = String.fromCodePoint(cp)
+    }
+    out.push(rep)
+    return getEntEnd()
+  }
+  if (!isEntityAt(s, i + 1, end)) {
+    if (i > ts) {
+      out.push(s.slice(ts, i))
+    }
+    out.push('&amp;')
+    return i + 1
+  }
+  return -1
+}
+
 export function emitInline(
   s: string,
   start: number,
@@ -312,106 +380,44 @@ export function emitInline(
     i = hit
     const c = s.charCodeAt(i)
     if (c === 10) {
-      if (getHardSp() && i >= ts + 2 && s.charCodeAt(i - 1) === 32 && s.charCodeAt(i - 2) === 32) {
-        let sp = i - 2
-        while (sp > ts && s.charCodeAt(sp - 1) === 32) {
-          sp--
-        }
-        let p = i + 1
-        while (p < end && isWs(s.charCodeAt(p))) {
-          p++
-        }
-        if (p < end) {
-          if (sp > ts) {
-            out.push(s.slice(ts, sp))
-          }
-          out.push('<br>')
-          i++
-          ts = i
-          continue
-        }
-      }
-      if (breaks && i + 1 < end) {
-        if (i > ts) {
-          out.push(s.slice(ts, i))
-        }
-        out.push('<br>')
+      const next = emitLineBreak(s, i, ts, end, breaks, out)
+      if (next >= 0) {
+        i = next
+        ts = next
+      } else {
         i++
-        ts = i
-        continue
       }
-      i++
       continue
     }
     if (c === 38) {
-      const cp = decodeNumEntity(s, i + 1, end)
-      if (cp >= 0) {
-        if (i > ts) {
-          out.push(s.slice(ts, i))
-        }
-        let rep: string
-        if (cp === 38) {
-          rep = '&amp;'
-        } else if (cp === 60) {
-          rep = '&lt;'
-        } else if (cp === 62) {
-          rep = '&gt;'
-        } else if (cp === 34) {
-          rep = '&quot;'
-        } else if (cp === 39) {
-          rep = '&#39;'
-        } else {
-          rep = String.fromCodePoint(cp)
-        }
-        out.push(rep)
-        i = getEntEnd()
-        ts = i
-        continue
-      }
-      if (!isEntityAt(s, i + 1, end)) {
-        if (i > ts) {
-          out.push(s.slice(ts, i))
-        }
-        out.push('&amp;')
+      const next = emitAmpEntity(s, i, ts, end, out)
+      if (next >= 0) {
+        i = next
+        ts = next
+      } else {
         i++
-        ts = i
-        continue
       }
-      i++
       continue
     }
+    let esc = ''
     if (c === 62) {
+      esc = '&gt;'
+    } else if (c === 34) {
+      esc = '&quot;'
+    } else if (c === 39) {
+      esc = '&#39;'
+    }
+    if (esc) {
       if (i > ts) {
         out.push(s.slice(ts, i))
       }
-      out.push('&gt;')
+      out.push(esc)
       i++
       ts = i
-      continue
-    }
-    if (c === 34) {
-      if (i > ts) {
-        out.push(s.slice(ts, i))
-      }
-      out.push('&quot;')
-      i++
-      ts = i
-      continue
-    }
-    if (c === 39) {
-      if (i > ts) {
-        out.push(s.slice(ts, i))
-      }
-      out.push('&#39;')
-      i++
-      ts = i
-      continue
-    }
-    if ((c === 104 || c === 119) && i > 0 && isWord(s.charCodeAt(i - 1))) {
-      i++
       continue
     }
     if (
+      ((c === 104 || c === 119) && i > 0 && isWord(s.charCodeAt(i - 1))) ||
       (c === 33 && (i + 1 >= end || s.charCodeAt(i + 1) !== 91)) ||
       (c === 95 && i > 0 && isWord(s.charCodeAt(i - 1))) ||
       (c === 126 && (i + 2 >= end || s.charCodeAt(i + 1) !== 126))

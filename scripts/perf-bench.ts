@@ -8,6 +8,7 @@ import {
   printBenchMarkdown,
   type RunStats,
 } from './perf-bench-rt.ts'
+import { resolveBenchLauncher, tryBoostSelfPriority, wrapBenchSpawn } from './perf-bench-win.ts'
 
 type Workload = {
   readonly id: string
@@ -230,6 +231,7 @@ function measureRuns(
   cwd: string,
   expectedResult: string | null,
   checkMem: boolean,
+  launcher: string | null,
 ): RunStats {
   const computeTimes: number[] = []
   const wallTimes: number[] = []
@@ -238,7 +240,8 @@ function measureRuns(
 
   for (let i = 0; i < RUNS; i++) {
     const t0 = performance.now()
-    const r = spawnSync(cmd, [...args], { cwd, encoding: 'utf8', timeout: 120000 })
+    const target = wrapBenchSpawn(launcher, cmd, args)
+    const r = spawnSync(target.cmd, [...target.args], { cwd, encoding: 'utf8', timeout: 120000 })
     const wall = performance.now() - t0
     if (r.status !== 0) {
       return failStats(firstLine(r.stderr || r.stdout || `exit ${r.status}`))
@@ -301,10 +304,11 @@ function runWorkload(
   workDir: string,
   withFast: boolean,
   extras: readonly ExtraRuntime[],
+  launcher: string | null,
 ): BenchRow {
   const entry = join(workDir, `${w.id}.ts`)
   writeFileSync(entry, w.source)
-  const node = measureRuns(process.execPath, [entry], workDir, null, false)
+  const node = measureRuns(process.execPath, [entry], workDir, null, false, launcher)
   if (!node.ok) {
     return {
       label: w.label,
@@ -322,13 +326,13 @@ function runWorkload(
 
   const extraRuns = extras.map((runtime) => ({
     runtime,
-    stats: measureRuns(runtime.bin, [entry], workDir, node.result, false),
+    stats: measureRuns(runtime.bin, [entry], workDir, node.result, false, launcher),
   }))
 
   const smallExe = join(workDir, `${w.id}-small${win ? '.exe' : ''}`)
   const smallBuild = buildBinary(entry, smallExe, false)
   const small = smallBuild.ok
-    ? measureRuns(smallExe, [], workDir, node.result, true)
+    ? measureRuns(smallExe, [], workDir, node.result, true, launcher)
     : failStats(`build: ${smallBuild.error}`)
 
   let fastKb = 0
@@ -338,7 +342,7 @@ function runWorkload(
     const fastBuild = buildBinary(entry, fastExe, true)
     fastKb = fastBuild.kb
     fast = fastBuild.ok
-      ? measureRuns(fastExe, [], workDir, node.result, true)
+      ? measureRuns(fastExe, [], workDir, node.result, true, launcher)
       : failStats(`build: ${fastBuild.error}`)
   }
 
@@ -366,9 +370,15 @@ function main() {
   const selected = filter.length ? WORKLOADS.filter((w) => filter.includes(w.id)) : WORKLOADS
   const tmpRoot = join(rootDir, '.jex', 'tmp')
   mkdirSync(tmpRoot, { recursive: true })
+  tryBoostSelfPriority()
+  const launcher = resolveBenchLauncher(rootDir)
+  if (win && launcher) {
+    console.error('[perf-bench] windows p-core launcher active (EcoQoS off, high priority)')
+  }
+
   const workDir = mkdtempSync(join(tmpRoot, 'perf-bench-'))
   try {
-    const rows = selected.map((w) => runWorkload(w, workDir, withFast, extras))
+    const rows = selected.map((w) => runWorkload(w, workDir, withFast, extras, launcher))
     const allOk = printBenchMarkdown(rows, withFast, extras, RUNS)
     if (!allOk) {
       process.exitCode = 1

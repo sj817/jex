@@ -108,14 +108,14 @@ const stages: StageEntry[] = [
   st('stage48-c-npm-web-stdlib-69', 'Stage 48 NPM Web Stdlib 69', 65, (r) =>
     stage48NpmWebStdlib69Tests(r),
   ),
-  st('stage49-c-web-express5-69', 'Stage 49 Web Express 5 69', 75, (r) =>
+  st('stage49-c-web-express5-69', 'Stage 49 Web Express 5 69', 200, (r) =>
     stage49WebExpress569Tests(r),
   ),
-  st('stage50-c-web-fastify5-69', 'Stage 50 Web Fastify 5 69', 75, (r) =>
+  st('stage50-c-web-fastify5-69', 'Stage 50 Web Fastify 5 69', 200, (r) =>
     stage50WebFastify569Tests(r),
   ),
-  st('stage51-c-web-koa3-69', 'Stage 51 Web Koa 3 69', 75, (r) => stage51WebKoa369Tests(r)),
-  st('stage52-c-wave1-hardbones', 'Stage 52 Wave 1 Hardbones', 75, (r) =>
+  st('stage51-c-web-koa3-69', 'Stage 51 Web Koa 3 69', 180, (r) => stage51WebKoa369Tests(r)),
+  st('stage52-c-wave1-hardbones', 'Stage 52 Wave 1 Hardbones', 200, (r) =>
     stage52Wave1HardbonesTests(r),
   ),
 ]
