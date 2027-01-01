@@ -24,7 +24,7 @@ pub const CallablePropsMeta = struct {
     const getEnvProto = CallableProps.getEnvProto;
     const getProps = CallableProps.getProps;
 
-    const ensureProps = CallableProps.ensureProps;
+    const ensurePropsFor = CallableProps.ensurePropsFor;
     const canHaveExpando = CallableProps.canHaveExpando;
     const ensureExpando = CallableProps.ensureExpando;
 
@@ -88,7 +88,7 @@ pub const CallablePropsMeta = struct {
     fn resolveMetaTarget(obj: V, create_if_missing: bool) ?MetaTarget {
         if (obj.isCall()) {
             const cp = if (create_if_missing)
-                ensureProps(obj.asCall())
+                ensurePropsFor(obj)
             else
                 (getProps(obj.asCall()) orelse return null);
             return .{ .props = cp, .owner = obj.asCall().env };

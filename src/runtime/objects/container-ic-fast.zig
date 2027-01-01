@@ -46,6 +46,22 @@ pub const CollectionIcFast = struct {
         return @call(.never_inline, ShapeTable.getStrBorrowedIC, .{ base, key, ic });
     }
 
+    pub inline fn getStrSlotRawIC(base: V, key: []const u8, ic: *PropIC) ?V {
+        _ = key;
+        if ((comptime Collection.use_dense_vals) and base.isCol()) {
+            const c = base.asCol();
+            const s = c.shape_id;
+            if (s == ic.mono_shape and s != 0 and c.isDense() and ic.pos_epoch == StubCache.curEpoch()) {
+                const sl = ic.slots[0];
+                if (sl < PropIC.absent_slot) {
+                    const v = PropIC.slotAt(c, sl);
+                    if (!v.isCall()) return v;
+                }
+            }
+        }
+        return null;
+    }
+
     pub const propTruthIC = ShapeTable.propTruthIC;
 
     pub fn getStrIC(base: V, key: []const u8, ic: *PropIC) V {

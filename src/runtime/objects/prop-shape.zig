@@ -25,8 +25,8 @@ pub const ShapeTable = struct {
     const defineStrIC = DefineIC.defineStr;
     const dict_shape: u32 = 0;
     const empty_obj_shape: u32 = 1;
-    const max_shapes: u32 = 4096;
-    const max_dense_props: usize = 16;
+    const max_shapes: u32 = 8192;
+    const max_dense_props: usize = 64;
 
     const Edge = struct { parent: u32 = 0, hash: u32 = 0, child: u32 = 0 };
     const Node = struct { parent: u32 = 0, key: V = .undef };

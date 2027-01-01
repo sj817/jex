@@ -136,6 +136,8 @@ pub const CollectionPool = struct {
     var pool4: SlabClass(4, 4096) = .{};
     var pool8: SlabClass(8, 4096) = .{};
     var pool16: SlabClass(16, 4096) = .{};
+    var pool32: SlabClass(32, 1024) = .{};
+    var pool64: SlabClass(64, 512) = .{};
 
     inline fn initPayload(kind: CollectionKind) CollectionPayload {
         if (kind == .object) return .{ .prop_index = null };
@@ -166,7 +168,14 @@ pub const CollectionPool = struct {
             .{ .prop_index = null }
         else
             .{ .array_extra = null };
-        inline for (.{ .{ &pool4, 4, 2 }, .{ &pool8, 8, 3 }, .{ &pool16, 16, 4 } }) |spec| {
+        const pool_specs = .{
+            .{ &pool4, 4, 2 },
+            .{ &pool8, 8, 3 },
+            .{ &pool16, 16, 4 },
+            .{ &pool32, 32, 5 },
+            .{ &pool64, 64, 6 },
+        };
+        inline for (pool_specs) |spec| {
             if (want_cap <= spec[1]) {
                 const node = spec[0].pop();
                 node.col = .{
@@ -198,12 +207,14 @@ pub const CollectionPool = struct {
 
     pub const bucket_mask: u8 = 0x07;
 
-    // Fast path for pure inline pool4/pool8 objects & arrays whose refs hit 0.
+    // Fast path for pure inline pool4..pool64 objects & arrays whose refs hit 0.
     // Skips dropZero dispatch, Weak/FnOwner/ArrayExtras checks, and dead field resets
     // since allocCap overwrites the entire Collection header on the next pop().
     pub inline fn fastDropInline(self: *Collection) bool {
         const b = self.inline_bucket & bucket_mask;
-        if ((b != 2 and b != 3) or !self.inline_attached or self.props != null or self.has_weak) return false;
+        if (b < 2 or b > 6 or !self.inline_attached or self.props != null or self.has_weak) {
+            return false;
+        }
         const k = self.kind;
         if (k == .object) {
             if (self.data.prop_index != null) return false;
@@ -216,7 +227,13 @@ pub const CollectionPool = struct {
             const tag = v.tag16();
             if (tag >= V.TAG_SLICE_STR and tag <= V.TAG_CALL) v.drop();
         }
-        if (b == 2) pool4.push(self) else pool8.push(self);
+        switch (b) {
+            2 => pool4.push(self),
+            3 => pool8.push(self),
+            4 => pool16.push(self),
+            5 => pool32.push(self),
+            else => pool64.push(self),
+        }
         return true;
     }
 
@@ -226,12 +243,14 @@ pub const CollectionPool = struct {
             2 => pool4.push(self),
             3 => pool8.push(self),
             4 => pool16.push(self),
+            5 => pool32.push(self),
+            6 => pool64.push(self),
             else => allocator.destroy(self),
         }
     }
 
     fn cleanup() void {
-        inline for (.{ &pool0, &pool4, &pool8, &pool16 }) |p| p.drain();
+        inline for (.{ &pool0, &pool4, &pool8, &pool16, &pool32, &pool64 }) |p| p.drain();
     }
 
     fn cloneNoArc(self: *Collection) V {

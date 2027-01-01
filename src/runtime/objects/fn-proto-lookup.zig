@@ -41,6 +41,7 @@ pub const FnProtoLookup = struct {
         var depth: usize = 0;
         while (cur) |p| : (depth += 1) {
             if (depth >= 32) return null;
+            p.inline_bucket |= ProtoSlackIC.PROTO_OBJ_BIT;
             if (p.lookup(key)) |sl| return sl;
             cur = nextProto(p);
         }

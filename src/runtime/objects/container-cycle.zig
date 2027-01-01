@@ -50,7 +50,6 @@ pub const ContainerCycle = struct {
                     if (!has_child) return null;
                 }
             },
-
             .date,
             .bigint,
             .symbol,
@@ -64,6 +63,7 @@ pub const ContainerCycle = struct {
             .crypto_key,
             .crypto_sign,
             .crypto_ecdh,
+            => return null,
             .crypto_dh,
             .x509_cert,
             .net_blocklist,
@@ -81,14 +81,11 @@ pub const ContainerCycle = struct {
             .fs_handle,
             .mime_params,
             => return null,
-
             else => {},
         };
-        Collection.epoch += 1;
 
-        if (node.reaches(self)) {
-            return node;
-        }
+        Collection.epoch += 1;
+        if (node.reaches(self)) return node;
         return null;
     }
 
@@ -111,118 +108,104 @@ pub const ContainerCycle = struct {
         checkCycleNamed(self, "", value);
     }
 
+    inline fn valReaches(v: V, target: *Collection) bool {
+        if (v.storage()) |n| return n.reaches(target);
+        return false;
+    }
+
+    fn reachesArray(self: *Collection, target: *Collection) bool {
+        if (self.data.array_extra) |ex| {
+            if (ex.match_groups) |grp| {
+                if (valReaches(grp, target)) return true;
+            }
+            if (ex.template_raw) |raw| {
+                if (valReaches(raw, target)) return true;
+            }
+        }
+        for (self.items) |child| if (valReaches(child, target)) return true;
+        return false;
+    }
+
+    fn reachesObject(self: *Collection, target: *Collection) bool {
+        if (self.isDense()) {
+            for (self.items) |it| if (valReaches(it, target)) return true;
+            return false;
+        }
+        var i: usize = 1;
+        while (i < self.items.len) : (i += 2) {
+            if (valReaches(self.items[i], target)) return true;
+        }
+        return false;
+    }
+
+    fn reachesPromise(self: *Collection, target: *Collection) bool {
+        if (comptime !feat.async_rt) return false;
+        const ps = self.data.promise orelse return false;
+        if (valReaches(ps.value, target)) return true;
+        for (ps.reactions.items) |r| {
+            if (r.on_fulfilled) |f| {
+                if (valReaches(f, target)) return true;
+            }
+            if (r.on_rejected) |f| {
+                if (valReaches(f, target)) return true;
+            }
+            if (r.child) |c| {
+                if (c.reaches(target)) return true;
+            }
+            if (r.async_frame) |af_c| {
+                if (af_c.reaches(target)) return true;
+            }
+        }
+        return false;
+    }
+
+    fn reachesAsyncFrame(self: *Collection, target: *Collection) bool {
+        if (comptime !feat.async_rt) return false;
+        const af = self.data.async_frame orelse return false;
+        for (af.slots) |v| if (valReaches(v, target)) return true;
+        for (af.env) |v| if (valReaches(v, target)) return true;
+        if (valReaches(af.receiver, target)) return true;
+        if (valReaches(af.resume_val, target)) return true;
+        if (valReaches(af.yield_val, target)) return true;
+        if (af.out) |o| {
+            if (o.reaches(target)) return true;
+        }
+        for (af.gen_queue.items) |req| {
+            if (valReaches(req.arg, target) or req.out.reaches(target)) return true;
+        }
+
+        return false;
+    }
+
     fn reaches(self: *Collection, target: *Collection) bool {
         if (self.id == target.id) return true;
+
         if (self.visited == Collection.epoch) return false;
         self.visited = Collection.epoch;
+
         if (self.props) |p| {
             if (p.reaches(target)) return true;
         }
-        switch (self.kind) {
-            .array => {
-                if (self.data.array_extra) |ex| {
-                    if (ex.match_groups) |grp| {
-                        if (grp.storage()) |n| {
-                            if (n.reaches(target)) return true;
-                        }
-                    }
-                    if (ex.template_raw) |raw| {
-                        if (raw.storage()) |n| {
-                            if (n.reaches(target)) return true;
-                        }
-                    }
-                }
-                for (self.items) |child| {
-                    if (child.storage()) |n| {
-                        if (n.reaches(target)) return true;
-                    }
-                }
-            },
-            .object => {
-                if (self.isDense()) {
-                    for (self.items) |it| {
-                        if (it.storage()) |n| {
-                            if (n.reaches(target)) return true;
-                        }
-                    }
-                } else {
-                    var i: usize = 1;
 
-                    while (i < self.items.len) : (i += 2) {
-                        if (self.items[i].storage()) |n| {
-                            if (n.reaches(target)) return true;
-                        }
-                    }
-                }
+        return switch (self.kind) {
+            .array => reachesArray(self, target),
+            .object => reachesObject(self, target),
+            .map, .set => blk: {
+                for (self.data.table.?.entries.items) |row| if (row.active) {
+                    if (valReaches(row.key, target) or valReaches(row.value, target)) break :blk true;
+                };
+                break :blk false;
             },
-            .map, .set => for (self.data.table.?.entries.items) |row| if (row.active) {
-                if (row.key.storage()) |n| {
-                    if (n.reaches(target)) return true;
-                }
-                if (row.value.storage()) |n| {
-                    if (n.reaches(target)) return true;
-                }
-            },
-            .weak_map, .weak_set => {
-                if (comptime feat.weak) {
-                    if (self.data.weak_table) |wt| {
-                        if (wt.reaches(target)) {
-                            return true;
-                        }
-                    }
-                }
-            },
-            .proxy => {
-                if (comptime feat.proxy) {
-                    if (self.data.proxy) |p| {
-                        if (p.reaches(target)) {
-                            return true;
-                        }
-                    }
-                }
-            },
-            .iterator => {
-                if (self.data.iter) |st| {
-                    if (!st.done) {
-                        if (st.target) |t| {
-                            if (t.reaches(target)) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-            },
-            .date,
-            .bigint,
-            .symbol,
-            .regexp,
-            .bytes,
-            .url,
-            .search_params,
-            .text_codec,
-            .crypto_hash,
-            .crypto_cipher,
-            .crypto_key,
-            .crypto_sign,
-            .crypto_ecdh,
-            .crypto_dh,
-            .x509_cert,
-            .net_blocklist,
-            .net_sockaddr,
-            .async_local,
-            .test_ctx,
-            .headers,
-            .http_server_res,
-            .array_buffer,
-            .typed_array,
-            .data_view,
-            .blob,
-            .string_decoder,
-            .fs_dir,
-            .fs_handle,
-            .mime_params,
-            => {},
-
+            .weak_map, .weak_set => (comptime feat.weak) and
+                (if (self.data.weak_table) |wt| wt.reaches(target) else false),
+            .proxy => (comptime feat.proxy) and
+                (if (self.data.proxy) |p| p.reaches(target) else false),
+            .iterator => if (self.data.iter) |st|
+                (!st.done and if (st.target) |t| t.reaches(target) else false)
+            else
+                false,
+            .promise => reachesPromise(self, target),
+            .async_frame => reachesAsyncFrame(self, target),
             .http_request,
             .http_response,
             .http_server,
@@ -237,6 +220,7 @@ pub const ContainerCycle = struct {
             .child_stream,
             .node_stream,
             .net_server,
+            => NodeDispatch.reachesExtended(self, target),
             .net_socket,
             .dgram_socket,
             .readline,
@@ -251,72 +235,8 @@ pub const ContainerCycle = struct {
             .tls_socket,
             .test_mock,
             .mime_type,
-            => if (NodeDispatch.reachesExtended(self, target)) return true,
-            .promise => if (comptime feat.async_rt)
-                if (self.data.promise) |ps| {
-                    if (ps.value.storage()) |n| {
-                        if (n.reaches(target)) return true;
-                    }
-                    for (ps.reactions.items) |r| {
-                        if (r.on_fulfilled) |f| {
-                            if (f.storage()) |n| {
-                                if (n.reaches(target)) return true;
-                            }
-                        }
-                        if (r.on_rejected) |f| {
-                            if (f.storage()) |n| {
-                                if (n.reaches(target)) return true;
-                            }
-                        }
-
-                        if (r.child) |c| {
-                            if (c.reaches(target)) return true;
-                        }
-
-                        if (r.async_frame) |af_c| {
-                            if (af_c.reaches(target)) return true;
-                        }
-                    }
-                },
-            .async_frame => if (comptime feat.async_rt)
-                if (self.data.async_frame) |af| {
-                    for (af.slots) |v| {
-                        if (v.storage()) |n| {
-                            if (n.reaches(target)) return true;
-                        }
-                    }
-
-                    for (af.env) |v| {
-                        if (v.storage()) |n| {
-                            if (n.reaches(target)) return true;
-                        }
-                    }
-                    if (af.receiver.storage()) |n| {
-                        if (n.reaches(target)) return true;
-                    }
-
-                    if (af.resume_val.storage()) |n| {
-                        if (n.reaches(target)) return true;
-                    }
-
-                    if (af.yield_val.storage()) |n| {
-                        if (n.reaches(target)) return true;
-                    }
-
-                    if (af.out) |o| {
-                        if (o.reaches(target)) return true;
-                    }
-
-                    for (af.gen_queue.items) |req| {
-                        if (req.arg.storage()) |n| {
-                            if (n.reaches(target)) return true;
-                        }
-
-                        if (req.out.reaches(target)) return true;
-                    }
-                },
-        }
-
-        return false;
+            => NodeDispatch.reachesExtended(self, target),
+            else => false,
+        };
     }
 };

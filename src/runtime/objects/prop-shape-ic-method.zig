@@ -116,7 +116,7 @@ pub const ShapeTableIcMethod = struct {
     ) V {
         const op: MethodIC.BuiltinOp = comptime MethodIC.resolveBuiltinOp(name);
         if (!base.isCol()) {
-            if (comptime op != .none and op != .arr_push and op != .arr_pop) {
+            if (comptime MethodIC.isStrOp(op)) {
                 if (base.isStr()) return MethodIC.dispatchStrMode(op, name, base, args, drop_base);
             }
             return Builtins.method(name, if (drop_base) base else base.read(), args);
@@ -124,6 +124,9 @@ pub const ShapeTableIcMethod = struct {
         const c = base.asCol();
         if (comptime op == .arr_push or op == .arr_pop or op == .arr_slice) {
             if (MethodIC.tryArrayFastMode(name, c, base, args, drop_base)) |res| return res;
+        }
+        if (comptime op == .map_get or op == .map_set or op == .set_has or op == .set_add) {
+            if (MethodIC.tryMapSetFastMode(op, c, base, args, drop_base)) |res| return res;
         }
         const dense_ok = !Collection.use_dense_vals or c.isDense() or c.items.len == 0;
         const has_props = c.kind == .object or c.props != null or c.class_id != null;

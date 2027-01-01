@@ -27,7 +27,9 @@ pub const CycleGc = struct {
     const STATIC_IMMORTAL: u32 = std.math.maxInt(u32);
 
     const static_cap: usize = 4096;
-    const threshold: usize = 2048;
+    pub const min_threshold: usize = 2048;
+    pub const max_threshold: usize = 65536;
+    pub var threshold: usize = min_threshold;
 
     var purple_buf: [static_cap]*Collection = undefined;
     var purple_len: usize = 0;
@@ -94,8 +96,24 @@ pub const CycleGc = struct {
             .fs_handle,
             .mime_params,
             => true,
-            .array => c.data.array_extra == null and c.items.len == 0,
-            .object => c.items.len == 0,
+            .array => blk: {
+                if (c.data.array_extra != null or c.items.len > 16) break :blk false;
+                for (c.items) |v| {
+                    const ok = v.isNum() or v.isBool() or v.isNil() or v.isUndef() or v.isStr();
+                    if (!ok) break :blk false;
+                }
+                break :blk true;
+            },
+            .object => blk: {
+                if (c.has_accessor or c.has_proto or c.class_id != null) break :blk false;
+                if (c.items.len == 0) break :blk true;
+                if (!c.isDense() or c.items.len > 16) break :blk false;
+                for (c.items) |v| {
+                    const ok = v.isNum() or v.isBool() or v.isNil() or v.isUndef() or v.isStr();
+                    if (!ok) break :blk false;
+                }
+                break :blk true;
+            },
             else => false,
         };
     }

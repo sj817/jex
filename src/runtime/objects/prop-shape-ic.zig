@@ -44,12 +44,18 @@ pub const PropIC = struct {
     const InlineNode4 = struct { col: Collection, tail: [4]V, slab: *anyopaque, slot_idx: u8 };
     const InlineNode8 = struct { col: Collection, tail: [8]V, slab: *anyopaque, slot_idx: u8 };
     const InlineNode16 = struct { col: Collection, tail: [16]V, slab: *anyopaque, slot_idx: u8 };
+    const InlineNode32 = struct { col: Collection, tail: [32]V, slab: *anyopaque, slot_idx: u8 };
+    const InlineNode64 = struct { col: Collection, tail: [64]V, slab: *anyopaque, slot_idx: u8 };
     pub const inline_tail_off: usize = @offsetOf(InlineNode4, "tail") - @offsetOf(InlineNode4, "col");
 
     comptime {
         const off8 = @offsetOf(InlineNode8, "tail") - @offsetOf(InlineNode8, "col");
         const off16 = @offsetOf(InlineNode16, "tail") - @offsetOf(InlineNode16, "col");
-        if (inline_tail_off != off8 or inline_tail_off != off16 or (inline_tail_off % @alignOf(V)) != 0) {
+        const off32 = @offsetOf(InlineNode32, "tail") - @offsetOf(InlineNode32, "col");
+        const off64 = @offsetOf(InlineNode64, "tail") - @offsetOf(InlineNode64, "col");
+        const same = inline_tail_off == off8 and inline_tail_off == off16 and
+            inline_tail_off == off32 and inline_tail_off == off64;
+        if (!same or (inline_tail_off % @alignOf(V)) != 0) {
             @compileError("InlineNode tail offset mismatch");
         }
     }

@@ -12,7 +12,7 @@ const V = _zls.V;
 // @jex-zls:end
 
 pub const MegaIC = struct {
-    pub const empty: u32 = std.math.maxInt(u32);
+    pub const empty: u32 = 0;
     pub const absent_slot: u32 = 0xFFFF_FFFE;
 
     pub const PropEntry = struct {
@@ -35,6 +35,7 @@ pub const MegaIC = struct {
     var mega_get_v: [512]PropEntry = @splat(.{});
     var mega_meth: [1024]MethEntry = @splat(.{});
     var mega_meth_v: [256]MethEntry = @splat(.{});
+    var dirty: bool = false;
 
     pub inline fn curEpoch() u32 {
         const c_ep: u32 = if (comptime @hasDecl(Class, "proto_epoch"))
@@ -69,6 +70,7 @@ pub const MegaIC = struct {
     }
 
     pub inline fn getProp(shape: u32, key: []const u8, ep: u32, require_set: bool, neg_ep: u32) ?PropEntry {
+        if (shape == 0) return null;
         const h = hash(shape, key);
         const e1 = mega_get[h & 2047];
         if (matchKey(e1, shape, key)) {
@@ -100,9 +102,11 @@ pub const MegaIC = struct {
             mega_get_v[(hash(p.shape, p.key) >> 11) & 511] = p.*;
         }
         p.* = .{ .shape = shape, .epoch = ep, .slot = slot, .can_set = can_set, .key = stable_key };
+        dirty = true;
     }
 
     pub inline fn getMeth(shape: u32, key: []const u8, ep: u32) ?MethEntry {
+        if (shape == 0) return null;
         const h = hash(shape, key);
         const e1 = mega_meth[h & 1023];
         if (e1.epoch == ep and matchKey(e1, shape, key)) return e1;
@@ -123,12 +127,15 @@ pub const MegaIC = struct {
             mega_meth_v[(hash(p.shape, p.key) >> 10) & 255] = p.*;
         }
         p.* = .{ .shape = shape, .epoch = ep, .slot = slot, .key = stable_key, .code = code };
+        dirty = true;
     }
 
     pub fn cleanup() void {
+        if (!dirty) return;
         @memset(&mega_get, PropEntry{});
         @memset(&mega_get_v, PropEntry{});
         @memset(&mega_meth, MethEntry{});
         @memset(&mega_meth_v, MethEntry{});
+        dirty = false;
     }
 };

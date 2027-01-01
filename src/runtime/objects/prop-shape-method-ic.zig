@@ -31,6 +31,10 @@ pub const MethodIC = struct {
         str_trim = 13,
         str_char_at = 14,
         str_at = 15,
+        map_get = 16,
+        map_set = 17,
+        set_has = 18,
+        set_add = 19,
     };
 
     shapes: [8]u32 align(32) = @splat(empty),
@@ -58,7 +62,8 @@ pub const MethodIC = struct {
             .{ "substring", .str_sub },          .{ "substr", .str_sub },              .{ "charAt", .str_char_at },
             .{ "at", .str_at },                  .{ "charCodeAt", .str_char_code_at }, .{ "indexOf", .str_index_of },
             .{ "startsWith", .str_starts_with }, .{ "endsWith", .str_ends_with },      .{ "includes", .str_includes },
-            .{ "split", .str_split },            .{ "trim", .str_trim },
+            .{ "split", .str_split },            .{ "trim", .str_trim },               .{ "get", .map_get },
+            .{ "set", .map_set },                .{ "has", .set_has },                 .{ "add", .set_add },
         };
         inline for (map) |e| if (std.mem.eql(u8, name, e[0])) return e[1];
         return .none;
@@ -173,6 +178,60 @@ pub const MethodIC = struct {
         return null;
     }
 
+    pub inline fn isStrOp(op: BuiltinOp) bool {
+        return switch (op) {
+            .arr_slice,
+            .str_slice,
+            .str_sub,
+            .str_char_code_at,
+            .str_index_of,
+            .str_starts_with,
+            => true,
+            .str_ends_with,
+            .str_includes,
+            .str_split,
+            .str_trim,
+            .str_char_at,
+            .str_at,
+            => true,
+            else => false,
+        };
+    }
+
+    pub inline fn tryMapSetFastMode(
+        comptime op: BuiltinOp,
+        c: *Collection,
+        base: V,
+        args: []const V,
+        comptime drop_base: bool,
+    ) ?V {
+        if (c.props != null or c.has_proto or c.class_id != null) return null;
+        if (comptime op == .map_get) {
+            if (c.kind != .map) return null;
+            defer Builtins.release(args);
+            defer if (drop_base) base.drop();
+            return c.data.table.?.get(Builtins.arg(args, 0));
+        } else if (comptime op == .map_set) {
+            if (c.kind != .map or !use_arc) return null;
+            defer Builtins.release(args);
+            c.data.table.?.set(c, Builtins.arg(args, 0), Builtins.arg(args, 1), false);
+            if (drop_base) return base;
+            return base.read();
+        } else if (comptime op == .set_has) {
+            if (c.kind != .set) return null;
+            defer Builtins.release(args);
+            defer if (drop_base) base.drop();
+            return V.makeBool(c.data.table.?.has(Builtins.arg(args, 0)));
+        } else if (comptime op == .set_add) {
+            if (c.kind != .set or !use_arc) return null;
+            defer Builtins.release(args);
+            c.data.table.?.set(c, Builtins.arg(args, 0), .undef, true);
+            if (drop_base) return base;
+            return base.read();
+        }
+        return null;
+    }
+
     inline fn lookup(self: *const MethodIC, shape: u32, ep: u32) ?usize {
         if (self.epoch != ep or shape == 0 or shape == ShapeTable.dict_shape) return null;
         const v_shapes: @Vector(8, u32) = self.shapes;
@@ -191,6 +250,7 @@ pub const MethodIC = struct {
 
     fn record(self: *MethodIC, shape: u32, slot_idx: u32, code: ?*const fn (Frame) V, ep: u32) void {
         if (shape == 0 or shape == empty) return;
+
         if (self.epoch != ep) {
             self.shapes, self.mono_shape, self.mono_poly, self.epoch = .{ @splat(empty), 0, false, ep };
         }
@@ -199,6 +259,7 @@ pub const MethodIC = struct {
             self.noteMono(shape, i);
             return;
         };
+
         const v: usize = self.next & 7;
         self.next +%= 1;
         self.shapes[v], self.slots[v], self.codes[v] = .{ shape, slot_idx, code };

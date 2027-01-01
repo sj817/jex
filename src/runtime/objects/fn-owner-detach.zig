@@ -4,6 +4,7 @@ const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
 const Callable = _zls.Callable;
+const CallableObj = _zls.CallableObj;
 const Collection = _zls.Collection;
 const Frame = _zls.Frame;
 const V = _zls.V;
@@ -93,7 +94,7 @@ pub const FnOwnerDetach = struct {
             const prop = obj.items[i];
             if (!prop.isCall()) continue;
             const env = prop.asCall().env orelse continue;
-            if (env.refs != 1 or env.items.len == 0) continue;
+            if (env.refs != 1 or callRefs(prop) != 1 or env.items.len == 0) continue;
             const lim = @min(env.items.len, 32);
             var mask: u64 = 0;
             for (env.items[0..lim], 0..) |it, j| {
@@ -122,6 +123,10 @@ pub const FnOwnerDetach = struct {
             return (@as(u64, 1) << sh_lo) | (@as(u64, 1) << sh_hi);
         }
         return 0;
+    }
+
+    inline fn callRefs(v: V) u32 {
+        return @as(*const CallableObj, @ptrFromInt(v.ptrInt())).refs;
     }
 
     fn detachClosureFor(owner: *Collection, value: V) ?V {
@@ -155,7 +160,7 @@ pub const FnOwnerDetach = struct {
             Collection.epoch += 1;
             if (p.reaches(owner)) return null;
         }
-        if (env.refs == 1) {
+        if (env.refs == 1 and callRefs(value) == 1) {
             for (env.items[0..lim], 0..) |*slot, i| if ((mask & ownerMaskBit(i)) != 0) slot.replace(.undef);
             env.owner_slots |= mask;
             return value;

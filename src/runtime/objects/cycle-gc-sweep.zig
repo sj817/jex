@@ -184,11 +184,28 @@ pub const CycleGcSweep = struct {
             setColor(w, WHITE);
         }
         for (CycleGc.white_buf.items) |w| breakEdges(w);
+        const scanned_roots = roots.items.len;
+        const freed_roots = CycleGc.white_buf.items.len;
         for (CycleGc.white_buf.items) |w| {
             clearMeta(w);
             w.drop();
         }
         CycleGc.white_buf.clearRetainingCapacity();
+
+        var next_threshold = CycleGc.threshold;
+        if (freed_roots * 8 < scanned_roots) {
+            next_threshold = @min(CycleGc.max_threshold, next_threshold * 2);
+        } else if (freed_roots * 2 >= scanned_roots) {
+            next_threshold = @max(CycleGc.min_threshold, next_threshold / 2);
+        }
+        if (Collection.created > Collection.destroyed) {
+            const live_floor = @max(
+                CycleGc.min_threshold,
+                (Collection.created - Collection.destroyed) / 4,
+            );
+            next_threshold = @max(next_threshold, live_floor);
+        }
+        CycleGc.threshold = @min(next_threshold, CycleGc.max_threshold);
     }
 
     pub fn drainAll() void {
@@ -208,6 +225,7 @@ pub const CycleGcSweep = struct {
         CycleGc.white_buf.deinit(allocator);
         CycleGc.white_buf = .empty;
         CycleGc.purple_len = 0;
+        CycleGc.threshold = CycleGc.min_threshold;
         CycleGc.collecting = false;
     }
 };

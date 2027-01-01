@@ -136,10 +136,12 @@ pub const ShapeTableIcOps = struct {
                 if (safe_val) {
                     if (s == ic.mono_shape and s != 0 and ic.pos_epoch == ep and (ic.can_set_mask & 1) != 0) {
                         PropIC.slotMutAt(c, ic.slots[0]).replace(value);
+                        ProtoSlackIC.bumpIfProtoObj(c);
                         return;
                     }
                     if (ic.lookupOrStub(s, key, true, 0)) |slot_idx| {
                         PropIC.slotMutAt(c, slot_idx).replace(value);
+                        ProtoSlackIC.bumpIfProtoObj(c);
                         return;
                     }
                     const proto_ok = !c.has_proto or (hasDenseProto(s) and noProtoSetter(c, key));
@@ -154,6 +156,7 @@ pub const ShapeTableIcOps = struct {
                                 c.items = c.items.ptr[0 .. ws + 1];
                                 c.items[ws] = value;
                                 c.shape_id = ic.w_to[ti];
+                                ProtoSlackIC.bumpIfProtoObj(c);
                                 return;
                             }
                         }
@@ -163,6 +166,7 @@ pub const ShapeTableIcOps = struct {
                     if (c.kind == .object and !c.has_accessor and !c.has_proto and key_ok and cls_ok) {
                         if (c.lookup(key)) |dest| {
                             dest.replace(value);
+                            ProtoSlackIC.bumpIfProtoObj(c);
                             if (c.isDense() and s != dict_shape) {
                                 ic.recordKey(s, @intCast(c.slotIndex(dest)), key, true);
                             }

@@ -178,7 +178,7 @@ pub const GlobalThisOps = struct {
 
     fn addCtor(col: *Collection, comptime name: []const u8, ctor: V, comptime proto_idx: usize) *Collection {
         CallableProps.appendRaw(col, str(name), ctor);
-        const p = CallableProps.ensureProps(ctor.asCall());
+        const p = CallableProps.ensurePropsFor(ctor);
         if (p.lookup("prototype") == null) {
             CallableProps.appendRaw(p, str("prototype"), Objects.protoSentinel(proto_idx, &.{}));
         }

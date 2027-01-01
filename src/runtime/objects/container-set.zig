@@ -25,6 +25,7 @@ const NumberBuiltin = _zls.NumberBuiltin;
 const Objects = _zls.Objects;
 const PropIC = _zls.PropIC;
 const PropIndex = _zls.PropIndex;
+const ProtoSlackIC = _zls.ProtoSlackIC;
 const ProxyHooks = _zls.ProxyHooks;
 const ShapeTable = _zls.ShapeTable;
 const SymbolRuntime = _zls.SymbolRuntime;
@@ -216,6 +217,7 @@ pub const ContainerSet = struct {
         checkCycleNamed(self, prop_name, stored);
         if (slot) |dest| {
             dest.replace(stored);
+            ProtoSlackIC.bumpIfProtoObj(self);
             if (ic) |cache| cacheSetSlot(self, prop_name, self.slotIndex(dest), cache);
             return;
         }
@@ -230,6 +232,7 @@ pub const ContainerSet = struct {
         const was_dense = self.isDense();
         const k_v = if (key) |kv| Objects.keyString(kv) else str(prop_name);
         self.appendPair(k_v, stored);
+        ProtoSlackIC.bumpIfProtoObj(self);
         if (ic) |cache| {
             cacheSetSlot(self, prop_name, self.items.len - 1, cache);
             if (was_dense and self.items.len == prev_len + 1) {

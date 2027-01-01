@@ -5,6 +5,7 @@ const std = _zls.std;
 const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
+const CallableObj = _zls.CallableObj;
 const CallablePropsMeta = _zls.CallablePropsMeta;
 const ClassCache = _zls.ClassCache;
 const Collection = _zls.Collection;
@@ -31,30 +32,50 @@ pub const CallableProps = struct {
     const ProtoKey = struct { code: usize, env_id: u64 };
     var named_props: std.AutoHashMapUnmanaged(usize, *Collection) = .empty;
     var env_protos: std.AutoHashMapUnmanaged(ProtoKey, V) = .empty;
+    var static_envs: std.ArrayListUnmanaged(*Collection) = .empty;
 
     fn cleanup() void {
         var it = named_props.valueIterator();
         while (it.next()) |ptr| ptr.*.drop();
         var pit = env_protos.valueIterator();
         while (pit.next()) |vp| vp.drop();
+        for (static_envs.items) |env| env.drop();
         named_props.deinit(allocator);
         env_protos.deinit(allocator);
+        static_envs.deinit(allocator);
         named_props = .empty;
         env_protos = .empty;
+        static_envs = .empty;
         ClassCache.cleanupParentCalls();
         FnOwnerDetach.cleanupWeakFnProps();
         ShapeTable.cleanup();
     }
 
     pub fn getEnvProto(c: Callable) ?V {
-        const env = c.env orelse return null;
-        return env_protos.get(.{ .code = @intFromPtr(c.code), .env_id = env.id });
+        const env_id: u64 = blk: {
+            if (c.env) |env| break :blk env.id;
+            if (c.named == 0) break :blk 0;
+            return null;
+        };
+        return env_protos.get(.{ .code = @intFromPtr(c.code), .env_id = env_id });
     }
 
     fn getProps(c: Callable) ?*Collection {
         if (c.env) |env| return env.props;
-        if (c.named != 0) return named_props.get(c.named);
-        return null;
+        if (c.named == 0) return null;
+        return named_props.get(c.named);
+    }
+
+    fn ensureEnv(base: V) ?*Collection {
+        const o: *CallableObj = @ptrFromInt(base.ptrInt());
+        if (o.c.env) |env| return env;
+        if (o.c.named != 0) return null;
+        const env = Collection.make(true, &.{}).asCol();
+        o.c.env = env;
+        if (o.refs == std.math.maxInt(u32)) {
+            static_envs.append(allocator, env) catch @panic("out of memory");
+        }
+        return env;
     }
 
     fn ensureProps(c: Callable) *Collection {
@@ -68,9 +89,19 @@ pub const CallableProps = struct {
         return p;
     }
 
+    fn ensurePropsFor(base: V) *Collection {
+        if (ensureEnv(base)) |env| {
+            if (env.props) |p| return p;
+            const p = Collection.make(false, &.{}).asCol();
+            env.props = p;
+            return p;
+        }
+        return ensureProps(base.asCall());
+    }
+
     fn canHaveExpando(k: Collection.Kind) bool {
         return k == .http_incoming or k == .http_server_res or k == .http_server or
-            k == .event_emitter or k == .regexp;
+            k == .event_emitter or k == .regexp or k == .array;
     }
 
     fn ensureExpando(self: *Collection) *Collection {
@@ -85,8 +116,9 @@ pub const CallableProps = struct {
     }
 
     fn ensurePrototype(c: Callable) V {
-        if (c.env) |env| {
-            const k = ProtoKey{ .code = @intFromPtr(c.code), .env_id = env.id };
+        if (c.env != null or c.named == 0) {
+            const env_id: u64 = if (c.env) |env| env.id else 0;
+            const k = ProtoKey{ .code = @intFromPtr(c.code), .env_id = env_id };
             if (env_protos.get(k)) |v| return v.read();
             const proto = Collection.make(false, &.{});
             env_protos.put(allocator, k, proto.read()) catch @panic("out of memory");
@@ -211,7 +243,10 @@ pub const CallableProps = struct {
             if (LangOps.lookupAccessor(p, "\x00s:", name) != null) return .undef;
             if (lookupProtoProp(base, p, name)) |pv| return pv;
         }
-        if (eq(u8, name, "prototype")) return ensurePrototype(c);
+        if (eq(u8, name, "prototype")) {
+            _ = ensureEnv(base);
+            return ensurePrototype(base.asCall());
+        }
         if (eq(u8, name, "length")) return Builtins.size(c.arity);
         if (eq(u8, name, "name")) return str("");
         return .undef;
@@ -293,7 +328,8 @@ pub const CallableProps = struct {
     fn setProp(base: V, key: V, value: V) void {
         const c = base.asCall();
         var buf: [64]u8 = undefined;
-        if (c.env) |env| {
+        const env_opt = ensureEnv(base);
+        if (env_opt) |env| {
             if (eq(u8, Collection.property(key, &buf), "prototype")) {
                 if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
                     if (value.storage()) |node| {
@@ -313,7 +349,7 @@ pub const CallableProps = struct {
                 return key.drop();
             }
         }
-        defineOnProps(base, ensureProps(c), c.env, key, value);
+        defineOnProps(base, ensurePropsFor(base), env_opt, key, value);
     }
 
     fn defineExpando(self: *Collection, key: V, value: V) void {

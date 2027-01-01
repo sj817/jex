@@ -13,7 +13,7 @@ const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
 pub const ProtoSlackIC = struct {
-    const max_shapes: usize = 4096;
+    const max_shapes: usize = 8192;
     const max_key_len: usize = 32;
 
     const CtorSlack = struct {
@@ -36,6 +36,7 @@ pub const ProtoSlackIC = struct {
         epoch: u32 = 0,
     };
 
+    pub const PROTO_OBJ_BIT: u8 = 0x40;
     var proto_lookup_epoch: u32 = 1;
     var shape_root: [max_shapes]u32 = @splat(0);
     var proto_roots: [max_shapes]?*Collection = @splat(null);
@@ -52,12 +53,17 @@ pub const ProtoSlackIC = struct {
         if (proto_lookup_epoch == 0) proto_lookup_epoch = 1;
     }
 
+    pub inline fn bumpIfProtoObj(c: *const Collection) void {
+        if ((c.inline_bucket & PROTO_OBJ_BIT) != 0) bumpProtoEpoch();
+    }
+
     pub fn ensureProtoRoot(proto: *Collection) u32 {
         if (comptime !use_arc) return 0;
         if (proto.kind != .object) return 0;
         if (proto_id_map.get(proto.id)) |root| return root;
         const root = ShapeTable.allocRoot();
         if (root == 0 or root >= max_shapes) return 0;
+        proto.inline_bucket |= PROTO_OBJ_BIT;
         proto_roots[root] = V.makeCol(proto).read().asCol();
         shape_root[root] = root;
         proto_id_map.put(allocator, proto.id, root) catch @panic("out of memory");

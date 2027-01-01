@@ -32,7 +32,7 @@ pub const ObjectExtraMeta = struct {
         const out = Builtins.arg(args, 0).read();
         const target_c: ?*Collection = tc_blk: {
             if (out.isCol()) break :tc_blk out.asCol();
-            if (out.isCall()) break :tc_blk CallableProps.ensureProps(out.asCall());
+            if (out.isCall()) break :tc_blk CallableProps.ensurePropsFor(out);
             break :tc_blk null;
         };
         if (target_c) |c| {

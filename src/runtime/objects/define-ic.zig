@@ -26,13 +26,14 @@ pub const DefineIC = struct {
     to_shape2: u32 = 0,
     slot_idx2: u32 = 0,
     const Mega = struct {
-        from: u32 = empty,
+        from: u32 = 0,
         to: u32 = 0,
         slot: u32 = 0,
         own: bool = false,
         key: []const u8 = &.{},
     };
     var mega: [1024]Mega = @splat(.{});
+    var dirty: bool = false;
 
     inline fn megaIdx(s: u32, key: []const u8) usize {
         return ((s *% 2654435761) ^ PropIndex.hashKey(key)) & 1023;
@@ -118,7 +119,7 @@ pub const DefineIC = struct {
                 } else if (s != 0) {
                     const m = mega[megaIdx(s, key)];
 
-                    if (m.from == s and m.own == own and m.key.len == key.len and
+                    if (m.from != 0 and m.from == s and m.own == own and m.key.len == key.len and
                         (m.key.ptr == key.ptr or std.mem.eql(u8, m.key, key)))
                     {
                         if (tryApply(c, m.from, m.to, m.slot, key, value)) return;
@@ -148,14 +149,14 @@ pub const DefineIC = struct {
                 true;
             const dense_proto_ok = !c.has_proto or
                 (ProtoSlackIC.hasProtoRoot(prev_shape) and no_proto_set);
-            const max_len: usize = if (Collection.use_dense_vals)
-                ShapeTable.max_dense_props + 2
+            const len_ok = if (Collection.use_dense_vals)
+                prev_len < ShapeTable.max_dense_props
             else
-                PropIndex.threshold_items;
+                prev_len + 2 < PropIndex.threshold_items;
             can_cache = c.kind == .object and prev_shape != 0 and
                 (!Collection.use_dense_vals or c.isDense() or prev_len == 0) and
                 prev_shape != ic.from_shape and prev_shape != ic.from_shape2 and
-                !c.has_accessor and dense_proto_ok and prev_len + 2 < max_len and
+                !c.has_accessor and dense_proto_ok and len_ok and
                 cls_ok and !ShapeTable.isUnsafeSpecialKey(key) and
                 !std.mem.eql(u8, key, "__proto__") and
                 !std.mem.eql(u8, key, "constructor");
@@ -198,8 +199,15 @@ pub const DefineIC = struct {
                         .own = own,
                         .key = key,
                     };
+                    dirty = true;
                 }
             }
         }
+    }
+
+    pub fn cleanup() void {
+        if (!dirty) return;
+        @memset(&mega, Mega{});
+        dirty = false;
     }
 };

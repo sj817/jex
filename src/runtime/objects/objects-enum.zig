@@ -29,14 +29,10 @@ pub const ObjectsEnum = struct {
 
     fn arrayIndex(key: []const u8) ?u32 {
         if (key.len == 0 or key.len > 10) return null;
-
         if (key.len > 1 and key[0] == '0') return null;
         for (key) |c| if (c < '0' or c > '9') return null;
-
         const n = std.fmt.parseInt(u64, key, 10) catch return null;
-
         if (n < 0xFFFFFFFF) return @intCast(n);
-
         return null;
     }
 
@@ -48,24 +44,24 @@ pub const ObjectsEnum = struct {
         return kb.len > 0 and kb[0] != 0 and (kb[0] < '0' or kb[0] > '9' or arrayIndex(kb) == null);
     }
 
+    inline fn fillPureShapeKeys(c: *const Collection, kbuf: *[ShapeTable.max_dense_props]V) bool {
+        if (c.shape_id == 0 or c.is_error or c.has_accessor or c.has_proto or !c.isDense()) return false;
+        if (ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]) != c.items.len) return false;
+        for (kbuf[0..c.items.len]) |kv| {
+            if (!isPlainKey(kv.asStr().bytes)) return false;
+        }
+        return true;
+    }
+
     inline fn isPureShapeNoIndex(c: *const Collection) bool {
         if (c.shape_id == 0 or c.is_error or c.has_accessor or c.has_proto) return false;
-
         if (c.isDense()) {
             var kbuf: [ShapeTable.max_dense_props]V = undefined;
-
-            if (ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]) != c.items.len) {
-                return false;
-            }
-            for (kbuf[0..c.items.len]) |kv| {
-                if (!isPlainKey(kv.asStr().bytes)) return false;
-            }
-            return true;
+            return fillPureShapeKeys(c, &kbuf);
         }
         var i: usize = 0;
         while (i < c.items.len) : (i += 2) {
-            if (!c.items[i].isStr()) return false;
-            if (!isPlainKey(c.items[i].asStr().bytes)) return false;
+            if (!c.items[i].isStr() or !isPlainKey(c.items[i].asStr().bytes)) return false;
         }
         return true;
     }
@@ -78,8 +74,8 @@ pub const ObjectsEnum = struct {
     fn assignChecked(dst: *Collection, dst_owner: ?*Collection, key: V, val: V) bool {
         if (dst_owner) |o| {
             if (o.id != dst.id) {
-                const ck_name = if (key.isStr()) key.asStr().bytes else "[symbol]";
-                CollectionOps.checkCycleNamed(o, ck_name, val);
+                const edge = if (key.isStr()) key.asStr().bytes else "[symbol]";
+                CollectionOps.checkCycleNamed(o, edge, val);
             }
         }
         dst.assignProp(key, val);
@@ -97,8 +93,7 @@ pub const ObjectsEnum = struct {
         if (comptime use_arc) {
             if (expando_kind != 0 and key.isStr()) {
                 const kb = key.asStr().bytes;
-                const special = (expando_kind == 1 and
-                    (eq(u8, kb, "length") or arrayIndex(kb) != null)) or
+                const special = (expando_kind == 1 and (eq(u8, kb, "length") or arrayIndex(kb) != null)) or
                     (expando_kind == 2 and eq(u8, kb, "lastIndex"));
                 if (special) {
                     Collection.setBorrowed(target, key, val);
@@ -108,21 +103,23 @@ pub const ObjectsEnum = struct {
         }
         return assignChecked(dst, dst_owner, key, val);
     }
-    // ECMA-262 OrdinaryOwnPropertyKeys (string keys only): array indices ascending, then insertion order.
+
     fn ownVisibleKeys(c: *const Collection, skip_error_hidden: bool) []V {
         const items = c.items;
         if (items.len == 0) return allocator.alloc(V, 0) catch @panic("out of memory");
-        if (!skip_error_hidden and isPureShapeNoIndex(c)) {
+        if (!skip_error_hidden) {
             if (c.isDense()) {
                 var kbuf: [ShapeTable.max_dense_props]V = undefined;
-                _ = ShapeTable.fillKeys(c.shape_id, kbuf[0..items.len]);
-                const out = allocator.alloc(V, items.len) catch @panic("out of memory");
-                for (out, 0..) |*slot, k| slot.* = RtHelpers.makeStr(kbuf[k].asStr().bytes);
+                if (fillPureShapeKeys(c, &kbuf)) {
+                    const out = allocator.alloc(V, items.len) catch @panic("out of memory");
+                    for (out, 0..) |*slot, k| slot.* = RtHelpers.makeStr(kbuf[k].asStr().bytes);
+                    return out;
+                }
+            } else if (isPureShapeNoIndex(c)) {
+                const out = allocator.alloc(V, items.len >> 1) catch @panic("out of memory");
+                for (out, 0..) |*slot, k| slot.* = RtHelpers.makeStr(items[k << 1].asStr().bytes);
                 return out;
             }
-            const out = allocator.alloc(V, items.len >> 1) catch @panic("out of memory");
-            for (out, 0..) |*slot, k| slot.* = RtHelpers.makeStr(items[k << 1].asStr().bytes);
-            return out;
         }
         var seen: std.ArrayList([]const u8) = .empty;
         defer seen.deinit(allocator);
@@ -179,8 +176,9 @@ pub const ObjectsEnum = struct {
         var numeric_count: usize = 0;
         var i: usize = 0;
         while (i < items.len) : (i += 2) {
-            if (!items[i].isStr()) continue;
-            if (items[i].asStr().bytes.len > 0 and items[i].asStr().bytes[0] == 0) continue;
+            const is_hidden = !items[i].isStr() or
+                (items[i].asStr().bytes.len > 0 and items[i].asStr().bytes[0] == 0);
+            if (is_hidden) continue;
             str_count += 1;
             if (arrayIndex(items[i].asStr().bytes) != null) numeric_count += 1;
         }
@@ -194,8 +192,9 @@ pub const ObjectsEnum = struct {
         var si: usize = numeric_count;
         i = 0;
         while (i < items.len) : (i += 2) {
-            if (!items[i].isStr()) continue;
-            if (items[i].asStr().bytes.len > 0 and items[i].asStr().bytes[0] == 0) continue;
+            const is_hidden = !items[i].isStr() or
+                (items[i].asStr().bytes.len > 0 and items[i].asStr().bytes[0] == 0);
+            if (is_hidden) continue;
             if (numeric_count > 0) {
                 if (arrayIndex(items[i].asStr().bytes)) |idx| {
                     indices[ni] = .{ .index = idx, .pos = i };
@@ -215,15 +214,15 @@ pub const ObjectsEnum = struct {
 
     fn indexKey(i: usize) V {
         var buf: [32]u8 = undefined;
-        const text = std.fmt.bufPrint(&buf, "{d}", .{i}) catch unreachable;
-        return String.adopt(allocator.dupe(u8, text) catch @panic("out of memory"));
+        const formatted = std.fmt.bufPrint(&buf, "{d}", .{i}) catch unreachable;
+        return String.adopt(allocator.dupe(u8, formatted) catch @panic("out of memory"));
     }
 
     fn keyString(v: V) V {
         if (v.isStr()) return v.read();
         var buf: [64]u8 = undefined;
-        const text = Collection.property(v, &buf);
-        return String.adopt(allocator.dupe(u8, text) catch @panic("out of memory"));
+        const prop = Collection.property(v, &buf);
+        return String.adopt(allocator.dupe(u8, prop) catch @panic("out of memory"));
     }
 
     inline fn pushEnum(comptime mode: IterMode, out: *std.ArrayList(V), key: V, val: V) void {
@@ -256,7 +255,7 @@ pub const ObjectsEnum = struct {
                     Builtins.release(out_items.items);
                     return false;
                 }
-                const item: V = if (comptime mode == .values)
+                const item = if (comptime mode == .values)
                     val
                 else
                     Collection.make(true, &.{ kv.read(), val });
@@ -266,205 +265,157 @@ pub const ObjectsEnum = struct {
         return true;
     }
 
+    fn enumStr(comptime mode: IterMode, obj: V) V {
+        var out_items: std.ArrayList(V) = .empty;
+        defer out_items.deinit(allocator);
+        const s = Builtins.units(obj.asStr().bytes);
+        defer allocator.free(s);
+        for (0..s.len) |i| {
+            const k: V = if (mode == .values) .undef else indexKey(i);
+            const v: V = v_blk: {
+                if (mode == .keys) break :v_blk .undef;
+                break :v_blk Builtins.fromUnits(s[i..][0..1]);
+            };
+            pushEnum(mode, &out_items, k, v);
+        }
+        return Collection.make(true, out_items.items);
+    }
+
+    fn enumArray(comptime mode: IterMode, c: *const Collection, out_items: *std.ArrayList(V)) void {
+        for (c.items, 0..) |val, i| {
+            const k: V = if (mode == .values) .undef else indexKey(i);
+            const v: V = if (mode == .keys) .undef else val.read();
+            pushEnum(mode, out_items, k, v);
+        }
+        if (c.arrayExtras()) |ex| {
+            if (ex.match_index) |idx| {
+                const inp: V = inp_blk: {
+                    if (ex.match_input) |iv| break :inp_blk iv.read();
+                    break :inp_blk .undef;
+                };
+                defer inp.drop();
+                const grp: V = grp_blk: {
+                    if (ex.match_groups) |gv| break :grp_blk gv.read();
+                    break :grp_blk .undef;
+                };
+                defer grp.drop();
+                const extras = [_]struct { k: []const u8, v: V }{
+                    .{ .k = "index", .v = num(@floatFromInt(idx)) },
+                    .{ .k = "input", .v = inp },
+                    .{ .k = "groups", .v = grp },
+                };
+                for (extras) |ex_item| {
+                    const v: V = if (mode == .keys) .undef else ex_item.v.read();
+                    pushEnum(mode, out_items, str(ex_item.k), v);
+                }
+            }
+        }
+    }
+
+    fn enumPureObject(comptime mode: IterMode, c: *const Collection) ?V {
+        if (c.isDense()) {
+            var kbuf: [ShapeTable.max_dense_props]V = undefined;
+            if (!fillPureShapeKeys(c, &kbuf)) return null;
+            const count = c.items.len;
+            if (count == 0) return Collection.make(true, &.{});
+            Collection.next_id += 1;
+            const arr = Collection.createWithCap(.array, count, count, Collection.next_id);
+            for (arr.items, 0..) |*slot, k| slot.* = switch (mode) {
+                .keys => kbuf[k].read(),
+                .values => c.items[k].read(),
+                .entries => Collection.make(true, &.{ kbuf[k].read(), c.items[k].read() }),
+            };
+            return V.makeCol(arr);
+        }
+        if (!isPureShapeNoIndex(c)) return null;
+        const count = c.items.len >> 1;
+        if (count == 0) return Collection.make(true, &.{});
+        Collection.next_id += 1;
+        const arr = Collection.createWithCap(.array, count, count, Collection.next_id);
+        for (arr.items, 0..) |*slot, k| {
+            const i = k << 1;
+            slot.* = switch (mode) {
+                .keys => c.items[i].read(),
+                .values => c.items[i + 1].read(),
+                .entries => Collection.make(true, &.{ c.items[i].read(), c.items[i + 1].read() }),
+            };
+        }
+        return V.makeCol(arr);
+    }
+
+    fn enumCollection(
+        comptime mode: IterMode,
+        obj: V,
+        c: *const Collection,
+        out_items: *std.ArrayList(V),
+    ) bool {
+        switch (c.kind) {
+            .array => enumArray(mode, c, out_items),
+            .object => if (!enumKeys(mode, obj, c, false, c.is_error, out_items)) return false,
+            .bytes => if (comptime feat.binary) {
+                for (c.data.bytes.?.slice(), 0..) |b, i| {
+                    const k: V = if (mode == .values) .undef else indexKey(i);
+                    const v: V = v_blk: {
+                        if (mode == .keys) break :v_blk .undef;
+                        break :v_blk num(@floatFromInt(b));
+                    };
+                    pushEnum(mode, out_items, k, v);
+                }
+            },
+            .typed_array => if (comptime feat.binary) {
+                const ta = c.data.typed_array.?;
+                for (0..ta.len) |i| {
+                    const v: V = if (mode == .keys)
+                        .undef
+                    else if (BigIntTypedArray.isBigIntKind(ta.elem_kind))
+                        BigIntTypedArray.readElemV(ta, i)
+                    else
+                        num(ta.getElem(i));
+                    const k: V = if (mode == .values) .undef else indexKey(i);
+                    pushEnum(mode, out_items, k, v);
+                }
+            },
+            .proxy => if (comptime feat.proxy) {
+                if (!ProxyHooks.proxyEnum(mode, obj, out_items)) return false;
+            },
+            else => {},
+        }
+        return true;
+    }
+
     fn objectEnum(comptime mode: IterMode, args: []const V) V {
         defer Builtins.release(args);
-
         const obj = Builtins.arg(args, 0);
-        if (obj.isNil() or obj.isUndef())
+        if (obj.isNil() or obj.isUndef()) {
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
-
-        var out_items: std.ArrayList(V) = .empty;
-
-        defer out_items.deinit(allocator);
-        if (obj.isStr()) {
-            const s = Builtins.units(obj.asStr().bytes);
-            defer allocator.free(s);
-            for (0..s.len) |i| {
-                const k: V = if (mode == .values)
-                    .undef
-                else
-                    indexKey(i);
-                const v: V = if (mode == .keys)
-                    .undef
-                else
-                    Builtins.fromUnits(s[i..][0..1]);
-                pushEnum(mode, &out_items, k, v);
-            }
-            return Collection.make(true, out_items.items);
         }
+        if (obj.isStr()) return enumStr(mode, obj);
         if (obj.isCall()) {
             const p = CallableProps.getProps(obj.asCall()) orelse return Collection.make(true, &.{});
+            var out_items: std.ArrayList(V) = .empty;
+            defer out_items.deinit(allocator);
             if (enumKeys(mode, V.makeCol(p), p, true, false, &out_items)) {
                 return Collection.make(true, out_items.items);
             }
             return .undef;
         }
         if (!obj.isCol()) return Collection.make(true, &.{});
+
         const c = obj.asCol();
-        switch (c.kind) {
-            .array => {
-                for (c.items, 0..) |val, i| {
-                    const k: V = if (mode == .values) .undef else indexKey(i);
-                    const v: V = if (mode == .keys) .undef else val.read();
-                    pushEnum(mode, &out_items, k, v);
-                }
-                if (c.arrayExtras()) |ex| {
-                    if (ex.match_index) |idx| {
-                        const inp: V = if (ex.match_input) |iv|
-                            iv.read()
-                        else
-                            .undef;
-                        defer inp.drop();
-                        const grp: V = if (ex.match_groups) |gv|
-                            gv.read()
-                        else
-                            .undef;
-                        defer grp.drop();
-                        const extras = [_]struct { k: []const u8, v: V }{
-                            .{ .k = "index", .v = num(@floatFromInt(idx)) },
-                            .{ .k = "input", .v = inp },
-                            .{ .k = "groups", .v = grp },
-                        };
 
-                        for (extras) |ex_item| {
-                            const v: V = if (mode == .keys)
-                                .undef
-                            else
-                                ex_item.v.read();
-                            pushEnum(mode, &out_items, str(ex_item.k), v);
-                        }
-                    }
-                }
-            },
-            .object => {
-                if (isPureShapeNoIndex(c)) {
-                    const count = if (c.isDense()) c.items.len else c.items.len >> 1;
-                    if (count == 0) return Collection.make(true, &.{});
-                    const arr = Collection.make(true, &.{});
-                    arr.asCol().allocItems(count);
-                    if (c.isDense()) {
-                        var kbuf: [ShapeTable.max_dense_props]V = undefined;
-                        if (mode != .values) {
-                            _ = ShapeTable.fillKeys(c.shape_id, kbuf[0..count]);
-                        }
-
-                        for (arr.asCol().items, 0..) |*slot, k| slot.* = switch (mode) {
-                            .keys => kbuf[k].read(),
-                            .values => c.items[k].read(),
-                            .entries => Collection.make(true, &.{ kbuf[k].read(), c.items[k].read() }),
-                        };
-                    } else for (arr.asCol().items, 0..) |*slot, k| {
-                        const i = k << 1;
-                        slot.* = switch (mode) {
-                            .keys => c.items[i].read(),
-                            .values => c.items[i + 1].read(),
-                            .entries => Collection.make(true, &.{ c.items[i].read(), c.items[i + 1].read() }),
-                        };
-                    }
-
-                    return arr;
-                }
-
-                if (!enumKeys(mode, obj, c, false, c.is_error, &out_items)) return .undef;
-            },
-            .bytes => if (comptime feat.binary) {
-                for (c.data.bytes.?.slice(), 0..) |b, i| {
-                    const k: V = if (mode == .values) .undef else indexKey(i);
-                    const v: V = if (mode == .keys)
-                        .undef
-                    else
-                        num(@floatFromInt(b));
-                    pushEnum(mode, &out_items, k, v);
-                }
-            },
-            .typed_array => if (comptime feat.binary) {
-                const ta = c.data.typed_array.?;
-                for (0..ta.len) |i| {
-                    const v: V = v_blk: {
-                        if (mode == .keys) break :v_blk V.undef;
-                        if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) {
-                            break :v_blk BigIntTypedArray.readElemV(ta, i);
-                        }
-                        break :v_blk num(ta.getElem(i));
-                    };
-                    const k: V = if (mode == .values) .undef else indexKey(i);
-                    pushEnum(mode, &out_items, k, v);
-                }
-            },
-            .proxy => {
-                if (comptime feat.proxy) {
-                    if (!ProxyHooks.proxyEnum(mode, obj, &out_items)) {
-                        return .undef;
-                    }
-                }
-            },
-            .map,
-            .set,
-            .weak_map,
-            .weak_set,
-            .bigint,
-            .symbol,
-            .iterator,
-            .date,
-            .regexp,
-            .promise,
-            .async_frame,
-            .url,
-            .search_params,
-            .text_codec,
-            .crypto_hash,
-            .crypto_cipher,
-            .console_obj,
-            .crypto_key,
-            .crypto_sign,
-            .crypto_ecdh,
-            .crypto_dh,
-            .x509_cert,
-            .diag_channel,
-            .async_local,
-            .web_socket,
-            .message_channel,
-            .message_port,
-            .broadcast_channel,
-            .tls_socket,
-            .test_ctx,
-            .test_mock,
-            .fs_dir,
-            .fs_handle,
-            .mime_type,
-            .mime_params,
-            .headers,
-            .http_request,
-            .http_response,
-            .http_server,
-            .http_incoming,
-            .http_server_res,
-            .http_client_req,
-            .event_emitter,
-            .web_event,
-            .event_target,
-            .abort_signal,
-            .abort_controller,
-            .array_buffer,
-            .data_view,
-            .blob,
-            .string_decoder,
-            .child_process,
-            .child_stream,
-            .node_stream,
-            .net_server,
-            .net_socket,
-            .net_blocklist,
-            .net_sockaddr,
-            .dgram_socket,
-            .readline,
-            .web_stream,
-            .form_data,
-            => {},
+        if (c.kind == .object) {
+            if (enumPureObject(mode, c)) |fast| return fast;
         }
+
+        var out_items: std.ArrayList(V) = .empty;
+        defer out_items.deinit(allocator);
+
+        if (!enumCollection(mode, obj, c, &out_items)) return .undef;
 
         return Collection.make(true, out_items.items);
     }
+
     const objectFromEntries = ObjectsEnumAssign.objectFromEntries;
+
     const objectAssign = ObjectsEnumAssign.objectAssign;
 };

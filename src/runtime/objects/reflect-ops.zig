@@ -190,7 +190,7 @@ pub const ReflectOps = struct {
             }
         }
         if (target.isCall()) {
-            const p = CallableProps.ensureProps(target.asCall());
+            const p = CallableProps.ensurePropsFor(target);
             if (p.is_frozen) return boolean(false);
             CallableProps.setProp(target, prop, val.read());
             if (pending != null) return .undef;

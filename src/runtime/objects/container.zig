@@ -92,7 +92,7 @@ pub const Collection = struct {
             @max(len, min_cap)
         else
             0;
-        const self = if (want_cap > 16) blk: {
+        const self = if (want_cap > 64) blk: {
             const p = if (shell_head) |h| p_blk: {
                 shell_head = h.props;
                 shell_count -= 1;
@@ -288,7 +288,8 @@ pub const Collection = struct {
                     }
                     self.items = &.{};
                     self.cap = 0;
-                    if ((self.inline_bucket & 0x7f) == 0 and shell_count < max_shell_mag) {
+                    const is_heap = (self.inline_bucket & CollectionPool.bucket_mask) == 0;
+                    if (is_heap and shell_count < max_shell_mag) {
                         self.props = shell_head;
                         shell_head = self;
                         shell_count += 1;
@@ -323,7 +324,8 @@ pub const Collection = struct {
             self.data.array_extra = null;
         }
         CollectionPool.dropPayload(self);
-        if ((self.inline_bucket & 0x7f) == 0 and shell_count < max_shell_mag) {
+        const is_heap = (self.inline_bucket & CollectionPool.bucket_mask) == 0;
+        if (is_heap and shell_count < max_shell_mag) {
             self.props = shell_head;
             shell_head = self;
             shell_count += 1;
