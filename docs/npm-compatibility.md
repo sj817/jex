@@ -138,12 +138,21 @@ Jex 内置多版本社区兼容注册表（位于仓库 `compat/jex.compat.json`
 
 ## 六、后续端到端零修改直编增补（`--no-builtin-compat`）
 
-以下结论来自同机 `i9-14900KF`（`Node.js v24.22.1` / `Bun 1.5.0` / `Jex`）端到端实测，均不依赖内置 `compat/` 注册表：
+以下结论来自同机 `i9-14900KF`（`Node.js v24.22.1` / `Bun 1.5.0` / `Jex --fast`）端到端实测，均不依赖内置 `compat/` 注册表：
 
-- **`dotenv@18.0.10`（已晋级零修改原生直编）**：在默认 ARC 与 `--no-builtin-compat` 下零修改编译并运行通过（`dotenv.parse("PORT=8080
-HOST=localhost")` 输出 `{"PORT":"8080","HOST":"localhost"}`，2 模块，`2.05 MB`；`--no-arc` 因属性写入限制不支持）。
-- **`@trpc/server@11.37.2`（`--no-builtin-compat --fast`，10 模块，`5.12 MB`）**：HTTP 冷启动 `59.2 ms`（vs Node `415.1 ms` **7.01x** / Bun `283.4 ms` **4.79x**），Keep-Alive RPC（`/ping`，500 reqs）`4,343 req/s`（vs Node `1,353 req/s` **3.21x** / Bun `1,829 req/s` **2.37x**），峰值 RSS `9.9 MB`（低 Node `90.8 MB` **9.2x** / Bun `48.3 MB` **4.9x**）。
-- **`serve-handler@6.1.8`（`--no-builtin-compat --fast`，17 模块，`4.87 MB`）**：6/6 路由（含目录列表、ETag、Range 206）全通，HTTP 冷启动 `35.3 ms`（vs Node `544.3 ms` **15.4x** / Bun `374.8 ms` **10.6x**），峰值 RSS `13.4 MB`（低 Node `96.5 MB` **7.2x** / Bun `46.7 MB` **3.5x**）。
-- **`markdown-it@15.3.0`（`--no-builtin-compat --fast`，16 模块，`4.69 MB`）**：`200×32KB` GFM HTML 逐字节一致，`allocated=freed=75979`（`0B` 泄漏），峰值 RSS `29.8 MB`（低 Node `118.8 MB` **4.0x** / Bun `101.5 MB` **3.4x**）。
+| 包名 | 版本 | 模块数 / 产物体积 | 验证要点 |
+| --- | --- | --- | --- |
+| `dotenv` | 18.0.10 | 2 模块 / 2.05 MB | 默认 ARC 零修改直编解析 `PORT=8080` 与 `HOST=localhost` |
+| `@trpc/server` | 11.37.2 | 10 模块 / 5.23 MB | Keep-Alive GET+POST `4,720 req/s`（Node `2,437` / Bun `3,774`），RSS `9.5 MB` |
+| `serve-handler` | 6.1.8 | 17 模块 / 4.87 MB | 6/6 路由含 ETag 与 Range 206，`281.9 ms`（`1,951 req/s` KA），RSS `13.0 MB` |
+| `markdown-it` | 15.3.0 | 16 模块 / 4.69 MB | `200×32KB` GFM HTML 逐字节一致，`0B` 泄漏（`75979/75979`），RSS `29.8 MB` |
+| `graphql` | 17.2.0 | 180 模块 / 11.3 MB | `class extends Map` + SDL 校验 + 查询/变更，`59.2 ms`（`2.94 ms` 计算），RSS `10.7 MB` |
+| `highlight.js` | 11.13.0 | 198 模块 / 9.44 MB | 281+ 条 AOT 正则多语言语法高亮，`hash=0x4df8df7d` |
+| `date-fns` | 4.4.0 | 305 模块裁剪 / 2.05 MB | 5,000 次 UTC 日期管线 `100.6 ms`，RSS `5.4 MB`（低 Node `87.7x` / Bun `8.7x`） |
+| `sucrase` | 3.35.1 | 66 模块 API / 82 模块 CLI | TS+JSX 编译 API 与官方 CLI 零修改直编，`0B` 泄漏 |
+| `terser` | 5.51.4 | 35 模块 API / 51 模块 CLI | 异步 `minify` API 与官方 `-V` / `-c -m` CLI 零修改直编 |
+| `acorn` | 8.19.2 | ESM 直编 | ES2022+ AST 解析器，985k 分配 `0B` 泄漏 |
+| `valibot` | 1.6.0 | 按需裁剪 / 1.64 MB | 5,000 次 Schema 校验 `28.3 ms`，RSS `4.9 MB`（低 Node `15.7x` / Bun `5.8x`） |
+| `superjson` | 2.2.7 | ESM 直编 | `Date`/`BigInt`/`Set`/`Map`/`RegExp` 深序列化，`0B` 泄漏 |
 
-> 说明：截至目前全仓已通过 `jex build` 端到端验证的唯一 npm 包为 **40 个唯一包 / 42 个版本组合**（其中 **30 个零修改原生直编 `--no-builtin-compat`**）。`graphql`、`terser`、`sucrase` 虽已编译出 `.exe` 但运行期仍受数据环限制，未计入已通过运行验证清单。
+> 汇总：截至目前全仓已通过 `jex build` 端到端验证的唯一 npm 包共 **48 个唯一包 / 50 个已验证版本组合**（其中 **38 个零修改原生直编 `--no-builtin-compat`**）
