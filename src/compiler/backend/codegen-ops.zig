@@ -65,6 +65,7 @@ pub fn tryEmitDirectCall(e: anytype, args: []const Json, id: usize, safe: bool) 
 }
 
 pub fn selection(e: anytype, args: []const Json, id: usize) WriteError!void {
+    if (try @import("codegen-switch-fast.zig").tryEmitFastSwitch(e, args, id)) return;
     try e.out.print("{{ const selector{d}:V=", .{id});
     try e.emit(args[0]);
     try e.out.print("; defer selector{d}.drop();\n", .{id});
@@ -73,23 +74,21 @@ pub fn selection(e: anytype, args: []const Json, id: usize) WriteError!void {
     for (args[1..], 0..) |item, i| if (is(tag(at(item, 1)), "none")) {
         fallback = i;
     };
-    try e.out.print("var case{d}:usize={d}; _=&case{d};\n", .{ id, args.len, id });
+    try e.out.print("const case{d}:usize = match{d}: {{\n", .{ id, id });
     for (args[1..], 0..) |item, i| {
         const condition = at(item, 1);
         if (is(tag(condition), "none")) continue;
         if (e.isBorrowable(condition)) {
-            try e.out.print("if(case{d}=={d}){{if(V.same(selector{d},", .{ id, args.len, id });
+            try e.out.print("if (V.same(selector{d}, ", .{id});
             try e.emitBorrowed(condition);
-            try e.out.print("))case{d}={d};}}\n", .{ id, i });
+            try e.out.print(")) break :match{d} {d};\n", .{ id, i });
         } else {
-            try e.out.print("if(case{d}=={d}){{const test{d}:V=", .{ id, args.len, id });
+            try e.out.print("{{ const test{d}:V=", .{id});
             try e.emit(condition);
-            try e.out.print("; defer test{d}.drop(); if(V.same(selector{d},test{d}))case{d}={d};}}\n", .{ id, id, id, id, i });
+            try e.out.print("; defer test{d}.drop(); if (V.same(selector{d}, test{d})) break :match{d} {d}; }}\n", .{ id, id, id, id, i });
         }
     }
-    if (fallback != args.len) {
-        try e.out.print("if(case{d}=={d})case{d}={d};\n", .{ id, args.len, id, fallback });
-    }
+    try e.out.print("break :match{d} {d};\n}};\n", .{ id, fallback });
     const previous = try e.beginZone();
     for (args[1..], 0..) |item, i| {
         try e.out.print("if(case{d}<={d})", .{ id, i });

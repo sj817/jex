@@ -293,15 +293,7 @@ pub fn emitControl(self: anytype, op: S, args: []const Json, id: usize) WriteErr
         try self.put(";\n");
         try self.propagate();
     } else if (is(op, "each")) {
-        const has_lbl = args.len >= 4 and args[args.len - 1] == .array and is(tag(args[args.len - 1]), "loopLabels");
-        const labels: []const Json = if (has_lbl) args[args.len - 1].array.items[1..] else &.{};
-        const slot = args[0].integer;
-        try self.out.print("{{ var iter{d}=Iterator.init(", .{id});
-        try self.emit(args[1]);
-        try self.out.print("); defer iter{d}.deinit(); while(iter{d}.next())|element{d}|{{ vars[{d}]=element{d}; defer vars[{d}].drop();\n", .{ id, id, id, slot, id, slot });
-        try self.loopBody(args[2], labels);
-        try self.put("} }\n");
-        if (self.control) try self.propagate();
+        try @import("codegen-switch-fast.zig").emitEach(self, args, id);
     } else if (is(op, "block")) {
         try self.put("{\n");
         _ = try @import("codegen-borrow.zig").emitStmtList(self, args, true);
@@ -487,8 +479,6 @@ pub fn emitCheckedSuffix(e: anytype) WriteError!void {
 }
 
 pub fn emitSlotRef(e: anytype, slot: usize) WriteError!void {
-    if (e.async_mode) {
-        return e.emitAsyncSlotPtr(@intCast(slot));
-    }
+    if (e.async_mode) return e.emitAsyncSlotPtr(@intCast(slot));
     return e.out.print("vars[{d}]", .{slot});
 }

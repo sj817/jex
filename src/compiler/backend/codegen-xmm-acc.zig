@@ -82,18 +82,14 @@ fn canEmitAccumAdd(e: anytype, acc: usize, add_rhs: Json, depth: u8) bool {
         const base = at(add_rhs, 1);
         if ((ops.isBorrowableGetBase(e, base, at(add_rhs, 2)) and !isAccLocal(base, acc)) or isNestedBorrowableBase(e, acc, base)) return true;
     }
-    if (is(op, "+") and add_rhs.array.items.len == 3) {
-        return canEmitAccumAdd(e, acc, at(add_rhs, 1), depth + 1) and canEmitAccumAdd(e, acc, at(add_rhs, 2), depth + 1);
-    }
+    if (is(op, "+") and add_rhs.array.items.len == 3) return canEmitAccumAdd(e, acc, at(add_rhs, 1), depth + 1) and canEmitAccumAdd(e, acc, at(add_rhs, 2), depth + 1);
     return false;
 }
 
 fn scanNode(e: anytype, n: Json, found: *[64]bool, bad: *[64]bool, promo: *[64]bool, allow_acc: bool) bool {
     if (n != .array or n.array.items.len == 0) return true;
-    const op = tag(n);
-    const args = n.array.items[1..];
+    const op, const args = .{ tag(n), n.array.items[1..] };
     if (isDisqualifyingOp(op)) return false;
-
     if (allow_acc and is(op, "set") and args.len == 2 and args[0] == .integer) {
         const s: usize = @intCast(args[0].integer);
         const rhs = args[1];
@@ -113,13 +109,10 @@ fn scanNode(e: anytype, n: Json, found: *[64]bool, bad: *[64]bool, promo: *[64]b
     }
 
     if ((is(op, "local") or is(op, "init") or is(op, "set") or is(op, "stepLocal")) and args.len >= 1 and args[0] == .integer) {
-        const s: usize = @intCast(args[0].integer);
-        if (s < 64) bad[s] = true;
+        if (@as(usize, @intCast(args[0].integer)) < 64) bad[@intCast(args[0].integer)] = true;
     }
 
-    for (args) |ch| {
-        if (ch == .array and !scanNode(e, ch, found, bad, promo, allow_acc)) return false;
-    }
+    for (args) |ch| if (ch == .array and !scanNode(e, ch, found, bad, promo, allow_acc)) return false;
     return true;
 }
 
@@ -130,12 +123,8 @@ pub fn findLoopBoxedAccum(e: anytype, cond: Json, body: Json, step: ?Json) ?usiz
     var promo: [64]bool = @splat(false);
     if (!scanNode(e, cond, &found, &bad, &promo, false)) return null;
     if (!scanNode(e, body, &found, &bad, &promo, true)) return null;
-    if (step) |st| {
-        if (!scanNode(e, st, &found, &bad, &promo, false)) return null;
-    }
-    for (0..64) |s| {
-        if (found[s] and !bad[s] and promo[s]) return s;
-    }
+    if (step) |st| if (!scanNode(e, st, &found, &bad, &promo, false)) return null;
+    for (0..64) |s| if (found[s] and !bad[s] and promo[s]) return s;
     return null;
 }
 
@@ -157,7 +146,6 @@ pub fn emitEpilogueMode(e: anytype, slot: usize, use_defer: bool) WriteError!voi
 pub fn emitPrologue(e: anytype, slot: usize) WriteError!void {
     return emitPrologueMode(e, slot, true);
 }
-
 pub fn emitEpilogue(e: anytype, slot: usize) WriteError!void {
     return emitEpilogueMode(e, slot, true);
 }
@@ -173,7 +161,6 @@ pub fn tryEmitAccumAdd(e: anytype, acc: usize, add_rhs: Json) WriteError!bool {
     const op = tag(add_rhs);
     e.serial += 1;
     const id = e.serial;
-
     // Case 1a: Numeric literal.
     if (is(op, "num") and add_rhs.array.items.len == 2) {
         const f = switch (at(add_rhs, 1)) {
@@ -251,7 +238,11 @@ pub fn tryEmitAccumAdd(e: anytype, acc: usize, add_rhs: Json) WriteError!bool {
             const ic = e.nextIC("prop_ic_count");
             try e.out.print("const _pb{d}: V = ", .{id});
             try e.emitBorrowed(base);
-            try e.out.print(";\nif (comptime @hasDecl(Collection, \"getStrNumIC\")) {{\nif (_fok) {{\nif (Collection.getStrNumIC(_pb{d}, &prop_ics[{d}])) |_fp{d}| {{\n_facc += _fp{d};\n}} else {{\n@branchHint(.unlikely);\nvars[{d}] = num(_facc);\n_fok = false;\n", .{ id, ic, id, id, acc });
+            if (active_hoist) |mh| {
+                try e.out.print(";\nif (comptime @hasDecl(Collection, \"getStrNumICEpoch\")) {{\nif (_fok) {{\nif (Collection.getStrNumICEpoch(_pb{d}, &prop_ics[{d}], _hep{d})) |_fp{d}| {{\n_facc += _fp{d};\n}} else {{\n@branchHint(.unlikely);\nvars[{d}] = num(_facc);\n_fok = false;\n", .{ id, ic, mh.id, id, id, acc });
+            } else {
+                try e.out.print(";\nif (comptime @hasDecl(Collection, \"getStrNumIC\")) {{\nif (_fok) {{\nif (Collection.getStrNumIC(_pb{d}, &prop_ics[{d}])) |_fp{d}| {{\n_facc += _fp{d};\n}} else {{\n@branchHint(.unlikely);\nvars[{d}] = num(_facc);\n_fok = false;\n", .{ id, ic, id, id, acc });
+            }
             try e.out.print("Collection.addPropNumICSlow(&vars[{d}], _pb{d}, \"", .{ acc, id });
             try e.escaped(prop);
             try e.out.print("\", &prop_ics[{d}]);\n", .{ic});
@@ -419,7 +410,7 @@ fn isNumIdxExpr(e: anytype, acc: usize, n: Json) bool {
     return native.isProvablyNum(e, n) and !isAccLocal(n, acc);
 }
 
-pub const ModHoist = struct { slot: usize, arr: usize, idx: usize, k: i64, id: usize };
+pub const ModHoist = struct { slot: usize, arr: usize, idx: usize, k: i64, id: usize, is_num: bool = false };
 var active_hoist: ?ModHoist = null;
 pub fn saveHoist() ?ModHoist {
     return active_hoist;
@@ -441,9 +432,7 @@ fn nodeMutatesArr(n: Json, arr: usize) bool {
     if ((is(op, "init") or is(op, "set") or is(op, "stepLocal")) and args.len >= 1 and args[0] == .integer and @as(usize, @intCast(args[0].integer)) == arr) return true;
     if (is(op, "write") and args.len >= 1 and args[0] == .array and args[0].array.items.len == 2 and is(tag(args[0]), "local") and @as(usize, @intCast(at(args[0], 1).integer)) == arr) return true;
     if (isDisqualifyingOp(op) or is(op, "builtin") or is(op, "define") or is(op, "defineOwn") or is(op, "delete")) return true;
-    for (args) |ch| {
-        if (ch == .array and nodeMutatesArr(ch, arr)) return true;
-    }
+    for (args) |ch| if (ch == .array and nodeMutatesArr(ch, arr)) return true;
     return false;
 }
 
@@ -473,17 +462,24 @@ pub fn findModHoist(e: anytype, cond: Json, body: Json, step: ?Json) ?ModHoist {
         const arr: usize = @intCast(at(container, 1).integer);
         const idx: usize = @intCast(at(kl, 1).integer);
         const k = at(kr, 1).integer;
-        if (!e.isI32Slot(idx) or k < 1 or k > 64 or !isStepIncLocal(step.?, idx)) continue;
+        const is_num = !e.isI32Slot(idx);
+        if ((is_num and !e.isNumSlot(idx)) or k < 1 or k > 64 or !isStepIncLocal(step.?, idx)) continue;
         if (nodeMutatesArr(cond, arr) or nodeMutatesArr(body, arr) or nodeMutatesArr(step.?, arr)) continue;
         e.serial += 1;
-        return .{ .slot = @intCast(at(st, 1).integer), .arr = arr, .idx = idx, .k = k, .id = e.serial };
+        return .{ .slot = @intCast(at(st, 1).integer), .arr = arr, .idx = idx, .k = k, .id = e.serial, .is_num = is_num };
     }
     return null;
 }
 
 pub fn emitModHoistPrologue(e: anytype, h: ModHoist) WriteError!void {
-    try e.out.print("const _hcol{d}: ?*Collection = if (i_{d} >= 0 and vars[{d}].isCol() and vars[{d}].asCol().kind == .array and vars[{d}].asCol().items.len >= {d}) vars[{d}].asCol() else null;\n", .{ h.id, h.idx, h.arr, h.arr, h.arr, h.k, h.arr });
-    try e.out.print("var _hidx{d}: usize = if (i_{d} >= 0) @intCast(@rem(@as(u32, @intCast(i_{d})), {d})) else 0;\n", .{ h.id, h.idx, h.idx, h.k });
+    if (h.is_num) {
+        try e.out.print("const _hcol{d}: ?*Collection = if (n_{d} >= 0 and n_{d} < 4294967296.0 and @trunc(n_{d}) == n_{d} and vars[{d}].isCol() and vars[{d}].asCol().kind == .array and vars[{d}].asCol().items.len >= {d}) vars[{d}].asCol() else null;\n", .{ h.id, h.idx, h.idx, h.idx, h.idx, h.arr, h.arr, h.arr, h.k, h.arr });
+        try e.out.print("var _hidx{d}: usize = if (n_{d} >= 0 and n_{d} < 4294967296.0) @intCast(@rem(@as(u32, @intFromFloat(n_{d})), {d})) else 0;\n", .{ h.id, h.idx, h.idx, h.idx, h.k });
+    } else {
+        try e.out.print("const _hcol{d}: ?*Collection = if (i_{d} >= 0 and vars[{d}].isCol() and vars[{d}].asCol().kind == .array and vars[{d}].asCol().items.len >= {d}) vars[{d}].asCol() else null;\n", .{ h.id, h.idx, h.arr, h.arr, h.arr, h.k, h.arr });
+        try e.out.print("var _hidx{d}: usize = if (i_{d} >= 0) @intCast(@rem(@as(u32, @intCast(i_{d})), {d})) else 0;\n", .{ h.id, h.idx, h.idx, h.k });
+    }
+    try e.out.print("const _hep{d}: u32 = StubCache.curEpoch();\n", .{h.id});
 }
 
 pub fn emitModHoistAdvance(e: anytype, h: ModHoist) WriteError!void {

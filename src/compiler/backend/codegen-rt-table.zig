@@ -225,6 +225,7 @@ pub fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try emitFragment(out, rt_embed.read("regex/regex-unicode.zig"));
         try emitFragment(out, rt_embed.read("regex/regex-ascii.zig"));
         try emitFragment(out, rt_embed.read("regex/regex-ascii-fast.zig"));
+        try emitFragment(out, rt_embed.read("regex/regex-prefilter.zig"));
         try emitFragment(out, rt_embed.read("regex/regex-cache.zig"));
         try emitFragment(out, rt_embed.read("regex/regex-cache-meta.zig"));
         try emitFragment(out, rt_embed.read("regex/regex.zig"));
