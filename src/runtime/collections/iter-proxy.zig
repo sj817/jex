@@ -5,6 +5,7 @@ const std = _zls.std;
 const use_arc = _zls.use_arc;
 const ArrayExtra = _zls.ArrayExtra;
 const Builtins = _zls.Builtins;
+const Callable = _zls.Callable;
 const Collection = _zls.Collection;
 const CollectionOps = _zls.CollectionOps;
 const Flow = _zls.Flow;
@@ -35,6 +36,14 @@ pub const BuiltinArray = struct {
         }
         ptr.*[len.*] = v;
         len.* += 1;
+    }
+
+    fn callCb(fn_value: Callable, this_arg: V, has_this: bool, borrowed: []const V) V {
+        if (!has_this) return fn_value.callback(borrowed);
+        const n = @min(fn_value.arity, borrowed.len);
+        var buf: [3]V = undefined;
+        for (borrowed[0..n], 0..) |v, j| buf[j] = v.read();
+        return fn_value.callWithReceiver(this_arg.read(), buf[0..n]);
     }
 
     // Capture the initial length, never a backing slice. A callback can
@@ -94,7 +103,9 @@ pub const BuiltinArray = struct {
             out_cap = out_col.cap;
         }
 
-        const fast_cb1 = !is_reduce and fn_value.arity == 1 and fn_value.named == 0;
+        const has_this = !is_reduce and args.len >= 2 and !args[1].isUndef();
+        const this_arg: V = if (has_this) args[1] else .undef;
+        const fast_cb1 = !is_reduce and !has_this and fn_value.arity == 1 and fn_value.named == 0;
         var call_args: [1]V = undefined;
         for (start..len) |i| {
             if (i >= a.items.len and !finding) {
@@ -119,7 +130,7 @@ pub const BuiltinArray = struct {
             const value = if (fast_cb1) blk: {
                 call_args[0] = if (raw_is_num) raw else raw.read();
                 break :blk code(.{ .args = &call_args, .env = env_slice, .self_env = fn_value.env });
-            } else fn_value.callback(&.{ item, size(i), original });
+            } else callCb(fn_value, this_arg, has_this, &.{ item, size(i), original });
             if (pending != null) {
                 value.drop();
                 if (is_out) {

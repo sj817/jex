@@ -355,7 +355,7 @@ pub const V = extern struct {
             .nil => 0,
             .undef => std.math.nan(f64),
             .str => NumberBuiltin.toNumber(v),
-            .collection => |c| if (c.kind == .date) c.data.time_ms else NumberBuiltin.objectToNumber(v),
+            .collection => |c| if (c.kind == .date) c.data.time_ms else Ops.colToNumber(v),
             .callable => fail("function coercion"),
         };
     }
@@ -491,5 +491,5 @@ pub var global_io: std.Io = undefined;
 pub var output: *std.Io.Writer = undefined;
 
 comptime {
-    if (@sizeOf(Callable) != 24 or @sizeOf(V) != 8 or @sizeOf(SliceObj) != 32 or @sizeOf(CallableObj) != 32 or @offsetOf(String.Header, "refs") != 0 or @sizeOf(String.Header) != 16 or @offsetOf(String.ExtHeader, "refs") != 0 or @sizeOf(String.ExtHeader) != 24) @compileError("runtime layout mismatch");
+    if (@sizeOf(Callable) != 24 or @sizeOf(V) != 8 or @sizeOf(SliceObj) != 32 or @sizeOf(CallableObj) != 32 or @offsetOf(String.Header, "refs") != 0 or @sizeOf(String.Header) != 16 or @offsetOf(String.ExtHeader, "refs") != 0 or @sizeOf(String.ExtHeader) != 32) @compileError("runtime layout mismatch");
 }

@@ -12,6 +12,7 @@ const CollectionOps = _zls.CollectionOps;
 const CollectionPayload = _zls.CollectionPayload;
 const CollectionPool = _zls.CollectionPool;
 const Es2025Extra = _zls.Es2025Extra;
+const FnOwnerDetach = _zls.FnOwnerDetach;
 const Ops = _zls.Ops;
 const PropIC = _zls.PropIC;
 const ShapeTable = _zls.ShapeTable;
@@ -270,6 +271,7 @@ pub const Collection = struct {
         if (self.has_weak) {
             if (comptime feat.weak) WeakRuntime.onObjectFreed(self.id);
             if (comptime feat.obj_extra) Es2025Extra.onProtoFreed(self.id);
+            FnOwnerDetach.onWeakFnFreed(self.id);
         }
         if (self.props) |p| p.drop();
         if (comptime feat.async_rt) {
@@ -346,14 +348,14 @@ pub const Collection = struct {
 
     const getBorrowed = CollectionOps.getBorrowed;
 
-    pub inline fn getLengthBorrowed(base: V) V {
+    pub fn getLengthBorrowed(base: V) V {
         if (base.fastAsciiLen()) |al| return V.makeNum(@floatFromInt(al));
         if (base.isStr() and String.isAscii(base.asStr())) return V.makeNum(@floatFromInt(base.asStr().bytes.len));
         if (base.isCol() and base.asCol().kind == .array and base.asCol().props == null) return V.makeNum(@floatFromInt(base.asCol().items.len));
         return @call(.never_inline, CollectionOps.getStrSlow, .{ base, "length", null });
     }
 
-    pub inline fn getLength(base: V) V {
+    pub fn getLength(base: V) V {
         defer base.drop();
         return getLengthBorrowed(base);
     }
@@ -364,7 +366,7 @@ pub const Collection = struct {
             const s = c.shape_id;
             if (s == ic.mono_shape and s != 0 and c.isDense() and ic.pos_epoch == StubCache.curEpoch()) {
                 const sl = ic.slots[0];
-                if (sl == PropIC.absent_slot) return if (ic.epoch == ShapeTable.negEpoch() and ic.epoch != 0) .undef else @call(.never_inline, ShapeTable.getStrBorrowedIC, .{ base, key, ic });
+                if (sl == PropIC.absent_slot) return if (c.class_id == null and ic.epoch == ShapeTable.negEpoch() and ic.epoch != 0) .undef else @call(.never_inline, ShapeTable.getStrBorrowedIC, .{ base, key, ic });
                 const v = PropIC.slotAt(c, sl);
                 if (!v.isCall()) return v.read();
             }
@@ -374,12 +376,12 @@ pub const Collection = struct {
 
     pub const propTruthIC = ShapeTable.propTruthIC;
 
-    pub inline fn getStrIC(base: V, key: []const u8, ic: *PropIC) V {
+    pub fn getStrIC(base: V, key: []const u8, ic: *PropIC) V {
         defer base.drop();
         return getStrBorrowedIC(base, key, ic);
     }
 
-    pub inline fn getLengthNumBorrowed(base: V) ?f64 {
+    pub fn getLengthNumBorrowed(base: V) ?f64 {
         if (base.fastAsciiLen()) |al| return @floatFromInt(al);
         if (base.isStr() and String.isAscii(base.asStr())) return @floatFromInt(base.asStr().bytes.len);
         if (base.isCol() and base.asCol().kind == .array and base.asCol().props == null) return @floatFromInt(base.asCol().items.len);
@@ -458,7 +460,7 @@ pub const Collection = struct {
 
     pub const setStrBorrowedIC = ShapeTable.setStrBorrowedIC;
 
-    pub inline fn setStrIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
+    pub fn setStrIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
         if (!use_arc) @compileError("property writes require ARC");
         defer base.drop();
         ShapeTable.setStrBorrowedIC(base, key, value, ic);

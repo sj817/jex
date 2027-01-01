@@ -184,11 +184,22 @@ pub const ContainerSet = struct {
         }
 
         if (comptime feat.obj_extra) {
-            if (self.kind == .object and std.mem.eql(u8, prop_name, "constructor") and Es2025Extra.tryAssignWeakCtor(self, value)) {
-                self.ensurePairs();
-                self.shape_id = 0;
-                if (slot) |dest| dest.replace(.undef);
-                return;
+            if (self.kind == .object and std.mem.eql(u8, prop_name, "constructor") and value.isCall()) {
+                const matched = Es2025Extra.tryAssignWeakCtor(self, value) or blk: {
+                    const ep = CallableProps.getEnvProto(value.asCall()) orelse break :blk false;
+                    if (!ep.isCol() or ep.asCol().id != self.id) break :blk false;
+
+                    Es2025Extra.registerWeakCtor(self, value.asCall());
+                    value.drop();
+                    break :blk true;
+                };
+
+                if (matched) {
+                    self.ensurePairs();
+                    self.shape_id = 0;
+                    if (slot) |dest| dest.replace(.undef);
+                    return;
+                }
             }
         }
 

@@ -5,6 +5,7 @@ const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
 const feat = _zls.feat;
+const AbortSignalObj = _zls.AbortSignalObj;
 const ArrayBufferObj = _zls.ArrayBufferObj;
 const BinaryViews = _zls.BinaryViews;
 const BlobBuiltin = _zls.BlobBuiltin;
@@ -208,6 +209,7 @@ pub const RequestObject = struct {
     has_body: bool,
     body_used: bool = false,
     redirect: []u8,
+    signal_col: ?*Collection = null,
 
     fn deinit(self: *RequestObject) void {
         if (self.url.len > 0) allocator.free(self.url);
@@ -215,6 +217,7 @@ pub const RequestObject = struct {
         self.headers_col.drop();
         if (self.body.len > 0) allocator.free(self.body);
         if (self.redirect.len > 0) allocator.free(self.redirect);
+        if (self.signal_col) |sc| sc.drop();
         allocator.destroy(self);
     }
 
@@ -227,11 +230,15 @@ pub const RequestObject = struct {
             .body = UrlObject.dupe(self.body),
             .has_body = self.has_body,
             .redirect = UrlObject.dupe(self.redirect),
+            .signal_col = if (self.signal_col) |sc| sc.read().asCol() else null,
         };
         return r;
     }
 
     fn reaches(self: *const RequestObject, target: *Collection) bool {
+        if (self.signal_col) |sc| {
+            if (sc.reaches(target)) return true;
+        }
         return self.headers_col.reaches(target);
     }
 };
@@ -309,6 +316,16 @@ pub const RequestBuiltin = struct {
             }
         }
 
+        if (obj.lookup("signal")) |slot| {
+            if (!slot.*.isUndef() and !slot.*.isNil()) {
+                if (!slot.*.isCol() or slot.*.asCol().kind != .abort_signal) {
+                    return HttpBody.failType("RequestInit: Expected signal to be an AbortSignal instance");
+                }
+                if (r.signal_col) |old| old.drop();
+                r.signal_col = slot.*.read().asCol();
+            }
+        }
+
         if (obj.lookup("body")) |slot| {
             if (!slot.*.isUndef()) {
                 const ext = HttpBody.extract(slot.*) orelse return false;
@@ -355,6 +372,7 @@ pub const RequestBuiltin = struct {
         }
 
         if (eq(u8, name, "redirect")) return HttpBody.dupStr(r.redirect);
+        if (eq(u8, name, "signal")) return if (r.signal_col) |sc| sc.read() else Collection.makeAbortSignal(AbortSignalObj.create());
         if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData") or eq(u8, name, "clone")) {
             fail("Request methods require direct calls");
         }

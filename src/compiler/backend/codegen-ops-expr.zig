@@ -182,7 +182,19 @@ fn tryEmitSetAddInPlace(e: anytype, acc: usize, rhs: Json) WriteError!bool {
         }
     }
 
-    if (!exprSafeForAddInPlace(add_rhs, acc)) return false;
+    if (!exprSafeForAddInPlace(add_rhs, acc)) {
+        if (e.async_mode or !e.exceptions) return false;
+        const rop = if (add_rhs == .array and add_rhs.array.items.len > 0) tag(add_rhs) else return false;
+        if (!is(rop, "call") and !is(rop, "method") and !is(rop, "invoke")) return false;
+        try e.put("{\nconst _air = ");
+        try e.emit(add_rhs);
+        try e.out.print(";\nif (process_exiting or pending != null) {{ _air.drop(); break :exit{d}; }}\nOps.addInPlace(&", .{e.zone});
+        try @import("codegen-emitter.zig").emitSlotRef(e, acc);
+        try e.put(", _air);\n}\n");
+        if (e.isStrSlot(acc)) try e.out.print("sm_{d}.valid = false; sm_{d}.fast_ascii = false;\n", .{ acc, acc });
+        e.invalidateTypeofSlot(acc);
+        return true;
+    }
     try e.put("Ops.addInPlace(&");
     try @import("codegen-emitter.zig").emitSlotRef(e, acc);
     try e.put(", ");

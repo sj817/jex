@@ -3,11 +3,71 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
+const Callable = _zls.Callable;
 const Collection = _zls.Collection;
+const Frame = _zls.Frame;
 const V = _zls.V;
+var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
 pub const FnOwnerDetach = struct {
     const eq = std.mem.eql;
+    const WeakFnProp = struct {
+        props_id: u64,
+        key_buf: [16]u8 = @splat(0),
+        key_len: u8 = 0,
+        env: *Collection,
+        code: *const fn (Frame) V,
+        arity: u16,
+        fn_kind: Callable.FnKind,
+    };
+    var weak_fn_props: std.ArrayList(WeakFnProp) = .empty;
+
+    fn cleanupWeakFnProps() void {
+        weak_fn_props.deinit(allocator);
+        weak_fn_props = .empty;
+    }
+
+    fn onWeakFnFreed(id: u64) void {
+        var i: usize = weak_fn_props.items.len;
+        while (i > 0) {
+            i -= 1;
+            const e = weak_fn_props.items[i];
+            if (e.props_id == id or e.env.id == id) _ = weak_fn_props.swapRemove(i);
+        }
+    }
+
+    fn isWeakParentKey(name: []const u8) bool {
+        return eq(u8, name, "BASE") or eq(u8, name, "super_");
+    }
+
+    fn registerWeakFnProp(props: *Collection, name: []const u8, c: Callable) bool {
+        if (!use_arc or name.len > 16) return false;
+        const env = c.env orelse return false;
+        var weak_item = WeakFnProp{ .props_id = props.id, .key_len = @intCast(name.len), .env = env, .code = c.code, .arity = c.arity, .fn_kind = c.fn_kind };
+        @memcpy(weak_item.key_buf[0..name.len], name);
+        for (weak_fn_props.items) |*e| {
+            if (e.props_id == props.id and e.key_len == name.len and eq(u8, e.key_buf[0..e.key_len], name)) {
+                e.* = weak_item;
+                props.has_weak = true;
+                env.has_weak = true;
+                return true;
+            }
+        }
+        weak_fn_props.append(allocator, weak_item) catch @panic("out of memory");
+        props.has_weak = true;
+        env.has_weak = true;
+        return true;
+    }
+
+    fn lookupWeakFnProp(props_id: u64, name: []const u8) ?V {
+        if (name.len > 16) return null;
+        for (weak_fn_props.items) |e| {
+            if (e.props_id == props_id and e.key_len == name.len and eq(u8, e.key_buf[0..e.key_len], name)) {
+                return V.makeCall(.{ .code = e.code, .arity = e.arity, .named = 0, .env = e.env.read().asCol(), .fn_kind = e.fn_kind });
+            }
+        }
+        return null;
+    }
 
     fn detachBoxedOwner(cell: *Collection, obj: *Collection) bool {
         if (cell.kind != .array or cell.items.len != 1 or !cell.items[0].isUndef() or obj.kind != .object) {

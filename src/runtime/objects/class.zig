@@ -37,6 +37,8 @@ pub const Class = struct {
     const Method = struct { kind: Kind, name: []const u8, code: *const fn (Frame) V };
     const Target = struct { kind: enum { construct, base, parent_method }, slot: usize, base: V, key: []const u8 };
     parent: ?usize = null,
+    parent_proto_id: u64 = 0,
+    parent_is_call: bool = false,
     builtin_error: ?[]const u8 = null,
     methods: []const Method = &.{},
     ctor_code: ?*const fn (Frame) V = null,
@@ -168,10 +170,24 @@ pub const Class = struct {
 
     fn create(slot: usize, parent: V, derived: bool, methods: []const Method) V {
         defer parent.drop();
-        const next_parent: ?usize = if (derived) idOf(parent) else null;
+        var next_parent: ?usize = null;
+        var p_proto: u64 = 0;
+        var p_call = false;
+        if (derived) {
+            if (parent.isCall()) {
+                p_call = true;
+                ClassCache.setParentCall(slot, parent);
+                const pv = CallableProps.ensurePrototype(parent.asCall());
+                defer pv.drop();
+                if (pv.isCol() and pv.asCol().kind == .object) p_proto = pv.asCol().id;
+            } else next_parent = idOf(parent);
+        }
         const prev = table[slot];
-        const reuse = prev.cls_shape != 0 and prev.parent == next_parent and prev.builtin_error == null;
-        return register(slot, next_parent, null, methods, reuse);
+        const reuse = prev.cls_shape != 0 and prev.parent == next_parent and prev.parent_is_call == p_call and prev.builtin_error == null;
+        const cls = register(slot, next_parent, null, methods, reuse);
+        table[slot].parent_proto_id = p_proto;
+        table[slot].parent_is_call = p_call;
+        return cls;
     }
 
     fn createBuiltinError(slot: usize, err_name: []const u8, methods: []const Method) V {
@@ -457,7 +473,7 @@ pub const Class = struct {
                     } else {
                         LangOps.initBuiltinError(err_name, target.base, args);
                     }
-                } else unreachable;
+                } else if (table[target.slot].parent_is_call) ClassCache.callParentBase(target.slot, target.base, args) else unreachable;
                 if (pending != null) return .undef;
                 fields(target.slot, target.base, .fields);
                 return target.base.read();

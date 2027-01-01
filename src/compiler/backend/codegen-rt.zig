@@ -149,6 +149,7 @@ pub fn emitRuntime(out: *std.Io.Writer, raw_f: Features, has_stack: bool, has_st
     if (f.http_node or f.mc or f.als_diag or f.ws or f.util_web) f.events = true;
     try emitFragment(out, rt_embed.read("core/runtime.zig"));
     try emitFragment(out, rt_embed.read("core/rt-string.zig"));
+    try emitFragment(out, rt_embed.read("core/rt-string-ext.zig"));
     try emitFragment(out, rt_embed.read("core/rt-lifecycle.zig"));
     try out.writeAll("const ValueNanbox = struct {\n");
     const nb = rt_embed.read("core/value-nanbox.zig");

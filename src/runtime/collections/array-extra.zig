@@ -19,6 +19,14 @@ var pending: ?V = null;
 pub const ArrayExtra = struct {
     const eq = std.mem.eql;
 
+    fn callCb(fn_value: Callable, this_arg: V, has_this: bool, borrowed: []const V) V {
+        if (!has_this) return fn_value.callback(borrowed);
+        const n = @min(fn_value.arity, borrowed.len);
+        var buf: [3]V = undefined;
+        for (borrowed[0..n], 0..) |v, j| buf[j] = v.read();
+        return fn_value.callWithReceiver(this_arg.read(), buf[0..n]);
+    }
+
     fn concat(a: *Collection, args: []const V) V {
         var pack: Pack = .{};
         defer pack.free();
@@ -60,6 +68,8 @@ pub const ArrayExtra = struct {
         if (!cb.isCall()) fail("array callback must be a function");
         const fn_value = cb.asCall();
         const original = V.makeCol(a);
+        const has_this = args.len >= 2 and !args[1].isUndef();
+        const this_arg: V = if (has_this) args[1] else .undef;
         const len = a.items.len;
         var pack: Pack = .{};
         defer pack.free();
@@ -69,7 +79,7 @@ pub const ArrayExtra = struct {
             const item = a.items[i].read();
             defer item.drop();
 
-            const mapped = fn_value.callback(&.{ item, Builtins.size(i), original });
+            const mapped = callCb(fn_value, this_arg, has_this, &.{ item, Builtins.size(i), original });
             if (pending != null) {
                 mapped.drop();
                 Builtins.release(pack.values.items);
@@ -92,6 +102,9 @@ pub const ArrayExtra = struct {
         if (!cb.isCall()) fail("array callback must be a function");
         const fn_value = cb.asCall();
         const original = V.makeCol(a);
+        const has_this = comptime !eq(u8, name, "reduceRight") and true;
+        const use_this = has_this and args.len >= 2 and !args[1].isUndef();
+        const this_arg: V = if (use_this) args[1] else .undef;
         const len = a.items.len;
         var k: usize = len;
         var acc: V = .undef;
@@ -121,7 +134,7 @@ pub const ArrayExtra = struct {
                 continue;
             }
 
-            const res = fn_value.callback(&.{ item, Builtins.size(k), original });
+            const res = callCb(fn_value, this_arg, use_this, &.{ item, Builtins.size(k), original });
             if (pending != null) {
                 res.drop();
                 return .undef;

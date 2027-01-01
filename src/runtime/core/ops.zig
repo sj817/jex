@@ -13,6 +13,7 @@ const NodeHttpAgent = _zls.NodeHttpAgent;
 const NodeStreamObj = _zls.NodeStreamObj;
 const NumberBuiltin = _zls.NumberBuiltin;
 const String = _zls.String;
+const SymbolRuntime = _zls.SymbolRuntime;
 const TextCodec = _zls.TextCodec;
 const TypedArrayObj = _zls.TypedArrayObj;
 const V = _zls.V;
@@ -302,6 +303,83 @@ pub const Ops = struct {
         return .undef;
     }
 
+    pub fn colToStringAlloc(v: V, depth: usize) ?[]u8 {
+        if (depth > 16 or !v.isCol()) return null;
+        const c = v.asCol();
+        if (c.is_error) {
+            const name_s: []const u8 = if (c.lookup("name")) |sl| (if (sl.isStr()) sl.asStr().bytes else "") else (LangOps.builtinErrorName(c) orelse "Error");
+            const msg_v: V = if (c.lookup("message")) |sl| sl.* else V.undef;
+            var mbuf: [64]u8 = undefined;
+            const msg_s: []const u8 = if (msg_v.isUndef()) "" else msg_v.text(&mbuf);
+            if (name_s.len == 0) return allocator.dupe(u8, msg_s) catch null;
+            if (msg_s.len == 0) return allocator.dupe(u8, name_s) catch null;
+            return std.fmt.allocPrint(allocator, "{s}: {s}", .{ name_s, msg_s }) catch null;
+        }
+        if (comptime feat.regex) {
+            if (c.kind == .regexp) return if (c.data.regex) |re| std.fmt.allocPrint(allocator, "/{s}/{s}", .{ re.source, re.flags_str }) catch null else null;
+        }
+        if (c.kind == .array) {
+            var out: std.ArrayList(u8) = .empty;
+            defer out.deinit(allocator);
+            for (c.items, 0..) |sl, i| {
+                if (i > 0) out.append(allocator, ',') catch return null;
+                const el = sl.read();
+                defer el.drop();
+                if (el.isNil() or el.isUndef()) continue;
+                if (el.isCol()) {
+                    if (colToStringAlloc(el, depth + 1)) |nested| {
+                        defer allocator.free(nested);
+                        out.appendSlice(allocator, nested) catch return null;
+                    } else out.appendSlice(allocator, "[object Object]") catch return null;
+                } else {
+                    var tbuf: [64]u8 = undefined;
+                    out.appendSlice(allocator, el.text(&tbuf)) catch return null;
+                }
+            }
+            return out.toOwnedSlice(allocator) catch null;
+        }
+        return null;
+    }
+
+    pub fn colToNumber(v: V) f64 {
+        return colToNumberDepth(v, 0);
+    }
+
+    fn colToNumberDepth(v: V, depth: usize) f64 {
+        if (depth > 16 or !v.isCol()) return std.math.nan(f64);
+        const c = v.asCol();
+        if (c.kind == .date) return c.data.time_ms;
+        if (c.kind == .array) {
+            if (c.items.len == 0) return 0;
+            if (c.items.len == 1) {
+                const el = c.items[0].read();
+                defer el.drop();
+                if (el.isNil() or el.isUndef()) return 0;
+                if (el.isCol()) return colToNumberDepth(el, depth + 1);
+                return el.numeric();
+            }
+            return std.math.nan(f64);
+        }
+        if (c.kind == .object) {
+            if (comptime feat.symbol) {
+                if (c.lookupSymbol(SymbolRuntime.TO_PRIMITIVE_ID)) |tp| {
+                    if (tp.*.isCall()) {
+                        const pv = tp.asCall().callWithReceiver(v, &.{str("number")});
+                        defer pv.drop();
+                        if (pending != null) return std.math.nan(f64);
+                        if (!pv.isCol() and !pv.isCall()) return NumberBuiltin.toNumber(pv);
+                        _ = Flow.throwError("TypeError", "Cannot convert object to primitive value");
+                        return std.math.nan(f64);
+                    }
+                }
+            }
+            if (comptime feat.async_rt) {
+                if (c.lookup("\x00timer_id")) |id_sl| return if (id_sl.*.isNum()) id_sl.asNum() else std.math.nan(f64);
+            }
+        }
+        return std.math.nan(f64);
+    }
+
     fn report(value: V) void {
         defer value.drop();
         var buf: [64]u8 = undefined;
@@ -362,14 +440,20 @@ fn plusSlow(a: V, b: V) V {
     var owned_b: ?[]u8 = null;
     defer if (owned_a) |oa| allocator.free(oa);
     defer if (owned_b) |ob| allocator.free(ob);
-    const sa: []const u8 = if (comptime feat.bigint) (if (Ops.isBig(a)) blk: {
-        owned_a = a.asCol().data.bigint.?.toDecimalAlloc();
+    const sa: []const u8 = if (Ops.isBig(a)) blk: {
+        owned_a = if (comptime feat.bigint) a.asCol().data.bigint.?.toDecimalAlloc() else unreachable;
         break :blk owned_a.?;
-    } else if (a.isNum()) NumberBuiltin.fastNumText(a.asNum(), &x) else a.text(&x)) else (if (a.isNum()) NumberBuiltin.fastNumText(a.asNum(), &x) else a.text(&x));
-    const sb: []const u8 = if (comptime feat.bigint) (if (Ops.isBig(b)) blk: {
-        owned_b = b.asCol().data.bigint.?.toDecimalAlloc();
+    } else if (a.isCol()) blk: {
+        owned_a = Ops.colToStringAlloc(a, 0);
+        break :blk owned_a orelse a.text(&x);
+    } else if (a.isNum()) NumberBuiltin.fastNumText(a.asNum(), &x) else a.text(&x);
+    const sb: []const u8 = if (Ops.isBig(b)) blk: {
+        owned_b = if (comptime feat.bigint) b.asCol().data.bigint.?.toDecimalAlloc() else unreachable;
         break :blk owned_b.?;
-    } else if (b.isNum()) NumberBuiltin.fastNumText(b.asNum(), &y) else b.text(&y)) else (if (b.isNum()) NumberBuiltin.fastNumText(b.asNum(), &y) else b.text(&y));
+    } else if (b.isCol()) blk: {
+        owned_b = Ops.colToStringAlloc(b, 0);
+        break :blk owned_b orelse b.text(&y);
+    } else if (b.isNum()) NumberBuiltin.fastNumText(b.asNum(), &y) else b.text(&y);
     return String.concat(sa, sb);
 }
 

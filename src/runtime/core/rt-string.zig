@@ -8,6 +8,7 @@ const NumberBuiltin = _zls.NumberBuiltin;
 const Ops = _zls.Ops;
 const SliceObj = _zls.SliceObj;
 const SlicePool = _zls.SlicePool;
+const StringExt = @import("rt-string-ext.zig").StringExt;
 const V = _zls.V;
 const plus = _zls.plus;
 const str = _zls.str;
@@ -20,7 +21,7 @@ var pending: ?V = null;
 // @jex-zls:end
 pub const String = struct {
     const Header = extern struct { refs: u32, raw_hash: u32 = 0, alloc_len: usize };
-    const ExtHeader = extern struct { refs: u32, raw_hash: u32 = 0, base_ptr: [*]u8, alloc_len: usize };
+    const ExtHeader = extern struct { refs: u32, raw_hash: u32 = 0, base_ptr: [*]u8, alloc_len: usize, cap: usize = 0 };
     const max_shared_alloc: usize = 4096;
     const len_shift = @bitSizeOf(usize) - 2;
     const full_mask: usize = (@as(usize, 1) << len_shift) - 1;
@@ -225,7 +226,7 @@ pub const String = struct {
         }
 
         const ext = allocator.create(ExtHeader) catch @panic("out of memory");
-        ext.* = .{ .refs = 1, .raw_hash = 0, .base_ptr = bytes.ptr, .alloc_len = bytes.len };
+        ext.* = .{ .refs = 1, .base_ptr = bytes.ptr, .alloc_len = bytes.len, .cap = bytes.len };
         trackAlloc(bytes.len);
         return V.mk(V.TAG_HEAP_STR, @intFromPtr(ext));
     }
@@ -323,9 +324,9 @@ pub const String = struct {
         }
 
         const ext = extPtr(owner);
-        const len = ext.alloc_len & full_mask;
-        trackFree(len);
-        allocator.free(ext.base_ptr[0..len]);
+        const free_cap = if (ext.cap != 0) ext.cap else ext.alloc_len & full_mask;
+        trackFree(free_cap);
+        allocator.free(ext.base_ptr[0..free_cap]);
         allocator.destroy(ext);
     }
     fn dropZero(s: String) void {
@@ -355,159 +356,13 @@ pub const String = struct {
         dropOwnerZero(mem.owner);
     }
 
-    pub inline fn tryAppend(a: *V, right_bytes: []const u8) bool {
-        if (comptime !use_arc) return false;
-        const is_heap, const sv = .{ a.isHeapStr(), a.asStr() };
-        if ((!is_heap and !a.isSliceStr()) or (sv.owner & 1) == 0) return false;
-        if (right_bytes.len == 0) return true;
-        const hdr = hdrPtr(sv.owner);
-        const cur_raw, const hdr_len = .{ hdr.alloc_len, hdr.alloc_len & len_mask };
-        if (hdr_len > max_shared_alloc) return false;
-        const base: [*]u8 = @ptrFromInt((sv.owner & ~@as(usize, 1)) + @sizeOf(Header));
-        const cap, const cur, const old_flag = .{ slab_caps[hdrSlabClass(hdr, hdr_len)], sv.bytes.len, cur_raw >> len_shift };
-        const next_flag: u2 = if (old_flag == 1 and shortAscii(right_bytes)) 1 else if (old_flag == 2) 2 else 0;
-        const total = cur + right_bytes.len;
-        if (is_heap and hdr.refs == 1) {
-            if (total <= cap) {
-                @memcpy(base[cur..total], right_bytes);
-                hdr.raw_hash, hdr.alloc_len = .{ 0, total | (if (has_frontier and total <= max_shared_alloc) total << frontier_shift else 0) | (cur_raw & cls_mask) | (@as(usize, next_flag) << len_shift) };
-                if (report_memory) live_bytes, peak_bytes = .{ live_bytes + right_bytes.len, @max(peak_bytes, live_bytes + right_bytes.len) };
-                return true;
-            }
-            if (total > max_shared_alloc) return false;
-            const mem = allocInlineCap(total, @min(@as(usize, max_shared_alloc), @max(total, cur * 2)));
-            @memcpy(mem.dst[0..cur], base[0..cur]);
-            @memcpy(mem.dst[cur..total], right_bytes);
-            setHdrLen(hdrPtr(mem.owner), total, next_flag);
-            dropOwnerZero(sv.owner);
-            a.* = V.mk(V.TAG_HEAP_STR, mem.owner);
-            return true;
-        }
-        if (comptime has_frontier) {
-            if (sv.bytes.ptr == base and cur == hdrFrontier(hdr) and total <= cap) {
-                @memcpy(base[cur..total], right_bytes);
-                hdr.alloc_len = (hdr.alloc_len & (len_mask | cls_mask)) | (@as(usize, total) << frontier_shift) | (@as(usize, next_flag) << len_shift);
-                if (!is_heap and hdr.refs == 1) {
-                    @as(*SliceObj, @ptrFromInt(a.ptrInt())).len = total;
-                    return true;
-                }
-                hdr.refs += 1;
-                a.drop();
-                a.* = V.mk(V.TAG_SLICE_STR, @intFromPtr(SlicePool.alloc(.{ .ptr = base, .len = total, .owner = sv.owner })));
-                return true;
-            }
-        }
-        return false;
-    }
-
-    inline fn fmtNumPart(f: f64, ibuf: *[16]u8, nbuf: *[64]u8) []const u8 {
-        if (f >= -2147483648.0 and f <= 2147483647.0) {
-            const iv: i32 = @intFromFloat(f);
-            if (@as(f64, @floatFromInt(iv)) == f and !(iv == 0 and std.math.signbit(f))) return formatI32(iv, ibuf);
-        }
-        return NumberBuiltin.fastNumText(f, nbuf);
-    }
-
-    fn concatChainSlow(parts: []const V, prefix: []const u8, idx: usize) V {
-        @branchHint(.cold);
-        var acc = copy(prefix);
-        for (parts[idx..]) |p| {
-            acc = plus(acc, p.read());
-            if (pending != null) {
-                acc.drop();
-                return .undef;
-            }
-        }
-        return acc;
-    }
-
-    inline fn chainEstLen(parts: []const V) ?usize {
-        var est: usize = 0;
-        for (parts) |p| {
-            if (p.isStr()) est += p.asStr().bytes.len else if (p.isNum()) {
-                const f = p.asNum();
-                if (f >= -2147483648.0 and f <= 2147483647.0) est += 11 else return null;
-            } else if (p.isBool()) est += if (p.asBool()) 4 else 5 else if (p.isNil()) est += 4 else if (p.isUndef()) est += 9 else return null;
-            if (est > 64) return null;
-        }
-        return est;
-    }
-    inline fn chainChunk(p: V, all_ascii: *bool, ibuf: *[16]u8, nbuf: *[64]u8) ?[]const u8 {
-        if (p.isStr()) {
-            const b = p.asStr().bytes;
-            if (all_ascii.* and !(isAsciiValue(p) or (p.asStr().owner == 0 and shortAscii(b)))) all_ascii.* = false;
-            return b;
-        }
-        if (p.isNum()) return fmtNumPart(p.asNum(), ibuf, nbuf);
-        return if (p.isBool()) (if (p.asBool()) "true" else "false") else if (p.isNil()) "null" else if (p.isUndef()) "undefined" else null;
-    }
-    pub fn concatLitIntLit(pre: []const u8, comptime pre_ascii: bool, val: i32, post: []const u8, comptime post_ascii: bool) V {
-        var ibuf: [16]u8 = undefined;
-        const mid = formatI32(val, &ibuf);
-        const total = pre.len + mid.len + post.len;
-        if (total == 0) return V.empty_str;
-        const mem = allocInlineCap(total, total);
-        if (pre.len > 0) @memcpy(mem.dst[0..pre.len], pre);
-        @memcpy(mem.dst[pre.len..][0..mid.len], mid);
-        if (post.len > 0) @memcpy(mem.dst[pre.len + mid.len ..], post);
-        if (immShort(mem.dst[0..total])) |sv| {
-            dropInline(mem);
-            return sv;
-        }
-        if (comptime pre_ascii and post_ascii) setHdrLen(hdrPtr(mem.owner), total, 1);
-        return V.mk(V.TAG_HEAP_STR, mem.owner);
-    }
-
-    pub fn concatChain(parts: []const V) V {
-        defer for (parts) |p| p.drop();
-
-        if (parts.len == 0) return V.empty_str;
-        var nbuf: [64]u8, var ibuf: [16]u8, var all_ascii = .{ undefined, undefined, true };
-        if (chainEstLen(parts)) |est| {
-            const cap: usize = if (est <= 32) 32 else 64;
-            const mem = allocInlineCap(cap, cap);
-            const hdr, var pos: usize = .{ hdrPtr(mem.owner), 0 };
-            if (comptime has_frontier) hdr.alloc_len = (hdr.alloc_len & ~cls_mask) | (@as(usize, slabClass(cap) + 1) << cls_shift);
-            for (parts) |p| {
-                const chunk = chainChunk(p, &all_ascii, &ibuf, &nbuf).?;
-                if (chunk.len > 0) @memcpy(mem.dst[pos..][0..chunk.len], chunk);
-                pos += chunk.len;
-            }
-            if (immShort(mem.dst[0..pos])) |sv| {
-                dropInline(mem);
-                return sv;
-            }
-            if (report_memory) live_bytes = live_bytes - cap + pos;
-            setHdrLen(hdr, pos, if (all_ascii) 1 else 0);
-            return V.mk(V.TAG_HEAP_STR, mem.owner);
-        }
-
-        var sbuf: [512]u8, var pos: usize, var overflow = .{ undefined, 0, false };
-        for (parts, 0..) |p, idx| {
-            const chunk = chainChunk(p, &all_ascii, &ibuf, &nbuf) orelse return if (overflow) concatChainSlow(parts, &.{}, 0) else concatChainSlow(parts, sbuf[0..pos], idx);
-            if (!overflow and pos + chunk.len <= sbuf.len) {
-                if (chunk.len > 0) @memcpy(sbuf[pos..][0..chunk.len], chunk);
-            } else overflow = true;
-            pos += chunk.len;
-        }
-        if (!overflow) return if (all_ascii) copyAscii(sbuf[0..pos]) else copy(sbuf[0..pos]);
-        const mem, var wpos: usize = .{ allocInline(pos), 0 };
-        for (parts) |p| {
-            const chunk = chainChunk(p, &all_ascii, &ibuf, &nbuf).?;
-            if (chunk.len > 0) @memcpy(mem.dst[wpos..][0..chunk.len], chunk);
-            wpos += chunk.len;
-        }
-        if (all_ascii) setHdrLen(hdrPtr(mem.owner), pos, 1);
-        return V.mk(V.TAG_HEAP_STR, mem.owner);
-    }
-
-    fn cleanup() void {
-        inline for (0..slab_classes) |cls| {
-            while (slab_heads[cls]) |n| {
-                slab_heads[cls] = @as(*?*anyopaque, @ptrCast(@alignCast(n))).*;
-                allocator.free(@as([]align(@alignOf(Header)) u8, @as([*]align(@alignOf(Header)) u8, @ptrCast(@alignCast(n)))[0 .. @sizeOf(Header) + slab_caps[cls]]));
-            }
-            slab_counts[cls] = 0;
-        }
-    }
+    const tryAppendExt = StringExt.tryAppendExt;
+    pub const tryAppend = StringExt.tryAppend;
+    const fmtNumPart = StringExt.fmtNumPart;
+    const concatChainSlow = StringExt.concatChainSlow;
+    const chainEstLen = StringExt.chainEstLen;
+    const chainChunk = StringExt.chainChunk;
+    pub const concatLitIntLit = StringExt.concatLitIntLit;
+    pub const concatChain = StringExt.concatChain;
+    const cleanup = StringExt.cleanup;
 };

@@ -6,6 +6,7 @@ const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
 const Class = _zls.Class;
+const ClassCache = _zls.ClassCache;
 const Collection = _zls.Collection;
 const CollectionOps = _zls.CollectionOps;
 const CycleDiag = _zls.CycleDiag;
@@ -45,6 +46,8 @@ pub const CallableProps = struct {
         env_protos.deinit(allocator);
         named_props = .empty;
         env_protos = .empty;
+        ClassCache.cleanupParentCalls();
+        FnOwnerDetach.cleanupWeakFnProps();
         ShapeTable.cleanup();
     }
 
@@ -193,6 +196,9 @@ pub const CallableProps = struct {
         }
         if (getProps(c)) |p| {
             if (p.lookup(name)) |sl| return rehydrateOwner(sl.*, base);
+            if (p.has_weak) {
+                if (FnOwnerDetach.lookupWeakFnProp(p.id, name)) |wf| return wf;
+            }
             if (LangOps.lookupAccessor(p, "\x00g:", name)) |g| return callGetterVal(base, g);
             if (LangOps.lookupAccessor(p, "\x00s:", name) != null) return .undef;
             if (lookupProtoProp(base, p, name)) |pv| return pv;
@@ -236,6 +242,20 @@ pub const CallableProps = struct {
             if (comptime feat.obj_extra) {
                 if (eq(u8, name, "prototype")) {
                     _ = Es2025Extra.detachProtoCtor(o, val);
+                }
+            }
+
+            if (receiver.isCall() and val.isCall()) {
+                if (val.asCall().env) |te| {
+                    const is_wk = FnOwnerDetach.isWeakParentKey(name) or blk: {
+                        Collection.epoch += 1;
+                        break :blk te.reaches(o);
+                    };
+                    if (is_wk and FnOwnerDetach.registerWeakFnProp(p, name, val.asCall())) {
+                        if (p.lookup(name)) |dest| dest.replace(.undef);
+                        val.drop();
+                        return key.drop();
+                    }
                 }
             }
             if (detachClosureFor(o, val)) |d| val = d;
@@ -320,6 +340,13 @@ pub const CallableProps = struct {
                 if (target_proto == op.id) return Es2025Extra.isObjectInstance(value);
             }
         }
+        if (value.isCol() and value.asCol().kind == .object) {
+            var cc = value.asCol().class_id;
+            while (cc) |cid| : (cc = Class.table[cid].parent) {
+                if (Class.table[cid].parent_proto_id == target_proto) return true;
+            }
+        }
+
         const start: ?*Collection = if (value.isCall()) getProps(value.asCall()) else if (value.isCol()) (if (value.asCol().kind == .object) value.asCol() else value.asCol().props) else return false;
         var cur = if (start) |s| nextProto(s) else null;
         var depth: usize = 0;

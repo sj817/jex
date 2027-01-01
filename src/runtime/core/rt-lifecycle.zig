@@ -175,7 +175,7 @@ pub inline fn strLit(comptime s: []const u8) V {
     if (comptime s.len == 2 and s[0] < 128 and s[1] < 128) return V.mk(V.TAG_CHAR2_STR, (@as(u64, s[0]) << 7) | s[1]);
     const ab: usize = @as(usize, 1) << (@bitSizeOf(usize) - 1);
     const is_ascii = comptime blk: {
-        @setEvalBranchQuota(@max(10_000, s.len * 4 + 64));
+        @setEvalBranchQuota(@max(10_000_000, s.len * 4 + 64));
         for (s) |b| if (b >= 0x80) break :blk false;
         break :blk true;
     };

@@ -47,7 +47,7 @@ pub const ShapeTableIcOps = struct {
                 const fast_slot: ?u32 = if (ic.lookupOrStub(s, key, false, 0)) |sl| sl else ic.lookupOrStub(s, key, false, negEpoch());
 
                 if (fast_slot) |slot_idx| {
-                    if (slot_idx == PropIC.absent_slot) return .undef;
+                    if (slot_idx == PropIC.absent_slot and c.class_id == null) return .undef;
                     const slot = PropIC.slotMutAt(c, slot_idx);
                     if (slot.isCall()) {
                         if (slot.asCall().env) |env| {
@@ -168,7 +168,7 @@ pub const ShapeTableIcOps = struct {
         return true;
     }
 
-    inline fn getNumBorrowed(base: V, idx_f: f64) V {
+    fn getNumBorrowed(base: V, idx_f: f64) V {
         if (base.isCol()) {
             const c = base.asCol();
             if (c.kind == .array) {
@@ -183,7 +183,7 @@ pub const ShapeTableIcOps = struct {
         return @call(.never_inline, getNumSlow, .{ base, idx_f });
     }
 
-    inline fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
+    fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
         if (base.isCol() and base.asCol().kind == .array and !base.asCol().is_frozen) {
             if (arrayIdx(idx_f, base.asCol().items.len)) |idx| {
                 if (setArrayFast(base.asCol(), idx, value)) return;
@@ -339,7 +339,7 @@ pub const ShapeTableIcOps = struct {
             if (s != dict_shape and (!Collection.use_dense_vals or c.isDense())) {
                 const fast: ?u32 = if (ic.lookupOrStub(s, key, false, 0)) |sl| sl else ic.lookupOrStub(s, key, false, negEpoch());
                 if (fast) |si| {
-                    if (si == PropIC.absent_slot) return false;
+                    if (si == PropIC.absent_slot and c.class_id == null) return false;
                     const sl = PropIC.slotAt(c, si);
                     if (!sl.isCall()) return if (sl.isNum()) (sl.asNum() != 0 and !std.math.isNan(sl.asNum())) else sl.truthy();
                 }

@@ -24,6 +24,34 @@ pub const ClassCache = struct {
     const find = Class.find;
     const bumpProtoEpoch = Class.bumpProtoEpoch;
     const any_computed_accessor = &Class.any_computed_accessor;
+    const ParentCall = struct { slot: usize, val: V };
+    var parent_calls: std.ArrayList(ParentCall) = .empty;
+
+    fn cleanupParentCalls() void {
+        for (parent_calls.items) |e| e.val.drop();
+        parent_calls.deinit(allocator);
+        parent_calls = .empty;
+    }
+
+    fn setParentCall(slot: usize, val: V) void {
+        for (parent_calls.items) |*e| {
+            if (e.slot == slot) {
+                e.val.replace(val.read());
+                return;
+            }
+        }
+        parent_calls.append(allocator, .{ .slot = slot, .val = val.read() }) catch @panic("out of memory");
+    }
+
+    fn callParentBase(slot: usize, receiver: V, args: []const V) void {
+        for (parent_calls.items) |e| {
+            if (e.slot == slot and e.val.isCall()) {
+                e.val.asCall().callWithReceiver(receiver, args).drop();
+                return;
+            }
+        }
+        Builtins.release(args);
+    }
     fn defineComputed(args: []const V) V {
         defer Builtins.release(args);
         const slot: usize = @intFromFloat(Builtins.arg(args, 0).asNum());
