@@ -16,33 +16,25 @@ concurrency:
 env:
   NODE_VERSION: "24"
   ZIG_VERSION: "0.16.0"
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
   lint-and-typecheck:
     name: Lint & Typecheck (ubuntu-24.04)
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-
-      - name: Setup Zig
-        uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: true
-
-      - name: Install dependencies
-        run: npm ci
-
+      - run: npm ci
       - name: Lint (layout + biome + zig fmt)
         run: npm run lint
-
       - name: Typecheck
         run: npm run typecheck
 
@@ -53,45 +45,35 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-
-      - name: Setup Zig
-        uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: true
-
-      - name: Install dependencies
-        run: npm ci
-
+      - name: Cache native deps
+        uses: actions/cache@v6.1.0
+        with:
+          path: .jex/cache/deps
+          key: jex-deps-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('src/compiler/backend/native-deps.ts', 'src/runtime/node/c-shim-*.c', 'src/runtime/node/c-shim-*.h') }}
+          restore-keys: jex-deps-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-
+      - run: npm ci
       - name: Zig build, check, and test
         run: zig build && zig build check && zig build test
-
       - name: Compile and run native examples
         run: |
           set -euo pipefail
           node jex.ts build examples/fib.ts -o dist/fib.exe --memory-stats
-          ./dist/fib.exe 2>dist/fib.mem
-          cat dist/fib.mem
-          grep -q "live_bytes=0 " dist/fib.mem
-
+          ./dist/fib.exe 2>dist/fib.mem && cat dist/fib.mem && grep -q "live_bytes=0 " dist/fib.mem
           node jex.ts build examples/regex.ts -o dist/regex.exe --memory-stats
-          ./dist/regex.exe 2>dist/regex.mem
-          cat dist/regex.mem
-          grep -q "live_bytes=0 " dist/regex.mem
-
+          ./dist/regex.exe 2>dist/regex.mem && cat dist/regex.mem && grep -q "live_bytes=0 " dist/regex.mem
           node jex.ts build examples/fs-tool.ts -o dist/fs-tool.exe --memory-stats
-          ./dist/fs-tool.exe ci-win 2>dist/fs-tool.mem
-          cat dist/fs-tool.mem
-          grep -q "live_bytes=0 " dist/fs-tool.mem
-
+          ./dist/fs-tool.exe ci-win 2>dist/fs-tool.mem && cat dist/fs-tool.mem && grep -q "live_bytes=0 " dist/fs-tool.mem
+          node jex.ts build examples/fullstack-api-50.ts -o dist/fullstack-api.exe --memory-stats
+          ./dist/fullstack-api.exe 2>dist/fullstack-api.mem && cat dist/fullstack-api.mem && grep -q "live_bytes=0 " dist/fullstack-api.mem
       - name: Verify four-target cross-compilation
         run: |
           set -euo pipefail
@@ -100,125 +82,101 @@ jobs:
           node jex.ts build examples/fib.ts --target linux-arm64 -o dist/cross/fib-linux-arm64
           node jex.ts build examples/fib.ts --target macos-arm64 -o dist/cross/fib-macos-arm64
           for bin in dist/cross/fib-win-x64.exe dist/cross/fib-linux-x64 dist/cross/fib-linux-arm64 dist/cross/fib-macos-arm64; do
-            test -s "$bin"
-            echo "OK: $bin ($(wc -c < "$bin") bytes)"
+            test -s "$bin" && echo "OK: $bin ($(wc -c < "$bin") bytes)"
           done
 
   linux-x64:
     name: Build & Verify (linux-x64 musl)
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-
-      - name: Setup Zig
-        uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: true
-
-      - name: Install dependencies
-        run: npm ci
-
+      - name: Cache native deps
+        uses: actions/cache@v6.1.0
+        with:
+          path: .jex/cache/deps
+          key: jex-deps-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('src/compiler/backend/native-deps.ts', 'src/runtime/node/c-shim-*.c', 'src/runtime/node/c-shim-*.h') }}
+          restore-keys: jex-deps-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-
+      - run: npm ci
       - name: Zig build and test
         run: zig build && zig build test
-
       - name: Compile and run static x86_64-linux-musl binaries
         run: |
           set -euo pipefail
           node jex.ts build examples/fib.ts --target linux-x64 -o dist/fib --memory-stats
-          ./dist/fib 2>dist/fib.mem
-          cat dist/fib.mem
-          grep -q "live_bytes=0 " dist/fib.mem
-
+          ./dist/fib 2>dist/fib.mem && cat dist/fib.mem && grep -q "live_bytes=0 " dist/fib.mem
           node jex.ts build examples/fs-tool.ts --target linux-x64 -o dist/fs-tool --memory-stats
-          ./dist/fs-tool ci-linux-x64 2>dist/fs-tool.mem
-          cat dist/fs-tool.mem
-          grep -q "live_bytes=0 " dist/fs-tool.mem
-
+          ./dist/fs-tool ci-linux-x64 2>dist/fs-tool.mem && cat dist/fs-tool.mem && grep -q "live_bytes=0 " dist/fs-tool.mem
           node jex.ts build examples/fullstack-api-50.ts --target linux-x64 -o dist/fullstack-api --memory-stats
-          ./dist/fullstack-api 2>dist/fullstack-api.mem
-          cat dist/fullstack-api.mem
-          grep -q "live_bytes=0 " dist/fullstack-api.mem
+          ./dist/fullstack-api 2>dist/fullstack-api.mem && cat dist/fullstack-api.mem && grep -q "live_bytes=0 " dist/fullstack-api.mem
 
   linux-arm64:
     name: Build & Verify (linux-arm64 musl)
     runs-on: ubuntu-24.04-arm
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-
-      - name: Setup Zig
-        uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: true
-
-      - name: Install dependencies
-        run: npm ci
-
+      - name: Cache native deps
+        uses: actions/cache@v6.1.0
+        with:
+          path: .jex/cache/deps
+          key: jex-deps-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('src/compiler/backend/native-deps.ts', 'src/runtime/node/c-shim-*.c', 'src/runtime/node/c-shim-*.h') }}
+          restore-keys: jex-deps-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-
+      - run: npm ci
       - name: Zig build
         run: zig build
-
       - name: Compile and run static aarch64-linux-musl binaries
         run: |
           set -euo pipefail
           node jex.ts build examples/fib.ts --target linux-arm64 -o dist/fib --memory-stats
-          ./dist/fib 2>dist/fib.mem
-          cat dist/fib.mem
-          grep -q "live_bytes=0 " dist/fib.mem
-
+          ./dist/fib 2>dist/fib.mem && cat dist/fib.mem && grep -q "live_bytes=0 " dist/fib.mem
           node jex.ts build examples/fs-tool.ts --target linux-arm64 -o dist/fs-tool --memory-stats
-          ./dist/fs-tool ci-linux-arm64 2>dist/fs-tool.mem
-          cat dist/fs-tool.mem
-          grep -q "live_bytes=0 " dist/fs-tool.mem
+          ./dist/fs-tool ci-linux-arm64 2>dist/fs-tool.mem && cat dist/fs-tool.mem && grep -q "live_bytes=0 " dist/fs-tool.mem
+          node jex.ts build examples/fullstack-api-50.ts --target linux-arm64 -o dist/fullstack-api --memory-stats
+          ./dist/fullstack-api 2>dist/fullstack-api.mem && cat dist/fullstack-api.mem && grep -q "live_bytes=0 " dist/fullstack-api.mem
 
   macos-arm64:
     name: Build & Verify (macos-arm64)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-
-      - name: Setup Zig
-        uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: true
-
-      - name: Install dependencies
-        run: npm ci
-
+      - name: Cache native deps
+        uses: actions/cache@v6.1.0
+        with:
+          path: .jex/cache/deps
+          key: jex-deps-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('src/compiler/backend/native-deps.ts', 'src/runtime/node/c-shim-*.c', 'src/runtime/node/c-shim-*.h') }}
+          restore-keys: jex-deps-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-
+      - run: npm ci
       - name: Zig build
         run: zig build
-
       - name: Compile and run native aarch64-macos binaries
         run: |
           set -euo pipefail
           node jex.ts build examples/fib.ts --target macos-arm64 -o dist/fib --memory-stats
-          ./dist/fib 2>dist/fib.mem
-          cat dist/fib.mem
-          grep -q "live_bytes=0 " dist/fib.mem
-
+          ./dist/fib 2>dist/fib.mem && cat dist/fib.mem && grep -q "live_bytes=0 " dist/fib.mem
           node jex.ts build examples/fs-tool.ts --target macos-arm64 -o dist/fs-tool --memory-stats
-          ./dist/fs-tool ci-macos-arm64 2>dist/fs-tool.mem
-          cat dist/fs-tool.mem
-          grep -q "live_bytes=0 " dist/fs-tool.mem
+          ./dist/fs-tool ci-macos-arm64 2>dist/fs-tool.mem && cat dist/fs-tool.mem && grep -q "live_bytes=0 " dist/fs-tool.mem
+          node jex.ts build examples/fullstack-api-50.ts --target macos-arm64 -o dist/fullstack-api --memory-stats
+          ./dist/fullstack-api 2>dist/fullstack-api.mem && cat dist/fullstack-api.mem && grep -q "live_bytes=0 " dist/fullstack-api.mem
