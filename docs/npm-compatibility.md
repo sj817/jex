@@ -1,6 +1,6 @@
 # Jex npm 生态兼容性与实测基准
 
-> 测试环境：Windows x64（P-core 独占）· WSL2 Linux x64（静态 `musl` ELF）· Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0 · Jex `0.7.0-beta.1`
+> 测试环境：Windows x64（P-core 独占）· WSL2 Linux x64（静态 `musl` ELF）· Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0 · Jex `0.8.0-beta.1`
 >
 > 复现命令：`node scripts/npm-bench.ts`（31 包原生矩阵，加 `--compat` 运行 `compat/` 对照）、`node scripts/npm-bench-web.ts --fast`（8 组 Web 框架与全栈 API `--fast` 基准）与 `node jex.ts build <file> --target linux-x64 --fast`（跨平台静态 `musl` ELF 交叉编译）
 
@@ -91,8 +91,8 @@
 
 Jex 内置多版本社区兼容注册表（位于仓库 `compat/jex.compat.json`），默认作为低优先级回退层自动生效（用户无需任何配置即可直接 `jex build express-app.ts`，无论是 Express 4 还是 Express 5），使用 `--no-builtin-compat` 可禁用内置注册表，或在项目目录中提供自定义 `jex.compat.json` 覆盖内置规则（用户规则优先级始终高于内置规则）：
 
-- 内置覆盖清单（v0.7 已从 17 项 → v0.6 的 6 项 → 精简至仅 **5 项**）：`express`（多版本有序规则数组：`^5.0.0` → `./express.ts`、`^4.0.0` → `./express-v4.ts`，均设 `exact: true` 保留真实内部子路径与中间件生态）、`koa`（多版本有序规则数组：`^3.0.0` → `./koa-v3.ts`、`^2.0.0` → `./koa-v2.ts`，支持真实 `@koa/router` 零修改直连）、`fastify`（`>=4.0.0 <6.0.0` → `./fastify.ts`，无环插件封装、7 阶段 Hooks、JSON Schema 校验与 `app.inject()`）、`depd`（`./depd.ts`，替代 V8 专属 `Error.prepareStackTrace` CallSite API）、`safe-buffer`（`exact: true` 零代码重定向至 `node:buffer`）
-- v0.6–v0.7 已剥离并晋升为 **100% `--no-builtin-compat` 纯原生 Zero-Shim** 的 **12 项**历史垫片（v0.7 新增 `zod@4.6.7`）：`commander@15.1.0`、`debug@4.4.3`、`ee-first@1.1.1`、`on-finished@2.4.2`、`proxy-addr@2.0.8`、`safer-buffer@2.1.2`、`chalk@6.0.1`、`dayjs@1.11.23`、`marked@18.4.5`、`fast-xml-parser@5.12.2`、`path-expression-matcher@1.6.2`
+- 内置覆盖清单（v0.8 已从 17 项 → v0.6 的 6 项 → v0.7 的 5 项 → 精简至仅 **4 项**）：`express`（多版本有序规则数组：`^5.0.0` → `./express.ts`、`^4.0.0` → `./express-v4.ts`，均设 `exact: true` 保留真实内部子路径与中间件生态）、`koa`（多版本有序规则数组：`^3.0.0` → `./koa-v3.ts`、`^2.0.0` → `./koa-v2.ts`，支持真实 `@koa/router` 零修改直连）、`fastify`（`>=4.0.0 <6.0.0` → `./fastify.ts`，无环插件封装、7 阶段 Hooks、JSON Schema 校验与 `app.inject()`）、`depd`（`./depd.ts`，替代 V8 专属 `Error.prepareStackTrace` CallSite API）
+- v0.6–v0.8 已剥离并晋升为 **100% `--no-builtin-compat` 纯原生 Zero-Shim** 的 **13 项**历史垫片（v0.7 新增 `zod@4.6.7`，v0.8 再将 `safe-buffer@5.2.1` 晋升为纯原生 Zero-Shim）：`commander@15.1.0`、`debug@4.4.3`、`ee-first@1.1.1`、`on-finished@2.4.2`、`proxy-addr@2.0.8`、`safer-buffer@2.1.2`、`chalk@6.0.1`、`dayjs@1.11.23`、`marked@18.4.5`、`fast-xml-parser@5.12.2`、`path-expression-matcher@1.6.2`、`zod@4.6.7`、`safe-buffer@5.2.1`
 - 支持 `exact: true`（仅精确匹配包名而不吞噬子路径导入，如 `express/lib/router`）与 `originDir` 解析（内置补丁内导入的裸包名自动回溯至用户工程的 `node_modules/`）
 
 在项目目录创建 `jex.compat.json`，支持简洁字符串、单条结构化规则与 **有序多版本规则数组**（按顺序命中首条满足 `versions` 与 `platforms` 的规则，若已安装版本不满足任何规则则安全跳过而不误用其他大版本适配）：
@@ -260,4 +260,27 @@ WSL2 Linux x64 静态 `musl` ELF 实测：
 | `parse-ms`@5.0.0 | oss-v7 | `--no-builtin-compat` | `0xd472ec0b` | `0B` |
 | `rou3`@1.0.0 | oss-v7 | `--no-builtin-compat` | `0x24ab9bef` | `0B` |
 
-> 汇总：截至目前全仓表格内通过 `jex build` 端到端验证的唯一 npm 包共 **106 个唯一包 / 108 个已验证版本组合**（其中 **100 个零修改原生直编 `--no-builtin-compat`**；另在正文注记零修改直通的 `@koa/router@13.1.1` 不计入表格唯一包数）
+## 十二、v0.8 新增 16 个零修改直编生态包（`--no-builtin-compat`）
+
+以下 **16 个**新增包（含从内置 `compat/` 晋升的 `safe-buffer@5.2.1` 与 Wave 4-A 解锁的 `deepmerge@4.3.1`、`rfdc@1.4.1`）全部在 `--no-builtin-compat --memory-stats`（`live_bytes=0, created == destroyed`）与 `--fast` 双模式下 100% 通过，黄金哈希与 Node.js / Bun 逐字节一致：
+
+| 包名 / 版本 | 批次 | 模式 | 校验哈希 | 泄漏 |
+| --- | --- | --- | --- | --- |
+| `big.js`@7.0.1 | oss-v8 | `--no-builtin-compat` | `0x7fe3ad5b` | `0B` |
+| `confbox`@0.3.2 | oss-v8 | `--no-builtin-compat` | `0xb777cd5b` | `0B` |
+| `cookie-es`@3.1.1 | oss-v8 | `--no-builtin-compat` | `0x9fb2d8b9` | `0B` |
+| `deepmerge`@4.3.1 | v0.8 解锁 | `--no-builtin-compat` | `0xb5002edd` | `0B` |
+| `destr`@2.0.5 | oss-v8 | `--no-builtin-compat` | `0x0388508a` | `0B` |
+| `just-diff`@6.0.2 | oss-v8 | `--no-builtin-compat` | `0x778e8f38` | `0B` |
+| `just-merge`@3.2.0 | oss-v8 | `--no-builtin-compat` | `0x7149b007` | `0B` |
+| `leven`@4.1.0 | oss-v8 | `--no-builtin-compat` | `0xc51a3e2d` | `0B` |
+| `nanoevents`@10.0.0 | oss-v8 | `--no-builtin-compat` | `0xd0c3c0d2` | `0B` |
+| `ohash`@2.0.12 | oss-v8 | `--no-builtin-compat` | `0xc1f307e9` | `0B` |
+| `rfdc`@1.4.1 | v0.8 解锁 | `--no-builtin-compat` | `0x231af660` | `0B` |
+| `safe-buffer`@5.2.1 | v0.8 晋升 | `--no-builtin-compat` | `0x43668a06` | `0B` |
+| `slugify`@1.6.9 | oss-v8 | `--no-builtin-compat` | `0xda9c03c5` | `0B` |
+| `strip-json-comments`@5.1.0 | oss-v8 | `--no-builtin-compat` | `0xc08eaa28` | `0B` |
+| `strnum`@2.5.1 | oss-v8 | `--no-builtin-compat` | `0xca17c547` | `0B` |
+| `yocto-queue`@1.2.2 | oss-v8 | `--no-builtin-compat` | `0x2fbb91e7` | `0B` |
+
+> 汇总：截至目前全仓表格内通过 `jex build` 端到端验证的唯一 npm 包共 **122 个唯一包 / 124 个已验证版本组合**（其中 **116 个零修改原生直编 `--no-builtin-compat`**；另在正文注记零修改直通的 `@koa/router@13.1.1` 不计入表格唯一包数）
