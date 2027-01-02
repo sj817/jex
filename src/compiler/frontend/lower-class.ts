@@ -345,7 +345,8 @@ export function lowerClassExpression(env: ScopeEnv, n: Class, superOverride?: IR
       : ['class', slot, superIr, derived, ...definition.slice(5)]
     const { preInits, applyExpr } = emitDecoratorApplyIR(env, slot, plan)
     const wrapId = ++env.state.nextId
-    env.state.fnMeta[wrapId] = ['decoratedClassExpr', env.unit.file, env.unit.lineOf(n.start)]
+    const [dLine, dCol] = env.unit.locOf(n.start)
+    env.state.fnMeta[wrapId] = ['decoratedClassExpr', env.unit.file, dLine, dCol]
     env.state.all[wrapId] = [
       0,
       0,
@@ -354,5 +355,6 @@ export function lowerClassExpression(env: ScopeEnv, n: Class, superOverride?: IR
     return ['invoke', ['named', wrapId, 0]]
   }
 
-  return wrapClassWithCaptures(env, capCtx, definition, env.unit.lineOf(n.start))
+  const [cLine, cCol] = env.unit.locOf(n.start)
+  return wrapClassWithCaptures(env, capCtx, definition, cLine, cCol)
 }

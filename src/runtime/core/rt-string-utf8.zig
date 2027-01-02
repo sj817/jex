@@ -24,12 +24,14 @@ pub const StringUtf8 = struct {
 
     var utf16_len_cache: [2]Utf16LenSlot = .{ .{}, .{} };
     var utf16_len_next: u1 = 0;
-    var utf8_cur_cache: [2]Utf8CurSlot = .{ .{}, .{} };
-    var utf8_cur_next: u1 = 0;
+    var utf8_cur_cache: [8]Utf8CurSlot = @splat(.{});
+    var utf8_cur_next: u3 = 0;
 
     pub inline fn invalidateUtf8Caches(owner: usize) void {
         inline for (0..2) |k| {
             if (utf16_len_cache[k].owner == owner) utf16_len_cache[k].ptr = null;
+        }
+        inline for (0..8) |k| {
             if (utf8_cur_cache[k].owner == owner) utf8_cur_cache[k].ptr = null;
         }
     }
@@ -63,7 +65,7 @@ pub const StringUtf8 = struct {
 
         var slot: *Utf8CurSlot = undefined;
         var hit = false;
-        inline for (0..2) |k| {
+        inline for (0..8) |k| {
             if (utf8_cur_cache[k].ptr == bytes.ptr and utf8_cur_cache[k].byte_len == bytes.len) {
                 slot = &utf8_cur_cache[k];
                 hit = true;

@@ -481,7 +481,7 @@ pub const Collection = struct {
         ShapeTable.setNumBorrowed(base, idx_f, value);
     }
 
-    fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
+    inline fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
         if (!use_arc) @compileError("property writes require ARC");
         ShapeTable.setNumBorrowed(base, idx_f, value);
     }

@@ -27,8 +27,8 @@ pub const CycleGc = struct {
     const STATIC_IMMORTAL: u32 = std.math.maxInt(u32);
 
     const static_cap: usize = 4096;
-    pub const min_threshold: usize = 32768;
-    pub const max_threshold: usize = 1048576;
+    pub const min_threshold: usize = 65536;
+    pub const max_threshold: usize = 2097152;
     pub var threshold: usize = min_threshold;
 
     var purple_buf: [static_cap]*Collection = undefined;

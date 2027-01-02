@@ -61,10 +61,41 @@ pub fn canCacheObjLit(args: []const Json) bool {
     return true;
 }
 
+fn isNoCallKey(e: anytype, n: Json) bool {
+    if (e.isSimpleNonMutating(n)) return true;
+    if (n != .array or n.array.items.len == 0) return false;
+    const op = tag(n);
+    const args = n.array.items[1..];
+    if (is(op, "get") and !e.has_accessors and !e.has_proxy and args.len == 2) {
+        return isNoCallKey(e, args[0]) and isNoCallKey(e, args[1]);
+    }
+    if (is(op, "neg") or is(op, "pos") or is(op, "~")) {
+        return args.len == 1 and (!e.has_bigint or native.isProvablyNum(e, n)) and
+            isNoCallKey(e, args[0]);
+    }
+    if (is(op, "+") or is(op, "-") or is(op, "*") or is(op, "/") or is(op, "%") or
+        is(op, "&") or is(op, "|") or is(op, "^") or is(op, "<<") or is(op, ">>") or is(op, ">>>"))
+    {
+        return args.len == 2 and (!e.has_bigint or native.isProvablyNum(e, n)) and
+            isNoCallKey(e, args[0]) and isNoCallKey(e, args[1]);
+    }
+    return false;
+}
+
+fn isBitwiseNumResult(e: anytype, n: Json) bool {
+    if (e.has_bigint or n != .array or n.array.items.len == 0) return false;
+    const op = tag(n);
+    return is(op, "&") or is(op, "|") or is(op, "^") or
+        is(op, "<<") or is(op, ">>") or is(op, ">>>") or is(op, "~");
+}
+
 pub fn isBorrowableGetBase(e: anytype, base: Json, key: Json) bool {
-    if (!e.isSimpleNonMutating(key)) return false;
     const bt = tag(base);
-    if (is(bt, "global")) return is(tag(key), "str") or is(tag(key), "num");
+    if (is(bt, "global")) {
+        if (e.has_accessors or e.has_proxy) return is(tag(key), "str") or is(tag(key), "num");
+        return isNoCallKey(e, key);
+    }
+    if (!e.isSimpleNonMutating(key)) return false;
     if (!is(bt, "local")) return is(bt, "env") or is(bt, "receiver");
     const s: usize = @intCast(at(base, 1).integer);
     return !e.isNumSlot(s) and !e.isBoolSlot(s);
@@ -257,6 +288,7 @@ pub fn emitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!vo
     }
 
     const is_num = !is_str and !e.async_mode and native.isProvablyNum(e, args[1]);
+    const is_bit_num = !is_str and !is_num and !e.async_mode and isBitwiseNumResult(e, args[1]);
     if (!write and !borrow and is_num and !e.has_accessors and !e.has_proxy) {
         if (constUintOf(args[1])) |idx| {
             e.serial += 1;
@@ -277,7 +309,8 @@ pub fn emitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!vo
         }
     }
 
-    const fn_name = getOrWriteFnName(write, is_str, is_num, borrow);
+    const use_num = is_num or is_bit_num;
+    const fn_name = getOrWriteFnName(write, is_str, use_num, borrow);
     try e.put(fn_name);
     if (borrow) try e.emitBorrowed(args[0]) else try e.emit(args[0]);
     try e.put(", ");
@@ -287,6 +320,10 @@ pub fn emitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!vo
         try e.put("\"");
     } else if (is_num) {
         try native.emitNumExpr(e, args[1], false);
+    } else if (is_bit_num) {
+        try e.put("V.number(");
+        try e.emit(args[1]);
+        try e.put(")");
     } else try e.emit(args[1]);
     if (write) {
         try e.put(", ");

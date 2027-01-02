@@ -203,6 +203,18 @@ function hasTestBinding(names: Unit['names']): boolean {
   return false
 }
 
+function hasDynamicRequireBinding(names: Unit['names']): boolean {
+  for (const b of names.values()) {
+    if (b.kind === 'builtin_fn' && (b.op === 'mod_createRequire' || b.op === 'process_dlopen')) {
+      return true
+    }
+    if (b.kind === 'namespace' && (b.exports.has('createRequire') || b.exports.has('dlopen'))) {
+      return true
+    }
+  }
+  return false
+}
+
 export function collectDeclaredMethods(units: Unit[]) {
   const classMethods = new Set<string>()
 
@@ -211,6 +223,9 @@ export function collectDeclaredMethods(units: Unit[]) {
   const flags = { dynamic: false }
 
   for (const module of units) {
+    if (hasDynamicRequireBinding(module.names)) {
+      flags.dynamic = true
+    }
     if (hasSqliteBinding(module.names)) {
       objectMethods.add('all')
     }

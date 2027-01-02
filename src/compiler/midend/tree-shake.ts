@@ -167,7 +167,7 @@ function compactReachableFunctions(
         const next = functions.length
         ids.set(old, next)
         functions.push(all[old])
-        fnMeta.push(allMeta[old] ?? ['', entryMeta[1], 1])
+        fnMeta.push(allMeta[old] ?? ['', entryMeta[1], 1, 1])
         ir[1] = next
       }
     }

@@ -240,7 +240,8 @@ export function lowerSiblingClosures(
     const arity = callbackArity(item.fn.params)
     ids.push(id)
     arities.push(arity)
-    env.state.fnMeta[id] = [item.id.name, env.unit.file, env.unit.lineOf(item.fn.start)]
+    const [line, col] = env.unit.locOf(item.fn.start)
+    env.state.fnMeta[id] = [item.id.name, env.unit.file, line, col]
     if (item.isConst) {
       selfFns.set(item.id.name, { name: item.id.name, id, arity })
     }
@@ -316,7 +317,8 @@ export function lowerFunctionExpr(
   const ownName =
     n.type === 'FunctionExpression' || n.type === 'FunctionDeclaration' ? n.id?.name : ''
   const fnName = ownName || selfName || ''
-  env.state.fnMeta[id] = [fnName, env.unit.file, env.unit.lineOf(n.start)]
+  const [fnLine, fnCol] = env.unit.locOf(n.start)
+  env.state.fnMeta[id] = [fnName, env.unit.file, fnLine, fnCol]
   const captures: IR[] = []
   env.state.all[id] = env.state.compile(
     env.unit,

@@ -317,14 +317,19 @@ pub const CollectionOps = struct {
         }
 
         if (base.isCall()) return CallableProps.getProp(base, key);
-        if (key.isNum() and base.isCol() and base.asCol().kind == .array) {
-            if (ShapeTable.arrayIdx(key.asNum(), base.asCol().items.len)) |idx| {
-                return base.asCol().items[idx].read();
-            }
+        if (key.isNum() and base.isCol()) {
+            const c = base.asCol();
+            if (c.kind == .array) {
+                if (ShapeTable.arrayIdx(key.asNum(), c.items.len)) |idx| {
+                    return c.items[idx].read();
+                }
 
-            const kn = key.asNum();
-            if (kn >= 0.0 and kn < 4294967295.0 and @trunc(kn) == kn and base.asCol().props == null) {
-                return .undef;
+                const kn = key.asNum();
+                if (kn >= 0.0 and kn < 4294967295.0 and @trunc(kn) == kn and c.props == null) {
+                    return .undef;
+                }
+            } else if ((comptime feat.binary) and (c.kind == .typed_array or c.kind == .bytes)) {
+                return ShapeTable.getNumBorrowed(base, key.asNum());
             }
         } else if (key.isNum() and base.isStr()) return ShapeTable.getNumBorrowed(base, key.asNum());
         if (comptime feat.symbol) {

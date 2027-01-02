@@ -72,6 +72,7 @@ export type Unit = {
   file: string
   fail: (site: Site, msg?: string) => never
   lineOf: (offset?: number) => number
+  locOf: (offset?: number) => [number, number]
   names: Map<string, Binding>
   own: Set<string>
   functions: Extract<Binding, { kind: 'fn' }>[]
@@ -348,14 +349,18 @@ export function loadModule(
     const col = lines[lines.length - 1].length + 1
     throw Error(formatModuleError(file, line, col, msg ?? 'syntax error', importChain, compatNote))
   }
+  function locOf(offset = 0): [number, number] {
+    const lines = curCode.slice(0, offset).split('\n')
+    return [lines.length, lines[lines.length - 1].length + 1]
+  }
   function lineOf(offset = 0): number {
-    return curCode.slice(0, offset).split('\n').length
+    return locOf(offset)[0]
   }
   const parsed = parseAndTransformModule(state, file, curCode, originDir, pkgDir, fail)
   curCode = parsed.code
   const { cjsExports, ast } = parsed
 
-  const rec = createRecord(file, importChain, fail, lineOf, meta, cjsExports)
+  const rec = createRecord(file, importChain, fail, lineOf, meta, cjsExports, locOf)
   const pureEnds = collectNoSideEffectsRanges(curCode, ast.comments)
 
   if (pureEnds.length > 0) {

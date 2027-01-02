@@ -140,11 +140,16 @@ pub fn emitFnMeta(emitter: anytype, ir: Json) WriteError!void {
     if (!emitter.exceptions) return;
     try emitter.put("\nconst fn_meta = [_]CallStack.Meta{\n");
     if (ir.object.get("fnMeta")) |meta_v| for (meta_v.array.items) |m| {
+        const items = m.array.items;
+        const col: i64 = if (items.len > 3 and items[3] == .integer)
+            items[3].integer
+        else
+            1;
         try emitter.put("    .{ .name = \"");
         try emitter.escaped(at(m, 0).string);
         try emitter.put("\", .file = \"");
         try emitter.escaped(at(m, 1).string);
-        try emitter.out.print("\", .line = {d} }},\n", .{at(m, 2).integer});
+        try emitter.out.print("\", .line = {d}, .col = {d} }},\n", .{ at(m, 2).integer, col });
     };
     try emitter.put("};\n");
 }
@@ -265,34 +270,8 @@ pub fn tryEmitRegexAotCall(e: anytype, op: S, args: []const Json) WriteError!boo
                 "if (_rr{d} != .fallback_utf8) break :reaot{d} boolean(_rr{d} == .matched); }} " ++
                 "break :reaot{d} RegexCache.litTest(&.{{",
             .{
-                id,
-                id,
-                id,
-                id,
-                id,
-                id,
-                id,
-                rid,
-                rid,
-                id,
-                id,
-                rid,
-                rid,
-                id,
-                id,
-                id,
-                rid,
-                rid,
-                id,
-                id,
-                id,
-                rid,
-                id,
-                id,
-                id,
-                id,
-                id,
-                id,
+                id, id, id,  id,  id, id, id, rid, rid, id, id, rid, rid, id,
+                id, id, rid, rid, id, id, id, rid, id,  id, id, id,  id,  id,
             },
         );
     } else {
@@ -310,32 +289,8 @@ pub fn tryEmitRegexAotCall(e: anytype, op: S, args: []const Json) WriteError!boo
                 "if (_rr{d} == .missed) break :reaot{d} V.nil; " ++
                 "if (_rr{d} == .matched and _rc{d}[0] >= 0 and _rc{d}[1] >= _rc{d}[0]) break :reaot{d} ",
             .{
-                id,
-                id,
-                rid,
-                rid,
-                id,
-                id,
-                id,
-                id,
-                id,
-                id,
-                id,
-                id,
-                rid,
-                rid,
-                id,
-                id,
-                id,
-                rid,
-                id,
-                id,
-                id,
-                id,
-                id,
-                id,
-                id,
-                id,
+                id,  id, rid, rid, id,  id, id, id, id, id, id, id, rid,
+                rid, id, id,  id,  rid, id, id, id, id, id, id, id, id,
                 id,
             },
         );

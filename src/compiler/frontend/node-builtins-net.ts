@@ -270,6 +270,7 @@ function makeHttp2Module(): Exports {
     ['connect', fn('http2_connect', 3, true, true, arcMsg)],
     ['constants', { kind: 'builtin_val', op: 'http2_constants' }],
     ['getDefaultSettings', fn('http2_getDefaultSettings', 0, false)],
+    ['Http2ServerRequest', { kind: 'builtin_ctor', name: 'Http2ServerRequest' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root

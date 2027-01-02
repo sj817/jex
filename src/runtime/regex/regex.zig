@@ -25,6 +25,22 @@ var allocator: std.mem.Allocator = undefined;
 pub const RegexBuiltin = struct {
     const eq = std.mem.eql;
 
+    const NonAsciiSlot = struct {
+        ptr: usize = 0,
+        len: usize = 0,
+        fp: u64 = 0,
+        u16_len: usize = 0,
+        buf: [1024]u16 = undefined,
+    };
+    var non_ascii_cache: [4]NonAsciiSlot = @splat(.{});
+    var non_ascii_next: u2 = 0;
+
+    fn bytesFp(b: []const u8) u64 {
+        if (b.len == 0) return 0;
+        const m: u64 = @as(u64, b[0]) | (@as(u64, b[b.len >> 1]) << 8) | (@as(u64, b[b.len - 1]) << 16);
+        return (@as(u64, b.len) *% 0x9e3779b97f4a7c15) ^ m;
+    }
+
     const UnitsBuf = struct {
         stack: [256]u16 = undefined,
         owned: ?[]u16 = null,
@@ -34,6 +50,27 @@ pub const RegexBuiltin = struct {
             self.owned = null;
             self.ascii = Builtins.isAscii(bytes);
             if (!self.ascii) {
+                if (bytes.len <= 1024) {
+                    const ptr_addr = @intFromPtr(bytes.ptr);
+                    const fp = bytesFp(bytes);
+                    inline for (0..4) |k| {
+                        const slot = &non_ascii_cache[k];
+                        if (slot.ptr == ptr_addr and slot.len == bytes.len and slot.fp == fp) {
+                            return slot.buf[0..slot.u16_len];
+                        }
+                    }
+                    const dec = Builtins.units(bytes);
+                    if (dec.len <= 1024) {
+                        const slot = &non_ascii_cache[non_ascii_next];
+                        non_ascii_next +%= 1;
+                        @memcpy(slot.buf[0..dec.len], dec);
+                        slot.ptr, slot.len, slot.fp, slot.u16_len = .{ ptr_addr, bytes.len, fp, dec.len };
+                        allocator.free(dec);
+                        return slot.buf[0..slot.u16_len];
+                    }
+                    self.owned = dec;
+                    return dec;
+                }
                 self.owned = Builtins.units(bytes);
                 return self.owned.?;
             }

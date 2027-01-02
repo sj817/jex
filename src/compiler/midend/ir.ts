@@ -73,7 +73,7 @@ export type CompileOptions = {
   isGenerator?: boolean
 }
 
-export type FnMeta = [string, string, number]
+export type FnMeta = [string, string, number, number?]
 export type LazyJsonEntry = readonly [number, string]
 
 export type NativeMeta = {

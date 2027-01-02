@@ -142,48 +142,39 @@ pub const Ops = struct {
         acc.* = plus(old, rhs);
     }
 
-    fn band(a: V, b: V) V {
-        if (a.isNum() and b.isNum()) {
-            return num(@floatFromInt(toInt32(a.asNum()) & toInt32(b.asNum())));
-        }
-        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) {
-            return BigIntBuiltin.bitAnd(a, b);
-        }
+    inline fn band(a: V, b: V) V {
+        if (a.isNum() and b.isNum()) return num(@floatFromInt(toInt32(a.asNum()) & toInt32(b.asNum())));
+        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) return BigIntBuiltin.bitAnd(a, b);
         return num(@floatFromInt(toInt32(a.number()) & toInt32(b.number())));
     }
 
-    fn bor(a: V, b: V) V {
-        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) {
-            return BigIntBuiltin.bitOr(a, b);
-        }
+    inline fn bor(a: V, b: V) V {
+        if (a.isNum() and b.isNum()) return num(@floatFromInt(toInt32(a.asNum()) | toInt32(b.asNum())));
+        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) return BigIntBuiltin.bitOr(a, b);
         return num(@floatFromInt(toInt32(a.number()) | toInt32(b.number())));
     }
 
-    fn bxor(a: V, b: V) V {
-        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) {
-            return BigIntBuiltin.bitXor(a, b);
-        }
+    inline fn bxor(a: V, b: V) V {
+        if (a.isNum() and b.isNum()) return num(@floatFromInt(toInt32(a.asNum()) ^ toInt32(b.asNum())));
+        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) return BigIntBuiltin.bitXor(a, b);
         return num(@floatFromInt(toInt32(a.number()) ^ toInt32(b.number())));
     }
 
-    fn shl(a: V, b: V) V {
-        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) {
-            return BigIntBuiltin.bitShl(a, b);
-        }
+    inline fn shl(a: V, b: V) V {
+        if (a.isNum() and b.isNum()) return bitShift(0, a.asNum(), b.asNum());
+        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) return BigIntBuiltin.bitShl(a, b);
         return bitShift(0, a.number(), b.number());
     }
 
-    fn shr(a: V, b: V) V {
-        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) {
-            return BigIntBuiltin.bitShr(a, b);
-        }
+    inline fn shr(a: V, b: V) V {
+        if (a.isNum() and b.isNum()) return bitShift(1, a.asNum(), b.asNum());
+        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) return BigIntBuiltin.bitShr(a, b);
         return bitShift(1, a.number(), b.number());
     }
 
-    fn ushr(a: V, b: V) V {
-        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) {
-            return BigIntBuiltin.bitUshr(a, b);
-        }
+    inline fn ushr(a: V, b: V) V {
+        if (a.isNum() and b.isNum()) return bitShift(2, a.asNum(), b.asNum());
+        if ((comptime feat.bigint) and (isBig(a) or isBig(b))) return BigIntBuiltin.bitUshr(a, b);
         return bitShift(2, a.number(), b.number());
     }
 
@@ -207,14 +198,13 @@ pub const Ops = struct {
         return num(a.number());
     }
 
-    fn bnot(a: V) V {
-        if ((comptime feat.bigint) and isBig(a)) {
-            return BigIntBuiltin.bitNot(a);
-        }
+    inline fn bnot(a: V) V {
+        if (a.isNum()) return num(@floatFromInt(~toInt32(a.asNum())));
+        if ((comptime feat.bigint) and isBig(a)) return BigIntBuiltin.bitNot(a);
         return num(@floatFromInt(~toInt32(a.number())));
     }
 
-    inline fn lt(a: V, b: V) V {
+    fn lt(a: V, b: V) V {
         if (a.isNum() and b.isNum()) {
             return boolean(a.asNum() < b.asNum());
         }
@@ -224,7 +214,7 @@ pub const Ops = struct {
         return boolean(a.number() < b.number());
     }
 
-    inline fn le(a: V, b: V) V {
+    fn le(a: V, b: V) V {
         if (a.isNum() and b.isNum()) {
             return boolean(a.asNum() <= b.asNum());
         }
@@ -234,7 +224,7 @@ pub const Ops = struct {
         return boolean(a.number() <= b.number());
     }
 
-    inline fn gt(a: V, b: V) V {
+    fn gt(a: V, b: V) V {
         if (a.isNum() and b.isNum()) {
             return boolean(a.asNum() > b.asNum());
         }
@@ -244,7 +234,7 @@ pub const Ops = struct {
         return boolean(a.number() > b.number());
     }
 
-    inline fn ge(a: V, b: V) V {
+    fn ge(a: V, b: V) V {
         if (a.isNum() and b.isNum()) {
             return boolean(a.asNum() >= b.asNum());
         }

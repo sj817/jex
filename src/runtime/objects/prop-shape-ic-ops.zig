@@ -141,11 +141,22 @@ pub const ShapeTableIcOps = struct {
                     break :blk false;
                 } else value.asCall().env == null;
                 if (safe_val) {
-                    if (s == ic.mono_shape and s != 0 and ic.pos_epoch == ep and (ic.can_set_mask & 1) != 0) {
-                        PropIC.slotMutAt(c, ic.slots[0]).replace(value);
-                        c.markHasRef(value);
-                        ProtoSlackIC.bumpIfProtoObj(c);
-                        return;
+                    if (s != 0 and ic.pos_epoch == ep) {
+                        if (s == ic.mono_shape and (ic.can_set_mask & 1) != 0) {
+                            PropIC.slotMutAt(c, ic.slots[0]).replace(value);
+                            c.markHasRef(value);
+                            ProtoSlackIC.bumpIfProtoObj(c);
+                            return;
+                        }
+                        inline for (0..4) |i| {
+                            const bit: u8 = @as(u8, 1) << @intCast(i);
+                            if (ic.shapes[i] == s and (ic.can_set_mask & bit) != 0) {
+                                PropIC.slotMutAt(c, ic.slots[i]).replace(value);
+                                c.markHasRef(value);
+                                ProtoSlackIC.bumpIfProtoObj(c);
+                                return;
+                            }
+                        }
                     }
                     if (ic.lookupOrStub(s, key, true, 0)) |slot_idx| {
                         PropIC.slotMutAt(c, slot_idx).replace(value);
@@ -224,7 +235,11 @@ pub const ShapeTableIcOps = struct {
     }
 
     inline fn readTaFast(ta: anytype, idx: usize) ?V {
-        const s = ta.byteSlice();
+        const s = if (ta.byte_offset == 0 and !ta.storage.detached)
+            ta.storage.data
+        else
+            ta.byteSlice();
+
         if (s.len == 0) return .undef;
         return switch (ta.elem_kind) {
             .int8 => num(@floatFromInt(@as(i8, @bitCast(s[idx])))),
@@ -239,7 +254,11 @@ pub const ShapeTableIcOps = struct {
     }
 
     inline fn writeTaFast(ta: anytype, idx: usize, x: f64) bool {
-        const s = ta.byteSlice();
+        const s = if (ta.byte_offset == 0 and !ta.storage.detached)
+            ta.storage.data
+        else
+            ta.byteSlice();
+
         if (s.len == 0) return true;
         switch (ta.elem_kind) {
             .int8 => s[idx] = @truncate(NumberBuiltin.toUint32(x)),
@@ -261,7 +280,7 @@ pub const ShapeTableIcOps = struct {
         return true;
     }
 
-    fn getNumBorrowed(base: V, idx_f: f64) V {
+    inline fn getNumBorrowed(base: V, idx_f: f64) V {
         if (base.isCol()) {
             const c = base.asCol();
             if (c.kind == .array) {
@@ -270,7 +289,11 @@ pub const ShapeTableIcOps = struct {
                 if (in_u32 and c.props == null) return .undef;
             } else if (comptime feat.binary) {
                 if (c.kind == .bytes) {
-                    const s = c.data.bytes.?.slice();
+                    const bv = c.data.bytes.?;
+                    const s = if (bv.offset == 0 and !bv.storage.detached)
+                        bv.storage.data
+                    else
+                        bv.slice();
                     if (arrayIdx(idx_f, s.len)) |idx| return num(@floatFromInt(s[idx]));
                     return .undef;
                 }
@@ -294,7 +317,7 @@ pub const ShapeTableIcOps = struct {
         return @call(.never_inline, getNumSlow, .{ base, idx_f });
     }
 
-    fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
+    inline fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
         if (base.isCol()) {
             const c = base.asCol();
             if (c.kind == .array and !c.is_frozen) {
@@ -303,7 +326,11 @@ pub const ShapeTableIcOps = struct {
                 }
             } else if (comptime feat.binary) {
                 if (c.kind == .bytes and value.isNum()) {
-                    const s = c.data.bytes.?.slice();
+                    const bv = c.data.bytes.?;
+                    const s = if (bv.offset == 0 and !bv.storage.detached)
+                        bv.storage.data
+                    else
+                        bv.slice();
                     if (arrayIdx(idx_f, s.len)) |idx| s[idx] = BufferBuiltin.toByte(value);
                     return;
                 }

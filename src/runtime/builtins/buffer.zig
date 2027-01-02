@@ -129,7 +129,7 @@ pub const BufferEncoding = enum { utf8, ascii, latin1, hex, base64, base64url, u
 pub const BufferBuiltin = struct {
     const eq = std.mem.eql;
 
-    const max_bytes: usize = 64 * 1024 * 1024;
+    const max_bytes: usize = 2 * 1024 * 1024 * 1024;
 
     fn parseEncoding(v: V) ?BufferEncoding {
         if (v.isUndef()) return .utf8;

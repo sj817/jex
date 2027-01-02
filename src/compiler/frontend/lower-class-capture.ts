@@ -74,6 +74,7 @@ export function wrapClassWithCaptures(
   ctx: ClassCaptureCtx | null,
   definition: IR,
   line: number,
+  col = 1,
 ): IR {
   if (!ctx || ctx.captures.length === 0) {
     return definition
@@ -81,7 +82,7 @@ export function wrapClassWithCaptures(
 
   const capSlots = ensureClassCapSlots(env, ctx)
   const wrapId = ++env.state.nextId
-  env.state.fnMeta[wrapId] = ['capturedClassExpr', env.unit.file, line]
+  env.state.fnMeta[wrapId] = ['capturedClassExpr', env.unit.file, line, col]
   const body: IR[] = capSlots.map((slot, i) => ['globalInit', slot, ['parameter', i]])
   body.push(['return', definition])
   env.state.all[wrapId] = [capSlots.length, 0, body]

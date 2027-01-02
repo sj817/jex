@@ -190,11 +190,13 @@ export function createRecord(
   lineOf: Unit['lineOf'],
   meta: LoadMeta = {},
   cjsExports?: string[],
+  locOf: Unit['locOf'] = (off) => [lineOf(off), 1],
 ): ModuleRecord {
   const unit: Unit = {
     file,
     fail,
     lineOf,
+    locOf,
     names: new Map(),
     own: new Set(),
     functions: [],

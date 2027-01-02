@@ -1,6 +1,7 @@
 // Compact heap containers (<= 96B header), dense items, lazy PropIndex, 8B Payload.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
+const feat = _zls.feat;
 const Collection = _zls.Collection;
 const CollectionOps = _zls.CollectionOps;
 const Ops = _zls.Ops;
@@ -11,13 +12,26 @@ const StubCache = _zls.StubCache;
 const V = _zls.V;
 // @jex-zls:end
 pub const CollectionIcFast = struct {
-    pub fn getLengthBorrowed(base: V) V {
+    pub inline fn getLengthBorrowed(base: V) V {
         if (base.fastAsciiLen()) |al| return V.makeNum(@floatFromInt(al));
         if (base.isStr() and String.isAscii(base.asStr())) {
             return V.makeNum(@floatFromInt(base.asStr().bytes.len));
         }
-        if (base.isCol() and base.asCol().kind == .array and base.asCol().props == null) {
-            return V.makeNum(@floatFromInt(base.asCol().items.len));
+        if (base.isCol()) {
+            const c = base.asCol();
+            if (c.kind == .array and c.props == null) {
+                return V.makeNum(@floatFromInt(c.items.len));
+            }
+            if (comptime feat.binary) {
+                if (c.kind == .bytes) {
+                    const bv = c.data.bytes.?;
+                    if (!bv.storage.detached) return V.makeNum(@floatFromInt(bv.len));
+                }
+                if (c.kind == .typed_array) {
+                    const ta = c.data.typed_array.?;
+                    if (!ta.storage.detached) return V.makeNum(@floatFromInt(ta.len));
+                }
+            }
         }
         return @call(.never_inline, CollectionOps.getStrSlow, .{ base, "length", null });
     }
@@ -27,20 +41,35 @@ pub const CollectionIcFast = struct {
         return getLengthBorrowed(base);
     }
 
-    pub fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
+    pub inline fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
+        @setEvalBranchQuota(200_000);
         if ((comptime Collection.use_dense_vals) and base.isCol()) {
             const c = base.asCol();
             const s = c.shape_id;
-            if (s == ic.mono_shape and s != 0 and c.isDense() and ic.pos_epoch == StubCache.curEpoch()) {
-                const sl = ic.slots[0];
-                if (sl == PropIC.absent_slot) {
-                    if (c.class_id == null and ic.epoch == ShapeTable.negEpoch() and ic.epoch != 0) {
-                        return .undef;
+            const ep = StubCache.curEpoch();
+            if (s != 0 and c.isDense() and ic.pos_epoch == ep) {
+                if (s == ic.mono_shape) {
+                    const sl = ic.slots[0];
+                    if (sl == PropIC.absent_slot) {
+                        if (c.class_id == null and ic.epoch == ShapeTable.negEpoch() and ic.epoch != 0) {
+                            return .undef;
+                        }
+                        return @call(.never_inline, ShapeTable.getStrBorrowedIC, .{ base, key, ic });
                     }
-                    return @call(.never_inline, ShapeTable.getStrBorrowedIC, .{ base, key, ic });
+                    const v = PropIC.slotAt(c, sl);
+                    if (!v.isCall()) return v.read();
+                } else {
+                    inline for (0..4) |i| {
+                        if (ic.shapes[i] == s) {
+                            const sl = ic.slots[i];
+                            if (sl < PropIC.absent_slot) {
+                                const v = PropIC.slotAt(c, sl);
+                                if (!v.isCall()) return v.read();
+                            }
+                            break;
+                        }
+                    }
                 }
-                const v = PropIC.slotAt(c, sl);
-                if (!v.isCall()) return v.read();
             }
         }
         return @call(.never_inline, ShapeTable.getStrBorrowedIC, .{ base, key, ic });

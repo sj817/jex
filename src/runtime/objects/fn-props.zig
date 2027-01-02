@@ -135,6 +135,11 @@ pub const CallableProps = struct {
 
     fn ensurePrototype(c: Callable) V {
         if (c.env != null or c.named == 0) {
+            if (c.env) |env| {
+                if (env.props) |ep| {
+                    if (ep.lookup("prototype")) |slot| return slot.read();
+                }
+            }
             const env_id: u64 = if (c.env) |env| env.id else 0;
             const k = ProtoKey{ .code = @intFromPtr(c.code), .env_id = env_id };
             if (env_protos.get(k)) |v| return v.read();

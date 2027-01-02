@@ -153,7 +153,7 @@ export function addDecoratedField(
 
 function makePushInitFn(env: ScopeEnv, arrGlobalSlot: number): IR {
   const id = ++env.state.nextId
-  env.state.fnMeta[id] = ['addInitializer', env.unit.file, 0]
+  env.state.fnMeta[id] = ['addInitializer', env.unit.file, 1, 1]
   env.state.all[id] = [
     1,
     1,
@@ -482,7 +482,7 @@ export function emitDecoratorApplyIR(
   body.push(['return', ['local', clsSlot]])
 
   const applyId = ++env.state.nextId
-  env.state.fnMeta[applyId] = ['applyDecorators', env.unit.file, 0]
+  env.state.fnMeta[applyId] = ['applyDecorators', env.unit.file, 1, 1]
   env.state.all[applyId] = [decArgs.length, nextSlot, body]
 
   return { preInits, applyExpr: ['invoke', ['named', applyId, decArgs.length], ...decArgs] }

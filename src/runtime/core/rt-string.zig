@@ -51,50 +51,42 @@ pub const String = struct {
         return @ptrFromInt(owner & ~@as(usize, 1));
     }
 
+    inline fn ownerLenPtr(owner: usize) *usize {
+        if ((owner & 1) != 0) return &hdrPtr(owner).alloc_len;
+        return &extPtr(owner).alloc_len;
+    }
+
     inline fn ownerLen(owner: usize) usize {
-        if ((owner & 1) != 0) {
-            return hdrPtr(owner).alloc_len & len_mask;
-        }
+        if ((owner & 1) != 0) return hdrPtr(owner).alloc_len & len_mask;
         return extPtr(owner).alloc_len & full_mask;
     }
 
     inline fn hdrFrontier(hdr: *const Header) usize {
-        if (has_frontier) {
-            return (hdr.alloc_len >> frontier_shift) & 0xFFFF;
-        }
+        if (has_frontier) return (hdr.alloc_len >> frontier_shift) & 0xFFFF;
         return 0;
     }
 
     inline fn hdrSlabClass(hdr: *const Header, len: usize) usize {
         const c = if (has_frontier) (hdr.alloc_len >> cls_shift) & 0xF else 0;
-        if (c != 0) {
-            return c - 1;
-        }
+        if (c != 0) return c - 1;
         return slabClass(len);
     }
 
     inline fn setHdrLen(hdr: *Header, len: usize, flag: u2) void {
-        const front = if (has_frontier and len <= max_slab_alloc)
-            len << frontier_shift
-        else
-            0;
+        const has_f = has_frontier and len <= max_slab_alloc;
+        const front: usize = if (has_f) len << frontier_shift else 0;
         hdr.alloc_len = len | front | (hdr.alloc_len & cls_mask) | (@as(usize, flag) << len_shift);
     }
 
     inline fn ownerBase(owner: usize) [*]const u8 {
-        if ((owner & 1) != 0) {
-            return @ptrFromInt((owner & ~@as(usize, 1)) + @sizeOf(Header));
-        }
+        if ((owner & 1) != 0) return @ptrFromInt((owner & ~@as(usize, 1)) + @sizeOf(Header));
         return extPtr(owner).base_ptr;
     }
     pub const digits2 = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
 
     pub inline fn isAsciiKnown(s: String) bool {
         if (s.owner == 0) return false;
-        const rp = if ((s.owner & 1) != 0)
-            &hdrPtr(s.owner).alloc_len
-        else
-            &extPtr(s.owner).alloc_len;
+        const rp = ownerLenPtr(s.owner);
         return (rp.* >> len_shift) == 1;
     }
 
@@ -102,12 +94,8 @@ pub const String = struct {
         if (!v.isStr()) return false;
         if (v.isHeapStr() or v.isSliceStr()) return isAsciiKnown(v.asStr());
         const sv = v.asStr();
-        if (sv.ascii_lit or sv.bytes.len == 0) {
-            return true;
-        }
-        if (sv.bytes.len == 1) {
-            return sv.bytes[0] < 128;
-        }
+        if (sv.ascii_lit or sv.bytes.len == 0) return true;
+        if (sv.bytes.len == 1) return sv.bytes[0] < 128;
         return sv.bytes.len == 2 and sv.bytes[0] < 128 and sv.bytes[1] < 128;
     }
 
@@ -118,35 +106,46 @@ pub const String = struct {
         return (mask & 0x80) == 0;
     }
 
+    const SliceAsciiSlot = struct { ptr: usize = 0, len: usize = 0, fp: u32 = 0, state: u2 = 0 };
+    var slice_ascii_cache: [64]SliceAsciiSlot = @splat(.{});
+
+    inline fn sliceFp(b: []const u8) u32 {
+        return @as(u32, b[0]) | (@as(u32, b[b.len >> 1]) << 8) | (@as(u32, b[b.len - 1]) << 16);
+    }
+
     inline fn isAscii(s: String) bool {
         if (s.ascii_lit) return true;
         if (s.owner != 0) {
             const is_inl = (s.owner & 1) != 0;
-            const rp = if (is_inl)
-                &hdrPtr(s.owner).alloc_len
-            else
-                &extPtr(s.owner).alloc_len;
+            const rp = ownerLenPtr(s.owner);
             const f = rp.* >> len_shift;
             if (f == 1) return true;
             if (f == 0) {
                 const plen = rp.* & (if (is_inl) len_mask else full_mask);
-                const span = if (is_inl and has_frontier)
-                    @max(plen, hdrFrontier(hdrPtr(s.owner)))
-                else
-                    plen;
+                var span = plen;
+                if (is_inl and has_frontier) span = @max(plen, hdrFrontier(hdrPtr(s.owner)));
                 const ok = Builtins.isAscii(ownerBase(s.owner)[0..span]);
                 const flag: usize = if (ok) 1 else 2;
                 rp.* = (rp.* & full_mask) | (flag << len_shift);
                 if (ok or s.bytes.len == span) return ok;
+            } else if (s.bytes.len > 16) {
+                const pa = @intFromPtr(s.bytes.ptr);
+                const fp = sliceFp(s.bytes);
+                const slot = &slice_ascii_cache[((pa >> 4) ^ s.bytes.len) & 63];
+                if (slot.ptr == pa and slot.len == s.bytes.len and slot.fp == fp and slot.state != 0) {
+                    return slot.state == 1;
+                }
+                const ok = Builtins.isAscii(s.bytes);
+                const st: u2 = if (ok) 1 else 2;
+                slot.* = .{ .ptr = pa, .len = s.bytes.len, .fp = fp, .state = st };
+                return ok;
             }
         }
         return Builtins.isAscii(s.bytes);
     }
 
     inline fn slabClass(len: usize) usize {
-        if (len <= 32) {
-            return 0;
-        }
+        if (len <= 32) return 0;
         return (@bitSizeOf(usize) - 5) - @clz(len - 1);
     }
 

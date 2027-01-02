@@ -161,6 +161,16 @@ pub const BuiltinsDispatch = struct {
             }
         }
 
+        if (c.lookup(name)) |sl| {
+            if (sl.isCall()) return CallableProps.invokeSlot(sl, base, args);
+        }
+
+        if (c.has_proto) {
+            if (CallableProps.lookupProtoProp(base, c, name)) |pv| {
+                return CallableProps.invokeVal(pv, base, args);
+            }
+        }
+
         base.drop();
         release(args);
         fail("unknown class method");

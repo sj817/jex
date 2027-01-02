@@ -451,7 +451,7 @@ pub fn emitFnHeader(e: anytype, id: usize, arity: usize, is_direct: bool) WriteE
 }
 
 pub fn isRawDirectEligible(arity: usize) bool {
-    return arity <= 4;
+    return arity <= 6;
 }
 
 pub fn emitDirectTrampoline(e: anytype, id: usize, arity: usize) WriteError!void {

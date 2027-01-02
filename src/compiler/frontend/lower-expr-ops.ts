@@ -12,6 +12,16 @@ export function lowerChain(env: ScopeEnv, root: Node, lowerExpr: ExprLower): IR 
   let cursor = root
 
   while (cursor.type === 'MemberExpression' || cursor.type === 'CallExpression') {
+    if (
+      cursor.type === 'CallExpression' &&
+      cursor.optional &&
+      cursor.callee.type === 'MemberExpression' &&
+      !cursor.callee.optional
+    ) {
+      steps.unshift(cursor.callee.object)
+      cursor = cursor.callee.object
+      continue
+    }
     if (cursor.optional) {
       steps.unshift(cursor.type === 'MemberExpression' ? cursor.object : cursor.callee)
     }
@@ -21,6 +31,18 @@ export function lowerChain(env: ScopeEnv, root: Node, lowerExpr: ExprLower): IR 
   function next(i: number): IR {
     const base = steps[i]
     if (!base) {
+      if (
+        root.type === 'CallExpression' &&
+        root.optional &&
+        root.callee.type === 'MemberExpression' &&
+        root.callee.property.type !== 'PrivateIdentifier'
+      ) {
+        const objIR = lowerExpr(env, root.callee.object)
+        const fnIR = lowerExpr(env, root.callee)
+        const fnSlot = env.allocSlot()
+        const args = root.arguments.map((a) => lowerExpr(env, a))
+        return ['guard', fnSlot, fnIR, ['method', 'call', ['local', fnSlot], objIR, ...args]]
+      }
       return lowerExpr(env, root)
     }
     const value = lowerExpr(env, base)

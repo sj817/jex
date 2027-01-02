@@ -200,6 +200,18 @@ pub const ClassCache = struct {
                 return m.code(.{ .receiver = receiver, .args = args });
             }
         }
+        const rc = receiver.asCol();
+        if (!rc.is_class) {
+            if (rc.lookup(name)) |sl| {
+                if (sl.isCall()) return CallableProps.invokeSlot(sl, receiver, args);
+            }
+            if (rc.has_proto) {
+                if (CallableProps.lookupProtoProp(receiver, rc, name)) |pv| {
+                    return CallableProps.invokeVal(pv, receiver, args);
+                }
+            }
+        }
+
         fail("unknown class method");
     }
 };

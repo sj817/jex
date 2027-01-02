@@ -15,6 +15,7 @@ const LangOps = _zls.LangOps;
 const Objects = _zls.Objects;
 const Pack = _zls.Pack;
 const ProtoSlackIC = _zls.ProtoSlackIC;
+const ProxyOps = _zls.ProxyOps;
 const V = _zls.V;
 const boolean = _zls.boolean;
 const str = _zls.str;
@@ -30,7 +31,12 @@ pub const FnProtoLookup = struct {
     fn nextProto(cur: *Collection) ?*Collection {
         if (!cur.has_proto) return null;
         const pslot = cur.lookup("\x00proto") orelse return ProtoSlackIC.getProto(cur);
-        if (pslot.*.isCol() and pslot.asCol().kind == .object) return pslot.asCol();
+        if (pslot.*.isCol()) {
+            const kind = pslot.asCol().kind;
+            if (kind == .object or ((comptime feat.proxy) and kind == .proxy)) {
+                return pslot.asCol();
+            }
+        }
         if (pslot.*.isCall()) return getProps(pslot.asCall());
         return null;
     }
@@ -65,11 +71,17 @@ pub const FnProtoLookup = struct {
         if (key.len > 0 and key[0] == 0) return null;
         var cur = nextProto(obj);
         const first = cur orelse return null;
+        if ((comptime feat.proxy) and first.kind == .proxy) {
+            return ProxyOps.trapGet(V.makeCol(first), str(key), receiver);
+        }
         if (ProtoSlackIC.lookupProtoHit(first.id, key)) |hv| return hv;
 
         var depth: usize = 0;
         while (cur) |p| : (depth += 1) {
             if (depth >= 32) return null;
+            if ((comptime feat.proxy) and p.kind == .proxy) {
+                return ProxyOps.trapGet(V.makeCol(p), str(key), receiver);
+            }
             if (p.lookup(key)) |sl| {
                 ProtoSlackIC.recordProtoHit(first.id, key, p, p.slotIndex(sl));
                 return sl.read();

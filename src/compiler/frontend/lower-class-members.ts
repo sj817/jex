@@ -163,7 +163,8 @@ export function lowerMethodMember(
   }
 
   const id = ++env.state.nextId
-  env.state.fnMeta[id] = [rawName, env.unit.file, env.unit.lineOf(m.start)]
+  const [mLine, mCol] = env.unit.locOf(m.start)
+  env.state.fnMeta[id] = [rawName, env.unit.file, mLine, mCol]
   const compiled = env.state.compile(env.unit, fn.params, bodyOverride ?? fn.body.body, {
     outer: capCtx?.outer,
     captures: capCtx?.captures,
@@ -227,7 +228,8 @@ export function lowerComputedMethod(
 
   env.state.control = env.state.exceptions = true
   const id = ++env.state.nextId
-  env.state.fnMeta[id] = ['[computed]', env.unit.file, env.unit.lineOf(m.start)]
+  const [cmLine, cmCol] = env.unit.locOf(m.start)
+  env.state.fnMeta[id] = ['[computed]', env.unit.file, cmLine, cmCol]
   const compiled = env.state.compile(env.unit, fn.params, fn.body.body, {
     outer: capCtx?.outer,
     captures: capCtx?.captures,

@@ -72,6 +72,17 @@ pub const ClassInvoke = struct {
             defer Builtins.release(args);
             return callArraySuperMethod(name, receiver, receiver.asCol(), args);
         }
+        const rc = receiver.asCol();
+        if (!rc.is_class) {
+            if (rc.lookup(name)) |sl| {
+                if (sl.isCall()) return CallableProps.invokeSlot(sl, receiver, args);
+            }
+            if (rc.has_proto) {
+                if (CallableProps.lookupProtoProp(receiver, rc, name)) |pv| {
+                    return CallableProps.invokeVal(pv, receiver, args);
+                }
+            }
+        }
         receiver.drop();
         Builtins.release(args);
         fail("unknown class method");
@@ -157,6 +168,17 @@ pub const ClassInvoke = struct {
 
     fn call(comptime name: []const u8, start: usize, receiver: V, args: []const V) V {
         if (tryCall(name, start, receiver, args)) |res| return res;
+        const rc = receiver.asCol();
+        if (!rc.is_class) {
+            if (rc.lookup(name)) |sl| {
+                if (sl.isCall()) return CallableProps.invokeSlot(sl, receiver, args);
+            }
+            if (rc.has_proto) {
+                if (CallableProps.lookupProtoProp(receiver, rc, name)) |pv| {
+                    return CallableProps.invokeVal(pv, receiver, args);
+                }
+            }
+        }
         defer receiver.drop();
         defer Builtins.release(args);
         fail("unknown class method");

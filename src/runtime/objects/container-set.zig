@@ -104,6 +104,10 @@ pub const ContainerSet = struct {
                 return true;
             },
             .bytes => if (comptime feat.binary) {
+                if (key.isNum()) {
+                    ShapeTable.setNumBorrowed(base, key.asNum(), value);
+                    return true;
+                }
                 defer value.drop();
                 if (Objects.arrayIndex(Collection.property(key, &buf))) |idx| {
                     const s = c.data.bytes.?.slice();
@@ -112,6 +116,10 @@ pub const ContainerSet = struct {
                 return true;
             },
             .typed_array => if (comptime feat.binary) {
+                if (key.isNum()) {
+                    ShapeTable.setNumBorrowed(base, key.asNum(), value);
+                    return true;
+                }
                 defer value.drop();
                 BinaryViews.taSetProperty(c.data.typed_array.?, Collection.property(key, &buf), value);
                 return true;
