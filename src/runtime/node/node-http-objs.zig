@@ -8,12 +8,14 @@ const BufferEncoding = _zls.BufferEncoding;
 const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
 const ExchangePool = _zls.ExchangePool;
+const HttpHdrSpan = _zls.HttpHdrSpan;
 const HttpHeaderPair = _zls.HttpHeaderPair;
 const HttpNbConn = _zls.HttpNbConn;
 const HttpObjPool = _zls.HttpObjPool;
 const NetEventList = _zls.NetEventList;
 const NodeHttpAgent = _zls.NodeHttpAgent;
 const NodeHttpClient = _zls.NodeHttpClient;
+const NodeHttpServer = _zls.NodeHttpServer;
 const NumberBuiltin = _zls.NumberBuiltin;
 const Objects = _zls.Objects;
 const PendingExchange = _zls.PendingExchange;
@@ -41,6 +43,10 @@ pub const HttpIncoming = struct {
     headers_obj: V = .undef,
     raw_headers: std.ArrayList(HttpHeaderPair) = .empty,
     scratch: std.ArrayList(u8) = .empty,
+    borrowed_raw_head: []const u8 = &.{},
+    borrowed_url_off: u32 = 0,
+    borrowed_url_len: u32 = 0,
+    borrowed_method_len: u32 = 0,
     body: []u8 = &.{},
     delivered: bool = false,
     body_emitted: bool = false,
@@ -65,6 +71,21 @@ pub const HttpIncoming = struct {
             self.headers_obj = HttpObjPool.buildReqHeadersObj(self.raw_headers.items);
         }
         return self.headers_obj;
+    }
+
+    fn materializeToScratch(self: *HttpIncoming, spans: []const HttpHdrSpan) void {
+        if (self.borrowed_raw_head.len == 0) return;
+        self.scratch.clearRetainingCapacity();
+        self.scratch.appendSlice(allocator, self.borrowed_raw_head) catch @panic("out of memory");
+        const buf = self.scratch.items;
+        const m = buf[0..self.borrowed_method_len];
+        self.method = NodeHttpServer.internStaticMethod(m) orelse m;
+        self.url = buf[self.borrowed_url_off .. self.borrowed_url_off + self.borrowed_url_len];
+        for (spans, 0..) |sp, i| {
+            self.raw_headers.items[i].name = buf[sp.name_off .. sp.name_off + sp.name_len];
+            self.raw_headers.items[i].value = buf[sp.val_off .. sp.val_off + sp.val_len];
+        }
+        self.borrowed_raw_head = &.{};
     }
 
     fn clearListeners(self: *HttpIncoming) void {
@@ -98,6 +119,7 @@ pub const HttpIncoming = struct {
         self.method, self.url, self.http_version = .{ &.{}, &.{}, &.{} };
         self.method_owned, self.url_owned, self.http_ver_owned = .{ true, true, true };
         self.slices_on_work_alloc = false;
+        self.borrowed_raw_head = &.{};
         self.status_code = null;
         self.status_message = null;
         self.url_v = .undef;
@@ -154,6 +176,7 @@ pub const HttpServerRes = struct {
     writable_ended: bool = false,
     writable_finished: bool = false,
     destroyed: bool = false,
+    send_date: bool = true,
     pool_idx: u8 = 255,
     direct_conn: ?*HttpNbConn = null,
     exchange: ?*PendingExchange = null,
@@ -427,6 +450,10 @@ pub const HttpServerRes = struct {
             self.status_message = RtHelpers.toWebStringAlloc(work_alloc, value);
             return true;
         }
+        if (std.mem.eql(u8, name, "sendDate")) {
+            self.send_date = value.truthy();
+            return true;
+        }
         return false;
     }
 
@@ -453,6 +480,7 @@ pub const HttpServerRes = struct {
         self.status_code, self.scratch_used = .{ 200, 0 };
         self.headers_sent, self.wire_head_flushed, self.stream_chunked = .{ false, false, false };
         self.writable_ended, self.writable_finished, self.destroyed = .{ false, false, false };
+        self.send_date = true;
     }
 
     fn deinit(self: *HttpServerRes) void {

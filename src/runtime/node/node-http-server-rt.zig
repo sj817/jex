@@ -2,6 +2,7 @@
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
+const use_arc = _zls.use_arc;
 const feat = _zls.feat;
 const Collection = _zls.Collection;
 const EventLoop = _zls.EventLoop;
@@ -113,37 +114,37 @@ pub const HttpServer = struct {
                 return WsServerHub.upgrade(srv, conn, k, raw_head, method, url_off, url_len, is_http10);
             }
         }
-        const pair = HttpObjPool.acquireServerPair(
-            conn,
-            raw_head,
-            method,
-            url_off,
-            url_len,
-            is_http10,
-            conn.hdr_spans.items,
-            body_owned,
-        );
-
-        const inc_v, const res_v = .{
-            Collection.makeHttpIncoming(pair.inc),
-            Collection.makeHttpServerRes(pair.res),
-        };
-        defer inc_v.drop();
-        defer res_v.drop();
+        const pair = HttpObjPool.acquireServerPairBorrowed(.{
+            .conn = conn,
+            .head = raw_head,
+            .method = method,
+            .url_off = url_off,
+            .url_len = url_len,
+            .is_http10 = is_http10,
+            .spans = conn.hdr_spans.items,
+            .body = body_owned,
+        });
         pair.inc.in_dispatch, conn.in_dispatch = .{ true, true };
-        RtHelpers.callVList(srv.request_listeners.items, &.{ inc_v, res_v });
+        RtHelpers.callVList(srv.request_listeners.items, &.{ pair.inc_v, pair.res_v });
+        const early_escaped = if (comptime use_arc)
+            pair.inc_v.asCol().refs > 1
+        else
+            true;
+        if (!pair.res.writable_ended or pending != null or early_escaped) {
+            pair.inc.materializeToScratch(conn.hdr_spans.items);
+        }
         conn.in_dispatch, pair.inc.in_dispatch = .{ false, false };
 
         if (pending != null) {
             pair.inc.clearListeners();
         } else if (pair.inc.hasFlowTrigger() and !pair.inc.paused) {
-            NodeHttpAgent.flushIncoming(pair.inc, inc_v);
+            NodeHttpAgent.flushIncoming(pair.inc, pair.inc_v);
         }
         if (comptime feat.async_rt) {
-            if (pending == null) {
-                Microtasks.drainTick();
-            }
+            if (pending == null and Microtasks.hasPending()) Microtasks.drainTick();
         }
+        const can_reuse = pair.res.writable_ended and pending == null;
+        HttpObjPool.releaseServerPairBorrowed(pair, can_reuse);
     }
 
     fn reaches(self: *const HttpServer, target: *Collection) bool {
