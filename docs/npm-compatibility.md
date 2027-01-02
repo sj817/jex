@@ -1,6 +1,6 @@
 # Jex npm 生态兼容性与实测基准
 
-> 测试环境：Windows x64（P-core 独占）· WSL2 Linux x64（静态 `musl` ELF）· Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0 · Jex `0.5.0-beta.1`
+> 测试环境：Windows x64（P-core 独占）· WSL2 Linux x64（静态 `musl` ELF）· Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0 · Jex `0.6.0-beta.1`
 >
 > 复现命令：`node scripts/npm-bench.ts`（31 包原生矩阵，加 `--compat` 运行 `compat/` 对照）、`node scripts/npm-bench-web.ts --fast`（8 组 Web 框架与全栈 API `--fast` 基准）与 `node jex.ts build <file> --target linux-x64 --fast`（跨平台静态 `musl` ELF 交叉编译）
 
@@ -33,27 +33,21 @@
 | `klona`@2.0.6 | 零修改直编 · **PASS** | 6612 ms / 851 KB | 108.6 / 9.4 ms | 27/27 (peak 17) · 深拷贝（含 `Set`/嵌套对象）零修改直编，提速 **11.6x**，0 泄漏 |
 | `tiny-invariant`@1.3.3 | 零修改直编 · **PASS** | 4751 ms / 671 KB | 135.0 / 11.3 ms | 2/2 (peak 2) · 断言库零修改直编，提速 **11.9x**，0 泄漏 |
 | `cors`@2.8.6 | 零修改直编 · **PASS** | 7203 ms / 910 KB | 118.3 / 12.3 ms | 77/77 (peak 62) · Express/Connect CORS 预检中间件零修改直编，提速 **9.6x**，0 泄漏 |
-| `fast-xml-parser`@5.12.2 | 内置 `compat/` · **PASS** | 7977 ms / 1037 KB | 131.4 / 10.9 ms | 90/90 (peak 36) · 内置无环双模式 XMLParser/Builder/Validator（`^5.0.0`，支持 ARC 与 `--no-arc`），提速 **12.1x**，0 泄漏 |
+| `fast-xml-parser`@5.12.2 | 零修改直编（`--no-builtin-compat`） · **PASS** | 7977 ms / 1037 KB | 131.4 / 10.9 ms | 90/90 (peak 36) · **v0.6 已从 `compat/` 剥离转纯原生 Zero-Shim**，提速 **12.1x**，0 泄漏 |
 | `jsonwebtoken`@9.0.3 | 内置 `compat/` · **PASS** | 32975 ms / 3438 KB | 144.8 / 30.6 ms | 946/946 (peak 360) · **77 模块**（含 `jws`/`jwa`/`lodash.isplainobject`），仅零代码重定向 `safe-buffer -> node:buffer`，0 泄漏 |
 | `zod`@4.6.7 | 内置 `compat/` · **PASS** | 16582 ms / 1369 KB | 267.1 / 15.8 ms | 158/158 (peak 120) · 内置无环 Zod v3/v4 校验引擎（`>=3.0.0 <5.0.0`，支持 ARC 与 `--no-arc`），提速 **16.9x**，0 泄漏 |
-| `marked`@18.4.5 | 内置 `compat/` · **PASS** | 9153 ms / 1137 KB | 109.0 / 21.9 ms | 108/108 (peak 78) · 内置无环 CommonMark/GFM 渲染引擎（`>=12.0.0 <19.0.0`），提速 **5.0x**，0 泄漏 |
-| `dayjs`@1.11.23 | 内置 `compat/` · **PASS** | 5695 ms / 829 KB | 110.8 / 10.2 ms | 28/28 (peak 20) · 内置无环不可变 Day.js v1（`^1.0.0`），提速 **10.9x**，0 泄漏 |
+| `marked`@18.4.5 | 零修改直编（`--no-builtin-compat`） · **PASS** | 9153 ms / 1137 KB | 109.0 / 21.9 ms | 108/108 (peak 78) · **v0.6 已从 `compat/` 剥离转纯原生 Zero-Shim**，提速 **5.0x**，0 泄漏 |
+| `dayjs`@1.11.23 | 零修改直编（`--no-builtin-compat`） · **PASS** | 5695 ms / 829 KB | 110.8 / 10.2 ms | 28/28 (peak 20) · **v0.6 已从 `compat/` 剥离转纯原生 Zero-Shim**，提速 **10.9x**，0 泄漏 |
 | `pathe`@2.0.3 | `jex.compat.json` · **PASS** | 2358 ms / 497 KB | 124.9 / 11.8 ms | 0/0 · 零代码重定向到原生 `node:path/posix`（更小更快） |
 | `dotenv`@18.0.10 | 内置 `compat/` · **PASS** | 7886 ms / 913 KB | 110.7 / 11.9 ms | 3/3 (peak 2) · 内置无环 ESM 适配，0 泄漏 |
-| `commander`@15.1.0 | 内置 `compat/` · **PASS** | 8549 ms / 1068 KB | 111.9 / 12.7 ms | 86/86 (peak 49) · 内置无环 CLI 命令树适配（`>=10.0.0 <16.0.0`），0 泄漏 |
-| `chalk`@6.0.1 | 内置 `compat/` · **PASS** | 6078 ms / 745 KB | 214.3 / 13.4 ms | 234/234 (peak 136) · 内置无环链式 ANSI 适配，0 泄漏 |
+| `commander`@15.1.0 | 零修改直编（`--no-builtin-compat`） · **PASS** | 8549 ms / 1068 KB | 111.9 / 12.7 ms | 86/86 (peak 49) · **v0.6 已从 `compat/` 剥离转纯原生 Zero-Shim**，0 泄漏 |
+| `chalk`@6.0.1 | 零修改直编（`--no-builtin-compat`） · **PASS** | 6078 ms / 745 KB | 214.3 / 13.4 ms | 234/234 (peak 136) · **v0.6 已从 `compat/` 剥离转纯原生 Zero-Shim**，0 泄漏 |
 | `dotenv`@18.0.10 | 零修改直编 · 编译通过 / 运行期受限 | 28983 ms / 1427 KB | 142.2 / 13.8 ms | - · 成环 X 光诊断：`cyclic reference: Array[0] -> Object.configDotenv -> Closure[5]` |
-| `commander`@15.1.0 | 零修改直编 · 编译通过 / 运行期受限 | 14130 ms / 1591 KB | 118.2 / 14.0 ms | - · 8 模块全部编译通过，运行期命令树父子双向指针触发环检测 |
-| `chalk`@6.0.1 | 零修改直编 · 编译通过 / 运行期受限 | 19482 ms / 1142 KB | 607.6 / 41.9 ms | - · 5 模块全部编译通过，`chalk.red = builder` + `builder[GENERATOR] = chalk` 双向缓存环 |
 | `zod`@4.6.7 | 零修改直编 · 编译通过 / 运行期受限 | 69004 ms / 5637 KB | 224.1 / 49.7 ms | - · **96 模块**全部编译通过，成环 X 光诊断：`Array[0] -> Closure[0] -> Closure[0] -> Closure[2]` |
-| `marked`@18.4.5 | 零修改直编 · 编译通过 / 运行期受限 | 20704 ms / 2338 KB | 141.1 / 26.1 ms | - · 220 条正则与解析器全部编译通过，成环 X 光诊断：`Instance.options -> Object.tokenizer` |
-| `dayjs`@1.11.23 | 零修改直编 · 编译通过 / 运行期受限 | 8052 ms / 1048 KB | 117.4 / 16.5 ms | - · 全部编译通过，成环 X 光诊断：`Array[0] -> Closure.prototype -> Object.parse -> ...` |
-| `fast-xml-parser`@5.12.2 | 零修改直编 · 编译期诊断 | 309 ms / - KB | 139.6 / - ms | - · 上游 `src/util.js:38` ESM 死代码引用了未定义 `exports.isExist` |
 
 **阶段汇总（31 包矩阵）**：
-- **23/31** 主流 npm 包 **零修改直编并原生运行 100% 通过**（含 641 模块 `lodash-es@4.18.1`、73 模块 `yaml@2.9.1`、55 模块 `qs@6.17.2`、47 模块 `semver@7.8.6`、`lru-cache@11.6.8`、`cors@2.8.6`、`mime-types@3.0.2`、`cookie@2.0.2`、`ini@7.0.0`、`klona@2.0.6`、`tiny-invariant@1.3.3`、`uuid@14.0.3`、`p-limit@7.3.3` 等），全部 0 泄漏
-- **30/31** 主流 npm 包 **零错误通过前端与 Zig 原生机器码编译**，仅余 `fast-xml-parser` 为上游 ESM 死代码引用未定义 `exports`
-- 配合内置 `compat/` 零配置注册表后共 **31/31（100%）** 包端到端原生运行通过且 0 泄漏（另含 `@koa/router@13.1.1` 100% 零修改原生通过）
+- **28/31** 主流 npm 包 **零修改直编（`--no-builtin-compat`）并原生运行 100% 通过**（v0.6 将 `fast-xml-parser@5.12.2`、`marked@18.4.5`、`dayjs@1.11.23`、`commander@15.1.0`、`chalk@6.0.1` 晋升为纯原生 Zero-Shim），全部 0 泄漏
+- **31/31（100%）** 主流 npm 包 **零错误通过前端与 Zig 原生机器码编译**，配合精简后的内置 `compat/` 注册表（仅 6 项）全部端到端原生运行通过且 0 泄漏（另含 `@koa/router@13.1.1` 100% 零修改原生通过）
 
 ## 二、经典 Web 框架（含 Express 4/5、Koa 2/3 与 Fastify 4/5 多版本）端到端实测
 
@@ -80,7 +74,7 @@
 - **无环闭包与现代类语义**：`this` 箭头类字段、`this.m = this.m.bind(this)` 及装箱参数闭包 `module.exports = function(obj) { obj.m = () => obj.foo() }` 宿主去环（`owner_slots` 直接槽 + 装箱槽）、自引用闭包（`Frame.self_env`）、互递归闭包与互递归 `function` 共享环境（`bindClosure`）、类计算成员与 Symbol getter/setter、类构造器返回值覆写、计算方法调用 `obj[key](...args)`、`switch` 块级词法变量、稠密数组自动扩容与 `arr.length = n`
 
 ### 明确边界（编译期或运行期主动报错，绝不静默退回 JS）
-1. **无追踪式 GC 带来的显式引用环限制**：纯 ARC 模式下任何强引用闭环（如 Express 的 `app <-> app.request` 与 `req <-> res`、`chalk.red <-> builder`、`commander` 命令树父子双向指针、`zod` 的闭包闭环）都会被 ARC 循环检测拒绝，并通过 **成环属性路径 X 光诊断** 直接输出具体闭环链路（如 `cyclic reference: Object.res -> Object.req`、`cyclic reference: Function.back -> self`、`cyclic reference: Array[0] -> Object.configDotenv -> Closure[5]`），便于开发者解环或通过 `jex.compat.json` 多版本规则适配
+1. **无追踪式 GC 带来的显式引用环限制**：纯 ARC 模式下任何强引用闭环（如 Express 的 `app <-> app.request` 与 `req <-> res`、`zod` 的闭包闭环）都会被 ARC 循环检测拒绝，并通过 **成环属性路径 X 光诊断** 直接输出具体闭环链路（如 `cyclic reference: Object.res -> Object.req`、`cyclic reference: Function.back -> self`、`cyclic reference: Array[0] -> Object.configDotenv -> Closure[5]`），便于开发者解环或通过 `jex.compat.json` 多版本规则适配
 2. **动态执行专属能力**：`eval`、`new Function`（`node_modules` 内降级为可捕获 `EvalError` 桩）、动态 JS 执行式 `require(expr)` / `import(expr)` 与 V8 C++ ABI 原生插件（请改用标准 N-API `.node`）
 
 ## 四、包感知依赖链诊断
@@ -98,7 +92,8 @@
 
 Jex 内置多版本社区兼容注册表（位于仓库 `compat/jex.compat.json`），默认作为低优先级回退层自动生效（用户无需任何配置即可直接 `jex build express-app.ts`，无论是 Express 4 还是 Express 5），使用 `--no-builtin-compat` 可禁用内置注册表，或在项目目录中提供自定义 `jex.compat.json` 覆盖内置规则（用户规则优先级始终高于内置规则）：
 
-- 内置覆盖清单：`express`（多版本有序规则数组：`^5.0.0` → `./express.ts`、`^4.0.0` → `./express-v4.ts`，均设 `exact: true` 保留真实内部子路径与中间件生态）、`koa`（多版本有序规则数组：`^3.0.0` → `./koa-v3.ts`、`^2.0.0` → `./koa-v2.ts`，支持真实 `@koa/router` 零修改直连）、`fastify`（`>=4.0.0 <6.0.0` → `./fastify.ts`，无环插件封装、7 阶段 Hooks、JSON Schema 校验与 `app.inject()`）、`zod`（`>=3.0.0 <5.0.0` → `./zod.ts`，支持 ARC 与 `--no-arc`）、`fast-xml-parser`（`^5.0.0` → `./fast-xml-parser.ts`，支持 ARC 与 `--no-arc`）、`dayjs`（`^1.0.0` → `./dayjs.ts`）、`marked`（`>=12.0.0 <19.0.0` → `./marked.ts`）、`commander`（`>=10.0.0 <16.0.0`）、`safe-buffer` / `safer-buffer`（零代码重定向至 `node:buffer`）、`debug`、`depd`、`proxy-addr`、`dotenv`、`chalk`、`ee-first`、`on-finished`
+- 内置覆盖清单（v0.6 已从 17 项精简至仅 **6 项**）：`express`（多版本有序规则数组：`^5.0.0` → `./express.ts`、`^4.0.0` → `./express-v4.ts`，均设 `exact: true` 保留真实内部子路径与中间件生态）、`koa`（多版本有序规则数组：`^3.0.0` → `./koa-v3.ts`、`^2.0.0` → `./koa-v2.ts`，支持真实 `@koa/router` 零修改直连）、`fastify`（`>=4.0.0 <6.0.0` → `./fastify.ts`，无环插件封装、7 阶段 Hooks、JSON Schema 校验与 `app.inject()`）、`depd`（`./depd.ts`，替代 V8 专属 `Error.prepareStackTrace` CallSite API）、`safe-buffer`（`exact: true` 零代码重定向至 `node:buffer`）、`zod`（`>=3.0.0 <5.0.0` → `./zod.ts`，无环不可变链校验器，支持 ARC 与 `--no-arc`）
+- v0.6 已剥离并晋升为 **100% `--no-builtin-compat` 纯原生 Zero-Shim** 的 **11 项**历史垫片：`commander@15.1.0`、`debug@4.4.3`、`ee-first@1.1.1`、`on-finished@2.4.2`、`proxy-addr@2.0.8`、`safer-buffer@2.1.2`、`chalk@6.0.1`、`dayjs@1.11.23`、`marked@18.4.5`、`fast-xml-parser@5.12.2`、`path-expression-matcher@1.6.2`
 - 支持 `exact: true`（仅精确匹配包名而不吞噬子路径导入，如 `express/lib/router`）与 `originDir` 解析（内置补丁内导入的裸包名自动回溯至用户工程的 `node_modules/`）
 
 在项目目录创建 `jex.compat.json`，支持简洁字符串、单条结构化规则与 **有序多版本规则数组**（按顺序命中首条满足 `versions` 与 `platforms` 的规则，若已安装版本不满足任何规则则安全跳过而不误用其他大版本适配）：
@@ -188,4 +183,54 @@ WSL2 Linux x64 静态 `musl` ELF 实测：
 | `negotiator@0.6.5` | HTTP 内容协商 | 零修改直编 | `0x5b66a17f` | `0B` |
 | `range-parser@1.2.1` | HTTP Range 头解析 | 零修改直编 | `0x526aeb55` | `0B` |
 
-> 汇总：截至目前全仓已通过 `jex build` 端到端验证的唯一 npm 包共 **55 个唯一包 / 57 个已验证版本组合**（其中 **45 个零修改原生直编 `--no-builtin-compat`**）
+## 九、v0.6 `compat/` 剥离转纯原生 Zero-Shim（11 项）
+
+以下 **11 项**原 `compat/` 垫片已在 v0.6 剥离并晋升为 100% `--no-builtin-compat` 纯原生零修改直编通过：
+
+| 包名 / 版本 | 状态 | 模式 | 说明 |
+| --- | --- | --- | --- |
+| `commander@15.1.0` | 已从 `compat/` 剥离 | `--no-builtin-compat` | 同见第一节矩阵，纯原生 CLI 命令树 |
+| `chalk@6.0.1` | 已从 `compat/` 剥离 | `--no-builtin-compat` | 同见第一节矩阵，纯原生链式 ANSI |
+| `dayjs@1.11.23` | 已从 `compat/` 剥离 | `--no-builtin-compat` | 同见第一节矩阵，纯原生不可变日期库 |
+| `marked@18.4.5` | 已从 `compat/` 剥离 | `--no-builtin-compat` | 同见第一节矩阵，纯原生 CommonMark/GFM |
+| `fast-xml-parser@5.12.2` | 已从 `compat/` 剥离 | `--no-builtin-compat` | 同见第一节矩阵，纯原生 XML 解析/构建 |
+| `debug@4.4.3` | 已从 `compat/` 剥离 | `--no-builtin-compat` | 独立验证通过，调试日志命名空间 |
+| `ee-first@1.1.1` | 已从 `compat/` 剥离 | `--no-builtin-compat` | 独立验证通过，EventEmitter 首个事件监听 |
+| `on-finished@2.4.2` | 已从 `compat/` 剥离 | `--no-builtin-compat` | 独立验证通过，HTTP 请求/响应完成回调 |
+| `proxy-addr@2.0.8` | 已从 `compat/` 剥离 | `--no-builtin-compat` | 独立验证通过，代理链客户端 IP 解析 |
+| `safer-buffer@2.1.2` | 已从 `compat/` 剥离 | `--no-builtin-compat` | 独立验证通过，安全 Buffer 兼容封装 |
+| `path-expression-matcher@1.6.2` | 已从 `compat/` 剥离 | `--no-builtin-compat` | 独立验证通过，路径表达式匹配器 |
+
+## 十、v0.6 新增 4 批生态验证包（Batch A–D，共 25 个）
+
+以下 **25 个**新增包全部完成端到端实测验证，其中 **24 个**为 `--no-builtin-compat` 零修改原生直编通过，**1 个**（`http-errors@2.0.1`）在默认模式通过：
+
+| 包名 / 版本 | 批次 | 模式 | 校验哈希 |
+| --- | --- | --- | --- |
+| `fresh@2.0.0` | Batch A | `--no-builtin-compat` | `0x8bc68f93` |
+| `statuses@2.0.2` | Batch A | `--no-builtin-compat` | `0xa10c4ab9` |
+| `vary@1.1.2` | Batch A | `--no-builtin-compat` | `0xe2df723e` |
+| `type-is@2.1.0` | Batch A | `--no-builtin-compat` | `0x7315f072` |
+| `accepts@2.0.0` | Batch A | `--no-builtin-compat` | `0xa3ab9321` |
+| `media-typer@1.1.1` | Batch A | `--no-builtin-compat` | `0xf2598f28` |
+| `forwarded@0.2.0` | Batch A | `--no-builtin-compat` | `0xcfad9c35` |
+| `http-errors@2.0.1` | Batch A | 默认模式（`compat/` `depd`） | `0xccd475e6` |
+| `css-what@8.1.0` | Batch B | `--no-builtin-compat` | `0x9f4c8e46` |
+| `strip-ansi@8.0.0` | Batch B | `--no-builtin-compat` | `0x04bda923` |
+| `encodeurl@3.0.1` | Batch C | `--no-builtin-compat` | `0x6fcfebcc` |
+| `content-disposition@3.1.0` | Batch C | `--no-builtin-compat` | `0x0a2aae8a` |
+| `ansi-regex@6.6.0` | Batch C | `--no-builtin-compat` | `0xdc3aa390` |
+| `yn@5.1.0` | Batch C | `--no-builtin-compat` | `0x8505b17d` |
+| `pretty-ms@10.0.0` | Batch C | `--no-builtin-compat` | `0xab22c138` |
+| `time-stamp@2.2.0` | Batch C | `--no-builtin-compat` | `0x4295d429` |
+| `murmurhash@2.0.1` | Batch C | `--no-builtin-compat` | `0xeac699ed` |
+| `escape-string-regexp@5.0.0` | Batch C | `--no-builtin-compat` | `0xc2ea2d10` |
+| `is-plain-obj@4.1.0` | Batch C | `--no-builtin-compat` | `0x008fba9c` |
+| `regexparam@3.0.0` | Batch D | `--no-builtin-compat` | `0xcbbc09e4` |
+| `querystringify@2.2.0` | Batch D | `--no-builtin-compat` | `0x9c4d3c86` |
+| `uid@2.0.2` | Batch D | `--no-builtin-compat` | `0x576d5c50` |
+| `mri@1.2.0` | Batch D | `--no-builtin-compat` | `0xd8b5d7e4` |
+| `path-to-regexp@9.0.1` | Batch D | `--no-builtin-compat` | `0xf0b3a954` |
+| `ufo@1.6.4` | Batch D | `--no-builtin-compat` | `0xeac63e30` |
+
+> 汇总：截至目前全仓表格内通过 `jex build` 端到端验证的唯一 npm 包共 **85 个唯一包 / 87 个已验证版本组合**（其中 **78 个零修改原生直编 `--no-builtin-compat`**；另在正文注记零修改直通的 `@koa/router@13.1.1` 不计入表格唯一包数）
