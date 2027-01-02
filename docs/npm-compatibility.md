@@ -1,6 +1,6 @@
 # Jex npm 生态兼容性与实测基准
 
-> 测试环境：Windows x64（P-core 独占）· WSL2 Linux x64（静态 `musl` ELF）· Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0 · Jex `0.8.0-beta.1`
+> 测试环境：Windows x64（P-core 独占）· WSL2 Linux x64（静态 `musl` ELF）· Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0 · Jex `0.9.0-beta.1`
 >
 > 复现命令：`node scripts/npm-bench.ts`（31 包原生矩阵，加 `--compat` 运行 `compat/` 对照）、`node scripts/npm-bench-web.ts --fast`（8 组 Web 框架与全栈 API `--fast` 基准）与 `node jex.ts build <file> --target linux-x64 --fast`（跨平台静态 `musl` ELF 交叉编译）
 
@@ -283,4 +283,38 @@ WSL2 Linux x64 静态 `musl` ELF 实测：
 | `strnum`@2.5.1 | oss-v8 | `--no-builtin-compat` | `0xca17c547` | `0B` |
 | `yocto-queue`@1.2.2 | oss-v8 | `--no-builtin-compat` | `0x2fbb91e7` | `0B` |
 
-> 汇总：截至目前全仓表格内通过 `jex build` 端到端验证的唯一 npm 包共 **122 个唯一包 / 124 个已验证版本组合**（其中 **116 个零修改原生直编 `--no-builtin-compat`**；另在正文注记零修改直通的 `@koa/router@13.1.1` 不计入表格唯一包数）
+## 十三、v0.9 新增 16 个零修改直编生态包（`--no-builtin-compat`）
+
+以下 **16 个**新增包（Wave 3-B2 双模式零泄漏通过的 15 个包 + Wave 4-Turbo 通过的 `fast-uri@4.2.4`）全部在 `--no-builtin-compat --memory-stats`（`live_bytes=0, created == destroyed`）与 `--fast` 双模式下 100% 通过，黄金哈希与 Node.js / Bun 逐字节一致：
+
+| 包名 / 版本 | 批次 | 模式 | 校验哈希 | 泄漏 |
+| --- | --- | --- | --- | --- |
+| `colorette`@2.0.20 | oss-v9 | `--no-builtin-compat` | `0x931d0bc8` | `0B` |
+| `dedent`@1.7.2 | oss-v9 | `--no-builtin-compat` | `0xa2864397` | `0B` |
+| `eventemitter3`@5.0.4 | oss-v9 | `--no-builtin-compat` | `0x87e38583` | `0B` |
+| `fast-json-stable-stringify`@2.1.0 | oss-v9 | `--no-builtin-compat` | `0x3455b2ad` | `0B` |
+| `fast-querystring`@1.1.2 | oss-v9 | `--no-builtin-compat` | `0x00d49a7a` | `0B` |
+| `fast-safe-stringify`@2.1.1 | oss-v9 | `--no-builtin-compat` | `0x6a8c0b83` | `0B` |
+| `filesize`@11.0.46 | oss-v9 | `--no-builtin-compat` | `0x1c55a8ba` | `0B` |
+| `humanize-ms`@2.0.0 | oss-v9 | `--no-builtin-compat` | `0xc1249db0` | `0B` |
+| `memoize-one`@7.0.0 | oss-v9 | `--no-builtin-compat` | `0xfe1fb912` | `0B` |
+| `punycode`@2.3.1 | oss-v9 | `--no-builtin-compat` | `0x269a3020` | `0B` |
+| `radash`@12.1.1 | oss-v9 | `--no-builtin-compat` | `0x4e191aad` | `0B` |
+| `reselect`@5.4.0 | oss-v9 | `--no-builtin-compat` | `0x8fe5d0b2` | `0B` |
+| `secure-json-parse`@4.1.1 | oss-v9 | `--no-builtin-compat` | `0x25149475` | `0B` |
+| `strip-bom`@5.0.0 | oss-v9 | `--no-builtin-compat` | `0xdf47ee8b` | `0B` |
+| `ulid`@3.0.2 | oss-v9 | `--no-builtin-compat` | `0xacffca23` | `0B` |
+| `fast-uri`@4.2.4 | Wave 4-Turbo | `--no-builtin-compat` | `0x9468b534` | `0B`（`alloc=357/357, coll=115/115`） |
+
+## 十四、v0.9 零 V8 137 符号 Node-API 原生直载 Rust `napi-rs` `.node` 插件包（4 项）
+
+以下 **4 个**真实 Rust `napi-rs` `.node` 原生插件包在零 V8、零白名单、零修改条件下由 Jex 原生 Node-API（137 符号）直载通过：
+
+| 包名 / 版本 | 插件体积 | 模式 | 说明 |
+| --- | --- | --- | --- |
+| `oxc-resolver`@11.25.1 | `2.10 MB` `.node` | `--no-builtin-compat` | 零 V8 Node-API 原生直载 Rust `napi-rs` 模块解析器 |
+| `oxc-parser`@0.164.0 | `2.42 MB` `.node` | `--no-builtin-compat` | 零 V8 Node-API 原生直载 Rust `napi-rs` JS/TS 解析器 |
+| `@napi-rs/magic-string`@0.3.4 | `1.22 MB` `.node` | `--no-builtin-compat` | 零 V8 Node-API 原生直载 Rust `napi-rs` 字符串变换器 |
+| `lightningcss`@1.33.0 | `9.48 MB` `.node` | `--no-builtin-compat` | 零 V8 Node-API 原生直载 Rust `napi-rs` CSS 解析/压缩器 |
+
+> 汇总：截至目前全仓表格内通过 `jex build` 端到端验证的唯一 npm 包共 **142 个唯一包 / 144 个已验证版本组合**（其中 **136 个零修改原生直编 `--no-builtin-compat`**；另在正文注记零修改直通的 `@koa/router@13.1.1` 不计入表格唯一包数）
