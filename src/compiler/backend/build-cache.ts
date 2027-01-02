@@ -58,6 +58,8 @@ export type BuildCacheKeyInput = {
   memoryStats: boolean
   extraLibs: string[]
   linkFlags: string[]
+  abiHash?: string
+  kind?: string
   zigSource: string
 }
 
@@ -70,6 +72,9 @@ export function computeBinaryCacheKey(input: BuildCacheKeyInput): string {
   )
   if (input.selfHosted) {
     h.update('backend:selfhosted\0')
+  }
+  if (input.kind || input.abiHash) {
+    h.update(`kind:${input.kind ?? ''}\0abi:${input.abiHash ?? ''}\0`)
   }
   if (input.mcpu) {
     h.update(`mcpu:${input.mcpu}\0`)
@@ -94,6 +99,8 @@ export type ObjectCacheKeyInput = {
   zigVersion: string
   optMode: ZigOptMode
   mcpu?: string
+  abiHash?: string
+  kind?: string
   zigSource: string
 }
 
@@ -109,10 +116,19 @@ export function computeObjectCacheKey(input: ObjectCacheKeyInput): string {
   return h.digest('hex')
 }
 
-export function getObjectCachePath(cacheDir: string, key: string, ext: string): string {
+export function getObjectCachePath(
+  cacheDir: string,
+  key: string,
+  ext: string,
+  prefix = 're-',
+): string {
   const dir = join(cacheDir, 'obj')
   mkdirSync(dir, { recursive: true })
-  return join(dir, `re-${key}${ext}`)
+  return join(dir, `${prefix}${key}${ext}`)
+}
+
+export function getFnObjectCachePath(cacheDir: string, key: string, ext: string): string {
+  return getObjectCachePath(cacheDir, key, ext, 'fn-')
 }
 
 export function getZigLocalCacheDir(cacheDir: string): string {

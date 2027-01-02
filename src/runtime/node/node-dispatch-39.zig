@@ -14,6 +14,7 @@ const NodeCryptoMlKem = _zls.NodeCryptoMlKem;
 const NodeCryptoPkcs12 = _zls.NodeCryptoPkcs12;
 const NodeCryptoRsa = _zls.NodeCryptoRsa;
 const NodeDnsRecords = _zls.NodeDnsRecords;
+const NodeFfi = _zls.NodeFfi;
 const NodeFs39 = _zls.NodeFs39;
 const NodeHttp2 = _zls.NodeHttp2;
 const NodeHttp2Constants = _zls.NodeHttp2Constants;
@@ -451,6 +452,11 @@ pub const NodeDispatch39 = struct {
             }
         }
 
+        if (comptime feat.ffi) {
+            if (comptime eq(u8, name, "ffi_dlopen")) return NodeFfi.dlopen(args);
+            if (comptime eq(u8, name, "ffi_callSymbol")) return NodeFfi.callSymbolV(args);
+            if (comptime eq(u8, name, "ffi_close")) return NodeFfi.closeV(args);
+        }
         if (comptime feat.sqlite) {
             if (comptime eq(u8, name, "sqlite_database_new")) {
                 return NodeSqlite.newDatabaseSync(args);

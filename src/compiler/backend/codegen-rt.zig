@@ -61,6 +61,7 @@ pub const Features = struct {
     cp_ipc: bool = false,
     process_binding: bool = false,
     napi: bool = false,
+    ffi: bool = false,
     stack_api: bool = false,
     strict_acyclic: bool = false,
 
@@ -83,7 +84,7 @@ fn hasNodeExtra(f: Features) bool {
 }
 
 fn hasNodeDispatch39(f: Features) bool {
-    return f.fs_core or f.proc_more or f.process_binding or f.napi or f.util_web or
+    return f.fs_core or f.proc_more or f.process_binding or f.napi or f.ffi or f.util_web or
         (f.async_rt and f.perf_extra) or f.http_node or f.net or f.mc or f.crypto or
         f.crypto_asym or (f.tls and f.mbedtls) or f.http2 or f.test_rt or f.cp_ipc or
         f.intl or f.sqlite or f.brotli or f.mod_builtin or f.stack_api;
@@ -97,7 +98,7 @@ fn hasProcessBuiltin(f: Features) bool {
 fn hasFullNodeDispatch(f: Features) bool {
     return f.proc_base or f.bigint or f.url or f.node_os or f.fs_core or f.fs_async or hasNodeExtra(f) or
         f.proc_more or f.intl or f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or
-        f.process_binding or f.napi or f.stack_api;
+        f.process_binding or f.napi or f.ffi or f.stack_api;
 }
 
 fn hasOnlyNodePath(f: Features) bool {
@@ -188,12 +189,14 @@ fn emitRuntimeTail(
     } else {
         try emitFragment(out, rt_embed.read("collections/collections.zig"));
         try emitFragment(out, rt_embed.read("collections/map-set-helpers.zig"));
+        try emitFragment(out, rt_embed.read("objects/scoped-arena.zig"));
     }
 
     if (minimal_core) try out.writeAll(rt_table.objects_min_stub) else {
         try emitFragment(out, rt_embed.read("objects/objects-enum.zig"));
         try emitFragment(out, rt_embed.read("objects/objects-enum-assign.zig"));
         try emitFragment(out, rt_embed.read("objects/objects.zig"));
+        try emitFragment(out, rt_embed.read("builtins/string-methods-thunk.zig"));
     }
 
     if (hasProcessBuiltin(f)) {

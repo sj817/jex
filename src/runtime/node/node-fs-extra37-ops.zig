@@ -51,7 +51,7 @@ pub const NodeFs37Ops = struct {
                 "The \"listener\" argument must be of type function",
             );
         }
-        const opt_arg = if (has_opts) a1 else .undef;
+        const opt_arg: V = if (has_opts) a1 else .undef;
         const interval_ms = parseWatchInterval(opt_arg) orelse return .undef;
 
         if (findWatcherByPath(path)) |idx| {

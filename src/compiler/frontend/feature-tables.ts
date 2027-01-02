@@ -54,6 +54,7 @@ export type RuntimeFeatures = {
   cp_ipc: boolean
   process_binding: boolean
   napi: boolean
+  ffi: boolean
   stack_api: boolean
 }
 
@@ -114,6 +115,7 @@ export function emptyFeatures(): RuntimeFeatures {
     cp_ipc: false,
     process_binding: false,
     napi: false,
+    ffi: false,
     stack_api: false,
   }
 }

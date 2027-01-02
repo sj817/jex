@@ -183,6 +183,8 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     }
   } else if (op === 'process_dlopen') {
     f.napi = true
+  } else if (op.startsWith('ffi_')) {
+    f.ffi = true
   } else if (procMoreOps.has(op)) {
     f.proc_more = true
     if (op === 'process_loadEnvFile') {

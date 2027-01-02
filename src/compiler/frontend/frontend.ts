@@ -50,6 +50,9 @@ function emitClassHomeInits(env: ScopeEnv, code: IR[]) {
       if (item.key.type === 'PrivateIdentifier') {
         return ['str', privateMangle(homeSlot, item.key.name)] as IR
       }
+      if (item.key.type === 'Literal' && typeof item.key.value === 'string') {
+        return ['str', item.key.value] as IR
+      }
       return ['str', item.key.type === 'Identifier' ? item.key.name : ''] as IR
     })()
 

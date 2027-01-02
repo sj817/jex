@@ -7,6 +7,7 @@ const BigIntBuiltin = _zls.BigIntBuiltin;
 const BigIntObj = _zls.BigIntObj;
 const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
+const EmbedVfs = _zls.EmbedVfs;
 const Flow = _zls.Flow;
 const Frame = _zls.Frame;
 const NodeFs = _zls.NodeFs;
@@ -359,6 +360,34 @@ pub const NodeFsOps = struct {
         defer Builtins.release(args);
         const path = requirePath(args, 0) orelse return .undef;
         const opts = parseStatOpts(Builtins.arg(args, 1)) orelse return .undef;
+        if (EmbedVfs.lookupFile(path)) |embedded| {
+            const v_st = std.Io.File.Stat{
+                .inode = 0,
+                .nlink = 1,
+                .size = embedded.len,
+                .permissions = @enumFromInt(0o444),
+                .kind = .file,
+                .atime = null,
+                .mtime = .{ .nanoseconds = 0 },
+                .ctime = .{ .nanoseconds = 0 },
+                .block_size = 4096,
+            };
+            return buildStats(v_st, opts.want_bigint);
+        }
+        if (EmbedVfs.isDirectory(path)) {
+            const d_st = std.Io.File.Stat{
+                .inode = 0,
+                .nlink = 1,
+                .size = 0,
+                .permissions = @enumFromInt(0o555),
+                .kind = .directory,
+                .atime = null,
+                .mtime = .{ .nanoseconds = 0 },
+                .ctime = .{ .nanoseconds = 0 },
+                .block_size = 4096,
+            };
+            return buildStats(d_st, opts.want_bigint);
+        }
         const st = std.Io.Dir.cwd().statFile(global_io, path, .{ .follow_symlinks = follow }) catch |err| {
             if (!opts.throw_if_no_entry and (err == error.FileNotFound or err == error.NotDir)) {
                 return .undef;

@@ -7,6 +7,7 @@ const BufferBuiltin = _zls.BufferBuiltin;
 const BufferEncoding = _zls.BufferEncoding;
 const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
+const EmbedVfs = _zls.EmbedVfs;
 const Flow = _zls.Flow;
 const Frame = _zls.Frame;
 const NodeFsOps = _zls.NodeFsOps;
@@ -177,6 +178,9 @@ pub const NodeFs = struct {
     }
 
     fn readFileUtf8Fast(path: []const u8) V {
+        if (EmbedVfs.lookupFile(path)) |embedded| {
+            return str(embedded);
+        }
         if (comptime use_arc) {
             const file = std.Io.Dir.cwd().openFile(
                 global_io,
@@ -232,6 +236,9 @@ pub const NodeFs = struct {
         }
         if (enc) |e| {
             if (e == .utf8) return readFileUtf8Fast(path);
+            if (EmbedVfs.lookupFile(path)) |embedded| {
+                return BufferBuiltin.decodeBytes(embedded, e);
+            }
             const bytes = std.Io.Dir.cwd().readFileAlloc(
                 global_io,
                 path,
@@ -240,6 +247,10 @@ pub const NodeFs = struct {
             ) catch |err| return throwFsError(err, "open", path);
             defer allocator.free(bytes);
             return BufferBuiltin.decodeBytes(bytes, e);
+        }
+        if (EmbedVfs.lookupFile(path)) |embedded| {
+            const owned = allocator.dupe(u8, embedded) catch @panic("out of memory");
+            return BufferBuiltin.makeFromRaw(owned, true);
         }
         const bytes = std.Io.Dir.cwd().readFileAlloc(
             global_io,
@@ -309,6 +320,7 @@ pub const NodeFs = struct {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
         if (!v.isStr()) return boolean(false);
+        if (EmbedVfs.exists(v.asStr().bytes)) return boolean(true);
         std.Io.Dir.cwd().access(global_io, v.asStr().bytes, .{}) catch return boolean(false);
         return boolean(true);
     }

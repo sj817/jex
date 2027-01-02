@@ -259,6 +259,9 @@ pub const timers_stub =
     "s = struct {};\n";
 
 pub const fs_os_stub =
+    "const EmbedVfs = struct { fn lookupFile(_: []const u8) ?[]const u8 { return null; } " ++
+    "fn exists(_: []const u8) bool { return false; } " ++
+    "fn isDirectory(_: []const u8) bool { return false; } }; " ++
     "const NodeFs = struct { fn throwFsError(_: anyerror, _: []const u8, _: []const u8) V { unreachab" ++
     "le; } }; const NodeFsExtra = struct {}; const FsFdTable = struct { const Entry = struct { writab" ++
     "le: bool = false }; var table: std.AutoHashMapUnmanaged(i32, Entry) = .empty; fn writeBytesAt(_:" ++
@@ -272,6 +275,9 @@ pub const fs_os_stub =
     "39 = struct {}; ";
 
 pub const fs_min_stub =
+    "const EmbedVfs = struct { fn lookupFile(_: []const u8) ?[]const u8 { return null; } " ++
+    "fn exists(_: []const u8) bool { return false; } " ++
+    "fn isDirectory(_: []const u8) bool { return false; } }; " ++
     "const NodeFs = struct {}; const NodeFsExtra = struct {}; const FsFdTable = struct {}; const FsDi" ++
     "rObj = opaque {}; const FsFileHandleObj = opaque {}; const FsHandleExtra = struct {}; const Node" ++
     "FsHigh = struct {}; const NodeFs37 = struct { fn cleanup() void {} }; const NodeFs39 = struct {}" ++
@@ -299,7 +305,8 @@ pub const binary_stub =
     "ufferOps = struct {}; const BufferExtra = struct {}; const BufferVarInt = struct {}; const BigIn" ++
     "tTypedArray = struct {}; const BinaryViews = struct {}; const ArrayBufferTransfer = struct {}; c" ++
     "onst ObjectUrlRegistry = struct {}; const BufferEs2025 = struct {}; const TextCodecBuiltin = str" ++
-    "uct {}; const BlobBuiltin = struct {}; const StringDecoderBuiltin = struct {};\n";
+    "uct {}; const BlobBuiltin = struct {}; const StringDecoderBuiltin = struct {}; " ++
+    "const SharedArrayBufferBuiltin = struct {}; const AtomicsBuiltin = struct {};\n";
 
 pub const url_stub =
     "const UrlObject = opaque {}; const SearchParams = opaque {}; const UrlBuiltin = struct {}; const" ++

@@ -112,6 +112,7 @@ fn emitFsOsModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try emitFragment(out, rt_embed.read("node/node-path-glob.zig"));
     } else try emitFragment(out, "const NodePath = struct {}; ");
     if (f.fs_core) {
+        try emitFragment(out, rt_embed.read("node/embed-vfs.zig"));
         try emitFragment(out, rt_embed.read("node/node-fs.zig"));
         try emitFragment(out, rt_embed.read("node/node-fs-ops.zig"));
         try emitFragment(out, rt_embed.read("node/node-fs-ops-extra.zig"));
@@ -219,6 +220,8 @@ fn emitCoreOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try emitFragment(out, rt_embed.read("builtins/typed-arrays-ops.zig"));
         try emitFragment(out, rt_embed.read("builtins/typed-arrays-view.zig"));
         try emitFragment(out, rt_embed.read("builtins/binary-es2025.zig"));
+        try emitFragment(out, rt_embed.read("builtins/shared-array-buffer.zig"));
+        try emitFragment(out, rt_embed.read("builtins/atomics.zig"));
         try emitFragment(out, rt_embed.read("builtins/text-codec.zig"));
         try emitFragment(out, rt_embed.read("builtins/blob-decoder.zig"));
         try emitFragment(out, rt_embed.read("builtins/blob-string-decoder.zig"));

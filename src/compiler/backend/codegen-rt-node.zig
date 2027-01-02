@@ -240,6 +240,11 @@ fn emitExtraModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try emitFragment(out, rt_embed.read("node/node-napi.zig"));
         try emitFragment(out, rt_embed.read("node/node-napi-exports.zig"));
     } else try emitFragment(out, "const NodeNapi = struct { fn cleanup() void {} }; ");
+    if (f.ffi) {
+        try emitFragment(out, rt_embed.read("node/node-ffi.zig"));
+    } else {
+        try emitFragment(out, "const NodeFfi = struct {}; ");
+    }
     if (f.tls) {
         try emitFragment(out, rt_embed.read("node/node-tls.zig"));
         try emitFragment(out, rt_embed.read("node/node-tls-runtime.zig"));

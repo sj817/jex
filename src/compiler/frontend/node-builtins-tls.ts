@@ -356,6 +356,15 @@ export function resolveTlsBuiltinModule(name: string): Exports | null {
   if (name === 'node:sqlite') {
     return makeSqliteModule()
   }
+  if (name === 'jex:ffi' || name === 'node:ffi') {
+    const root: Exports = new Map<string, Binding | null>([
+      ['dlopen', fn('ffi_dlopen', 2, true)],
+      ['callSymbol', fn('ffi_callSymbol', 4, true)],
+      ['close', fn('ffi_close', 1, false)],
+    ])
+    root.set('default', { kind: 'namespace', exports: root })
+    return root
+  }
 
   return null
 }

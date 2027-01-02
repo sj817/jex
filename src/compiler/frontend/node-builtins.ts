@@ -268,7 +268,13 @@ function makeHttpModule(): Exports {
 }
 
 export function resolveBuiltinModule(spec: string): Exports | null {
-  if (spec === 'node:test' || spec === 'node:test/reporters' || spec === 'node:sqlite') {
+  if (
+    spec === 'node:test' ||
+    spec === 'node:test/reporters' ||
+    spec === 'node:sqlite' ||
+    spec === 'jex:ffi' ||
+    spec === 'node:ffi'
+  ) {
     return resolveExtraBuiltinModule(spec)
   }
 
@@ -308,7 +314,7 @@ export function resolveBuiltinModule(spec: string): Exports | null {
 }
 
 export function isBuiltinSpecifier(spec: string): boolean {
-  return spec.startsWith('node:')
+  return spec.startsWith('node:') || spec.startsWith('jex:')
 }
 
 export function wrapBuiltinFn(

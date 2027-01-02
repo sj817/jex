@@ -9,7 +9,6 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
-  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -30,6 +29,18 @@ import {
   writeFileIfChanged,
   type ZigOptMode,
 } from './src/compiler/backend/build-cache.ts'
+import {
+  compileCIncludeObjects,
+  renderStaticCSymTable,
+} from './src/compiler/backend/c-ffi-build.ts'
+import {
+  buildEmbedManifest,
+  cleanupStageFiles,
+  injectEmbedEntries,
+  isShebangEntry,
+  parseCliOptions,
+} from './src/compiler/backend/cli-opts.ts'
+import { prepareFnObjBuild } from './src/compiler/backend/fn-obj-build.ts'
 import { ensureNativeDeps } from './src/compiler/backend/native-deps.ts'
 import { prepareRegexObjBuild, splitRegexAotUnit } from './src/compiler/backend/regex-obj-build.ts'
 import { type ResolvedTarget, resolveTarget } from './src/compiler/backend/targets.ts'
@@ -203,7 +214,7 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
 }
 
 const HELP = [
-  'jex build <file.ts|file.js> [-o output] [--target <triple>] [--fast | --dev] [--no-arc] [--strict-acyclic] [--no-builtin-compat] [--memory-stats] [--no-cache]',
+  'jex build <file.ts|file.js> [-o output] [--target <triple>] [--fast | --dev] [--no-arc] [--strict-acyclic] [--no-builtin-compat] [--memory-stats] [--no-cache] [--embed <dir>[:<mount>]] [--include-c <file.c>] [--fn-shards | --no-fn-shards]',
   'jex check <file> [--no-arc] [--strict-acyclic] [--no-builtin-compat]',
   'jex emit-zig <file> -o output.zig [--no-arc] [--strict-acyclic] [--no-builtin-compat] [--memory-stats]',
   'jex clean',
@@ -220,22 +231,49 @@ async function buildNativeOutput(opts: {
   fast: boolean
   stats: boolean
   noCache: boolean
+  fnShards: boolean
+  embedSpecs: string[]
+  includeCSources: string[]
 }): Promise<string> {
-  const { work, zig, native, dst, target, features, dev, fast, stats, noCache } = opts
+  const {
+    work,
+    zig,
+    native,
+    dst,
+    target,
+    features,
+    dev,
+    fast,
+    stats,
+    noCache,
+    fnShards,
+    embedSpecs,
+    includeCSources,
+  } = opts
   const depLink = await ensureNativeDeps(cache, tmp, features, target)
+  const cFfi = compileCIncludeObjects({ cacheDir: cache, target, sources: includeCSources })
+  const embedManifest = buildEmbedManifest(embedSpecs)
+  const extraDepLibs = [...depLink.libs, ...cFfi.objects]
+  const extraLinkFlags =
+    includeCSources.length > 0 && target.os !== 'windows'
+      ? [...depLink.linkFlags, '-rdynamic']
+      : depLink.linkFlags
   let optMode: ZigOptMode = fast ? 'ReleaseFast' : 'ReleaseSmall'
   if (dev) {
     optMode = 'Debug'
   }
   const strip = !dev
   const selfHosted =
-    target.isNative && dev && depLink.libs.length === 0 && depLink.linkFlags.length === 0
+    target.isNative && dev && extraDepLibs.length === 0 && extraLinkFlags.length === 0
   const mcpu = target.isNative && optMode === 'ReleaseFast' ? 'native' : undefined
-  const rawZig = readFileSync(zig, 'utf8')
+  const rawZig = injectEmbedEntries(readFileSync(zig, 'utf8'), embedManifest)
   const splitRe = !selfHosted ? splitRegexAotUnit(rawZig) : null
-  const compacted = compactGeneratedZig(splitRe ? splitRe.mainZig : rawZig)
+  const compacted =
+    compactGeneratedZig(splitRe ? splitRe.mainZig : rawZig) + renderStaticCSymTable(cFfi.symbols)
   const compactedRe = splitRe ? compactGeneratedZig(splitRe.regexZig) : undefined
   const zigVer = getZigVersion()
+  const baseZigSrc = compactedRe ? `${compacted}\0re:\0${compactedRe}` : compacted
+  const zigCacheSrc = [baseZigSrc, embedManifest?.contentHash ?? '', cFfi.contentHash].join('\0')
   const cacheKey = computeBinaryCacheKey({
     target: target.triple,
     zigVersion: zigVer,
@@ -244,9 +282,9 @@ async function buildNativeOutput(opts: {
     selfHosted,
     mcpu,
     memoryStats: stats,
-    extraLibs: depLink.libs,
-    linkFlags: depLink.linkFlags,
-    zigSource: compactedRe ? `${compacted}\0re:\0${compactedRe}` : compacted,
+    extraLibs: extraDepLibs,
+    linkFlags: extraLinkFlags,
+    zigSource: zigCacheSrc,
   })
 
   const cachedBin = getBinaryCachePath(cache, cacheKey, target.suffix)
@@ -288,19 +326,34 @@ async function buildNativeOutput(opts: {
   const { mainInput, binStatusSuffix } = reBuild
   const shardedReObjs = (reBuild as { objPaths?: string[] }).objPaths
   const reObjs = shardedReObjs && shardedReObjs.length > 0 ? shardedReObjs : reBuild.reObj
+  const fnBuild =
+    fnShards && !selfHosted
+      ? await prepareFnObjBuild({
+          work,
+          cache,
+          localCache,
+          zigPath: mainInput,
+          rawZig: compacted,
+          target,
+          zigVersion: zigVer,
+          optMode,
+          mcpu,
+          noCache,
+        })
+      : { mainInput, fnObjs: [] as string[], binStatusSuffix: '' }
+  const allStatusSuffix = `${binStatusSuffix}${fnBuild.binStatusSuffix}`
   zigBuildExe(
-    mainInput,
+    fnBuild.mainInput,
     native,
     target,
     optMode,
-    [...reObjs, ...depLink.libs],
-    depLink.linkFlags,
+    [...reObjs, ...fnBuild.fnObjs, ...extraDepLibs],
+    extraLinkFlags,
     localCache,
     strip,
     selfHosted,
     mcpu,
   )
-
   if (!noCache) {
     storeBinaryInCache(native, cachedBin)
     materializeBinary(existsSync(cachedBin) ? cachedBin : native, dst)
@@ -309,14 +362,13 @@ async function buildNativeOutput(opts: {
       materializeBinary(existsSync(cachedCrt) ? cachedCrt : nativeCrt, dstCrt)
     }
     pruneBinaryCache(cache, target.suffix)
-    return `, binary cache miss${binStatusSuffix}`
+    return `, binary cache miss${allStatusSuffix}`
   }
-
   copyFileSync(native, dst)
   if (needCrt && existsSync(nativeCrt)) {
     copyFileSync(nativeCrt, dstCrt)
   }
-  return `, binary cache bypass${binStatusSuffix}`
+  return `, binary cache bypass${allStatusSuffix}`
 }
 
 async function main([cmd, file, ...options]: string[]) {
@@ -324,39 +376,21 @@ async function main([cmd, file, ...options]: string[]) {
   if (cmd === 'clean' && file === undefined) {
     return clean()
   }
-  const noArc = options.includes('--no-arc')
-  const strictAcyclic = options.includes('--strict-acyclic')
-  const stats = options.includes('--memory-stats')
-  const fast = options.includes('--fast')
-  const dev = options.includes('--dev')
-  const noCache = options.includes('--no-cache')
-  const builtinCompat = !options.includes('--no-builtin-compat')
-  const flags = new Set(
-    '--no-arc --strict-acyclic --memory-stats --fast --dev --no-cache --no-builtin-compat'.split(
-      ' ',
-    ),
-  )
-  let targetSpec: string | undefined
-  const rest: string[] = []
-  for (let i = 0; i < options.length; i++) {
-    const x = options[i]
-    if (flags.has(x)) {
-      continue
-    }
-    if (x === '--target' || x.startsWith('--target=')) {
-      const val = x === '--target' ? options[++i] : x.slice('--target='.length)
-      if (!val || (x === '--target' && val.startsWith('-'))) {
-        throw Error('missing value for --target')
-      }
-      if (targetSpec !== undefined) {
-        throw Error('duplicate --target flag')
-      }
-      targetSpec = val
-      continue
-    }
-    rest.push(x)
-  }
-
+  const {
+    noArc,
+    strictAcyclic,
+    stats,
+    fast,
+    dev,
+    noCache,
+    fnShards,
+    fnShardsFlag,
+    builtinCompat,
+    targetSpec,
+    embedSpecs,
+    includeCSources,
+    rest,
+  } = parseCliOptions(options)
   const target = resolveTarget(targetSpec)
   if (cmd === 'run' && !target.isNative) {
     throw Error(
@@ -378,22 +412,19 @@ async function main([cmd, file, ...options]: string[]) {
     !file ||
     extra.length ||
     (cmd === 'check' && stats) ||
-    (cmd !== 'build' && (fast || dev || noCache || targetSpec !== undefined)) ||
+    (cmd !== 'build' &&
+      (fast ||
+        dev ||
+        noCache ||
+        fnShardsFlag ||
+        embedSpecs.length > 0 ||
+        includeCSources.length > 0 ||
+        targetSpec !== undefined)) ||
     (opt !== undefined && (opt !== '-o' || !out || cmd === 'check'))
   ) {
     throw Error('invalid arguments, see --help')
   }
 
-  const isShebangEntry = (p: string): boolean => {
-    if (extname(p) !== '' || !existsSync(p)) {
-      return false
-    }
-    const st = statSync(p)
-    if (!st.isFile()) {
-      return false
-    }
-    return readFileSync(p, 'utf8').startsWith('#!')
-  }
   if (!/.[cm]?[jt]s$/i.test(file) && !isShebangEntry(file)) {
     throw Error('expected a JS or TS file')
   }
@@ -428,6 +459,7 @@ async function main([cmd, file, ...options]: string[]) {
     writeFileSync(input, JSON.stringify(ir))
     run(compiler, [input, zig, noArc ? 'no-arc' : 'arc', stats ? 'stats' : 'quiet'])
     mkdirSync(dirname(dst), { recursive: true })
+
     let binStatus = ''
     if (emit) {
       copyFileSync(zig, dst)
@@ -443,22 +475,18 @@ async function main([cmd, file, ...options]: string[]) {
         fast,
         stats,
         noCache,
+        fnShards,
+        embedSpecs,
+        includeCSources,
       })
     }
+
     console.log(`Jex ${version} → ${dst}`)
     console.log(
       `${summary}, generator cache ${hit ? 'hit' : 'miss'}${binStatus}, ${statSync(dst).size} bytes, ${(performance.now() - start).toFixed(1)} ms`,
     )
   } finally {
-    for (const p of [input, native, join(work, 'compiler_rt.dll')]) {
-      try {
-        if (existsSync(p)) {
-          rmSync(p, { force: true })
-        }
-      } catch {
-        // Best-effort cleanup of ephemeral stage outputs.
-      }
-    }
+    cleanupStageFiles([input, native, join(work, 'compiler_rt.dll')])
     slot.release()
   }
 }
