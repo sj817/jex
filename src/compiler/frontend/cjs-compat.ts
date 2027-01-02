@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { dirname, extname, resolve, sep } from 'node:path'
 import type { Expression, Node, Program, VariableDeclaration } from 'oxc-parser'
 import { hoistTopArrowFunctions } from './cjs-arrow-hoist.ts'
@@ -13,7 +12,6 @@ import {
   expProp,
   IDENT_RE,
   isModExp,
-  isObj,
   isReqCall,
   isShadowed,
   keyLit,
@@ -25,6 +23,7 @@ import {
   walk,
 } from './cjs-helpers.ts'
 import { findUpwardFile } from './compat-config.ts'
+import { readPackageJson } from './pkg-json-cache.ts'
 
 export { detectCommonJs } from './cjs-helpers.ts'
 
@@ -53,13 +52,9 @@ export function readNearestPackageType(filePath: string): PackageType | null {
   if (!pkgPath) {
     return null
   }
-  try {
-    const p: unknown = JSON.parse(readFileSync(pkgPath, 'utf8'))
-    if (isObj(p) && (p.type === 'module' || p.type === 'commonjs')) {
-      return p.type
-    }
-  } catch {
-    /* ignore */
+  const p = readPackageJson(pkgPath)
+  if (p && (p.type === 'module' || p.type === 'commonjs')) {
+    return p.type
   }
   return null
 }

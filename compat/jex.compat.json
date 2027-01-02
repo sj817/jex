@@ -34,71 +34,19 @@
       "versions": ">=4.0.0 <6.0.0",
       "notes": "Built-in acyclic Fastify 4/5 framework with encapsulated plugins, lifecycle hooks, JSON Schema validation, app.inject(), and TCP server"
     },
-    "commander": {
-      "target": "./commander.ts",
-      "exact": true,
-      "versions": ">=10.0.0 <16.0.0",
-      "notes": "Built-in acyclic Commander CLI shim avoiding parent-child and EventEmitter option listener cycles"
-    },
-    "debug": {
-      "target": "./debug.ts",
-      "notes": "Built-in acyclic debug shim avoiding createDebug.debug = createDebug self-reference cycle"
-    },
     "depd": {
       "target": "./depd.ts",
       "notes": "Built-in depd shim replacing V8-specific Error.prepareStackTrace CallSite API"
-    },
-    "ee-first": {
-      "target": "./ee-first.ts",
-      "exact": true,
-      "notes": "Built-in acyclic ee-first DAG shim for ARC"
-    },
-    "on-finished": {
-      "target": "./on-finished.ts",
-      "exact": true,
-      "notes": "Built-in acyclic on-finished shim using stateless receiver callbacks for body-parser, send, and finalhandler under ARC"
-    },
-    "proxy-addr": {
-      "target": "./proxy-addr.ts",
-      "notes": "Built-in proxy-addr shim avoiding ipaddr.js prototype-instance cycle"
     },
     "safe-buffer": {
       "target": "node:buffer",
       "exact": true,
       "notes": "Zero-code redirect to native node:buffer avoiding legacy Node 0.12 SlowBuffer access"
     },
-    "safer-buffer": {
-      "target": "node:buffer",
-      "exact": true,
-      "notes": "Zero-code redirect to native node:buffer"
-    },
-    "chalk": {
-      "target": "./chalk.ts",
-      "notes": "Built-in acyclic chainable ANSI chalk shim replacing Function.prototype cached builder cycle"
-    },
     "zod": {
       "target": "./zod.ts",
       "versions": ">=3.0.0 <5.0.0",
       "notes": "Built-in acyclic immutable-chain Zod v3/v4 schema validator compatible with ARC and --no-arc"
-    },
-    "dayjs": {
-      "target": "./dayjs.ts",
-      "versions": "^1.0.0",
-      "notes": "Built-in acyclic immutable Day.js v1 implementation avoiding Dayjs.prototype.parse cycle"
-    },
-    "marked": {
-      "target": "./marked.ts",
-      "versions": ">=12.0.0 <19.0.0",
-      "notes": "Built-in acyclic CommonMark/GFM Marked implementation avoiding options <-> tokenizer and parser <-> renderer cycles"
-    },
-    "fast-xml-parser": {
-      "target": "./fast-xml-parser.ts",
-      "versions": "^5.0.0",
-      "notes": "Built-in acyclic dual-mode (ARC and --no-arc) XMLParser, XMLBuilder, and XMLValidator replacing upstream dead-code ESM exports reference"
-    },
-    "path-expression-matcher": {
-      "target": "./path-expression-matcher.ts",
-      "notes": "Built-in acyclic path-expression-matcher leaf shim"
     }
   }
 }

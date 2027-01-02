@@ -163,7 +163,7 @@ pub const HttpSys = struct {
         if (wake_init_state.load(.acquire) != 0) return;
         if (wake_init_state.cmpxchgStrong(0, 1, .acq_rel, .acquire) != null) return;
         if (comptime is_win) {
-            const ls = nbListen(.{ .ip4 = .loopback(0) }) catch {
+            const ls = nbListen(.{ .ip4 = .loopback(0) }, false) catch {
                 wake_init_state.store(3, .release);
                 return;
             };
@@ -296,7 +296,7 @@ pub const HttpSys = struct {
     }
     pub const ListenRes = struct { sock: Sock, bound: std.Io.net.IpAddress };
 
-    pub fn nbListen(addr: std.Io.net.IpAddress) error{ AddressInUse, Failed }!ListenRes {
+    pub fn nbListen(addr: std.Io.net.IpAddress, reuse_port: bool) error{ AddressInUse, Failed }!ListenRes {
         var out = addr;
         const WinSa = extern union { in: WinWs.SockAddrIn, in6: WinWs.SockAddrIn6 };
         const PosixSa = extern union { in: Posix.c.struct_sockaddr_in, in6: Posix.c.struct_sockaddr_in6 };
@@ -367,6 +367,12 @@ pub const HttpSys = struct {
         errdefer _ = Posix.c.close(sock);
         var one: c_int = 1;
         _ = Posix.c.setsockopt(sock, Posix.c.SOL_SOCKET, Posix.c.SO_REUSEADDR, &one, @sizeOf(c_int));
+        if (comptime @hasDecl(Posix.c, "SO_REUSEPORT")) {
+            if (reuse_port) {
+                const c_sz = @sizeOf(c_int);
+                _ = Posix.c.setsockopt(sock, Posix.c.SOL_SOCKET, Posix.c.SO_REUSEPORT, &one, c_sz);
+            }
+        }
         setNonBlockAndNoDelay(sock, false);
         if (Posix.c.bind(sock, @ptrCast(&sa), @intCast(sa_len)) != 0) {
             if (Posix.getErrno() == Posix.c.EADDRINUSE) return error.AddressInUse;

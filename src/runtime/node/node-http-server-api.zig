@@ -97,7 +97,7 @@ pub const NodeHttpServer = struct {
                 return RtHelpers.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid listen host");
         };
 
-        const bound = HttpNbIo.nbListen(addr) catch |err| {
+        const bound = HttpNbIo.nbListen(addr, spec.reuse_port) catch |err| {
             const code: []const u8 = if (err == error.AddressInUse)
                 "EADDRINUSE"
             else

@@ -7,6 +7,7 @@ const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
 const DateParse = _zls.DateParse;
 const Flow = _zls.Flow;
+const Frame = _zls.Frame;
 const NumberBuiltin = _zls.NumberBuiltin;
 const String = _zls.String;
 const V = _zls.V;
@@ -275,9 +276,9 @@ pub const DateBuiltin = struct {
         if (!std.math.isFinite(ms)) return str("Invalid Date");
         const c = decompose(ms);
         const days = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-        const months = [
-            _
-        ][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+        const months = [_][]const u8{
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        };
         var buf: [48]u8 = undefined;
         const sign: []const u8 = if (c.year < 0) "-" else "";
         const abs_y: u64 = @abs(c.year);
@@ -293,9 +294,9 @@ pub const DateBuiltin = struct {
         const local_ms = utcToLocal(ms);
         const c = decompose(local_ms);
         const days = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-        const months = [
-            _
-        ][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+        const months = [_][]const u8{
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        };
         var buf: [64]u8 = undefined;
         const sign_y: []const u8 = if (c.year < 0) "-" else "";
         const abs_y: u64 = @abs(c.year);
@@ -318,16 +319,8 @@ pub const DateBuiltin = struct {
         else
             std.fmt.bufPrint(&buf, "{s} {s} {d:0>2} {s}{d:0>4} " ++
                 "{d:0>2}:{d:0>2}:{d:0>2} GMT{c}{d:0>2}{d:0>2}", .{
-                days[c.dow],
-                months[c.month],
-                c.day,
-                sign_y,
-                abs_y,
-                c.hour,
-                c.minute,
-                c.second,
-                off_sign,
-                oh,
+                days[c.dow], months[c.month], c.day,    sign_y,   abs_y,
+                c.hour,      c.minute,        c.second, off_sign, oh,
                 om,
             }) catch unreachable;
         return String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
@@ -434,8 +427,16 @@ pub const DateBuiltin = struct {
             return formatLocalString(col.data.time_ms, .date_only);
         }
 
-        if (comptime eq(u8, name, "toTimeString")) {
+        if (comptime eq(u8, name, "toTimeString") or eq(u8, name, "toLocaleTimeString")) {
             return formatLocalString(col.data.time_ms, .time_only);
+        }
+
+        if (comptime eq(u8, name, "toLocaleString")) {
+            return formatLocalString(col.data.time_ms, .full);
+        }
+
+        if (comptime eq(u8, name, "toLocaleDateString")) {
+            return formatLocalString(col.data.time_ms, .date_only);
         }
 
         if (comptime eq(u8, name, "toJSON")) return toJson(col.data.time_ms);
@@ -462,5 +463,39 @@ pub const DateBuiltin = struct {
         }
 
         fail("unsupported Date method");
+    }
+
+    pub const date_methods = [_][]const u8{
+        "getTime",         "valueOf",            "getFullYear",        "getUTCFullYear",
+        "getMonth",        "getUTCMonth",        "getDate",            "getUTCDate",
+        "getDay",          "getUTCDay",          "getHours",           "getUTCHours",
+        "getMinutes",      "getUTCMinutes",      "getSeconds",         "getUTCSeconds",
+        "getMilliseconds", "getUTCMilliseconds", "getTimezoneOffset",  "setTime",
+        "setFullYear",     "setUTCFullYear",     "setMonth",           "setUTCMonth",
+        "setDate",         "setUTCDate",         "setHours",           "setUTCHours",
+        "setMinutes",      "setUTCMinutes",      "setSeconds",         "setUTCSeconds",
+        "setMilliseconds", "setUTCMilliseconds", "toISOString",        "toUTCString",
+        "toJSON",          "toString",           "toDateString",       "toTimeString",
+        "toLocaleString",  "toLocaleDateString", "toLocaleTimeString",
+    };
+
+    fn makeMethodThunk(comptime name: []const u8, comptime idx: usize) V {
+        const S = struct {
+            fn run(frame: Frame) V {
+                defer Builtins.release(frame.args);
+                if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .date) {
+                    return Flow.throwError("TypeError", "Date method called on incompatible receiver");
+                }
+                return DateBuiltin.method(name, frame.receiver, frame.args);
+            }
+        };
+        return V.makeCall(.{ .code = S.run, .arity = 0, .named = @intCast(0x4441_0001 + idx), .env = null });
+    }
+
+    pub fn lookupMethodThunk(name: []const u8) ?V {
+        inline for (date_methods, 0..) |m, idx| {
+            if (eq(u8, name, m)) return makeMethodThunk(m, idx);
+        }
+        return null;
     }
 };
