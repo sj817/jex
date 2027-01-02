@@ -237,8 +237,12 @@ fn emitExtraModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try emitFragment(out, rt_embed.read("node/node-process-binding-wraps.zig"));
     } else try emitFragment(out, "const NodeProcessBinding = struct { fn cleanup() void {} }; ");
     if (f.napi) {
+        try emitFragment(out, rt_embed.read("node/node-napi-pe.zig"));
         try emitFragment(out, rt_embed.read("node/node-napi.zig"));
         try emitFragment(out, rt_embed.read("node/node-napi-exports.zig"));
+        try emitFragment(out, rt_embed.read("node/node-napi-objects.zig"));
+        try emitFragment(out, rt_embed.read("node/node-napi-binary.zig"));
+        try emitFragment(out, rt_embed.read("node/node-napi-async.zig"));
     } else try emitFragment(out, "const NodeNapi = struct { fn cleanup() void {} }; ");
     if (f.ffi) {
         try emitFragment(out, rt_embed.read("node/node-ffi.zig"));

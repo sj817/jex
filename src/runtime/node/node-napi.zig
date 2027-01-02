@@ -4,7 +4,6 @@ const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
 const feat = _zls.feat;
-const BufferBuiltin = _zls.BufferBuiltin;
 const Builtins = _zls.Builtins;
 const CallStack = _zls.CallStack;
 const Callable = _zls.Callable;
@@ -13,7 +12,11 @@ const Collection = _zls.Collection;
 const CollectionOps = _zls.CollectionOps;
 const Frame = _zls.Frame;
 const LangOps = _zls.LangOps;
+const NapiAsync = _zls.NapiAsync;
+const NapiBinary = _zls.NapiBinary;
 const NapiExports = _zls.NapiExports;
+const NapiObjects = _zls.NapiObjects;
+const NodeNapiPe = _zls.NodeNapiPe;
 const NumberBuiltin = _zls.NumberBuiltin;
 const Objects = _zls.Objects;
 const RtHelpers = _zls.RtHelpers;
@@ -27,6 +30,7 @@ const toInt32 = _zls.toInt32;
 var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;
 // @jex-zls:end
+
 pub const NodeNapi = struct {
     const builtin = @import("builtin");
     const eq = std.mem.eql;
@@ -35,6 +39,13 @@ pub const NodeNapi = struct {
     const NapiValue = *opaque {};
     const NapiCallbackInfo = *opaque {};
     const NapiHandleScope = *opaque {};
+    const NapiEscapableHandleScope = *opaque {};
+    const NapiCallbackScope = *opaque {};
+    const NapiRef = *opaque {};
+    const NapiDeferred = *opaque {};
+    const NapiAsyncWork = *opaque {};
+    const NapiAsyncContext = *opaque {};
+    const NapiThreadsafeFunction = *opaque {};
     const NAPI_AUTO_LENGTH: usize = std.math.maxInt(usize);
 
     const NapiStatus = enum(c_int) {
@@ -76,8 +87,24 @@ pub const NodeNapi = struct {
         external = 8,
         bigint = 9,
     };
+
+    const NapiTypedarrayType = enum(c_int) {
+        int8_array = 0,
+        uint8_array = 1,
+        uint8_clamped_array = 2,
+        int16_array = 3,
+        uint16_array = 4,
+        int32_array = 5,
+        uint32_array = 6,
+        float32_array = 7,
+        float64_array = 8,
+        bigint64_array = 9,
+        biguint64_array = 10,
+    };
+
     const NapiCallback = *const fn (?NapiEnv, ?NapiCallbackInfo) callconv(.c) ?NapiValue;
     const NapiRegisterFn = *const fn (?NapiEnv, ?NapiValue) callconv(.c) ?NapiValue;
+    const NapiFinalize = *const fn (?NapiEnv, ?*anyopaque, ?*anyopaque) callconv(.c) void;
 
     const NapiPropertyDescriptor = extern struct {
         utf8name: ?[*:0]const u8,
@@ -107,7 +134,24 @@ pub const NodeNapi = struct {
         release: [*:0]const u8,
     };
 
-    const CbInfo = struct { this_v: V, args: []const V, data: ?*anyopaque };
+    const NapiTypeTag = extern struct {
+        lower: u64,
+        upper: u64,
+    };
+
+    const NapiExtendedErrorInfo = extern struct {
+        error_message: ?[*:0]const u8,
+        engine_reserved: ?*anyopaque,
+        engine_error_code: u32,
+        error_code: NapiStatus,
+    };
+
+    const CbInfo = struct {
+        this_v: V,
+        args: []const V,
+        data: ?*anyopaque,
+        new_target: V = .undef,
+    };
 
     const WinDl = if (builtin.os.tag == .windows) struct {
         extern "kernel32" fn LoadLibraryW(lpLibFileName: [*:0]const u16) callconv(.winapi) ?*anyopaque;
@@ -117,7 +161,18 @@ pub const NodeNapi = struct {
         ) callconv(.winapi) ?*anyopaque;
         extern "kernel32" fn FreeLibrary(hLibModule: *anyopaque) callconv(.winapi) i32;
         extern "kernel32" fn GetLastError() callconv(.winapi) u32;
+        extern "kernel32" fn GetModuleFileNameW(
+            hModule: ?*anyopaque,
+            lpFilename: [*]u16,
+            nSize: u32,
+        ) callconv(.winapi) u32;
+        extern "kernel32" fn GetEnvironmentVariableW(
+            lpName: [*:0]const u16,
+            lpBuffer: [*]u16,
+            nSize: u32,
+        ) callconv(.winapi) u32;
     } else struct {};
+
     const PosixDl = if (builtin.os.tag != .windows) struct {
         const RTLD_LAZY: c_int = 1;
         extern "c" fn dlopen(filename: ?[*:0]const u8, flags: c_int) ?*anyopaque;
@@ -127,17 +182,33 @@ pub const NodeNapi = struct {
     } else struct {};
 
     const node_version = NapiNodeVersion{ .major = 24, .minor = 0, .patch = 0, .release = "node" };
+    const EscScope = struct { depth: usize, mark: usize, escaped: bool };
 
     var env_sentinel: u8 = 0;
     var handles: std.ArrayList(V) = .empty;
     var scope_marks: std.ArrayList(usize) = .empty;
+    var esc_scopes: std.ArrayList(EscScope) = .empty;
+    var callback_scope_depth: usize = 0;
     var loaded_libs: std.ArrayList(*anyopaque) = .empty;
-    var pending_registered_mod: ?*NapiModule = null;
-    var global_obj: V = .undef;
+    var mod_stack: std.ArrayList(*NapiModule) = .empty;
+    var instance_data: ?*anyopaque = null;
+    var instance_finalize: ?NapiFinalize = null;
+    var instance_hint: ?*anyopaque = null;
+    var last_error: NapiExtendedErrorInfo = .{
+        .error_message = null,
+        .engine_reserved = null,
+        .engine_error_code = 0,
+        .error_code = .ok,
+    };
 
     comptime {
-        for (@typeInfo(NapiExports).@"struct".decls) |d| {
-            if (std.mem.startsWith(u8, d.name, "napi_")) _ = &@field(NapiExports, d.name);
+        @setEvalBranchQuota(100_000);
+        for (.{ NapiExports, NapiObjects, NapiBinary, NapiAsync }) |Mod| {
+            for (@typeInfo(Mod).@"struct".decls) |d| {
+                if (std.mem.startsWith(u8, d.name, "napi_")) {
+                    _ = &@field(Mod, d.name);
+                }
+            }
         }
     }
 
@@ -150,18 +221,31 @@ pub const NodeNapi = struct {
     }
 
     fn cleanup() void {
-        global_obj.drop();
-        global_obj = .undef;
+        NapiAsync.cleanup();
+        NapiObjects.cleanup();
+        NapiBinary.cleanup();
+        if (instance_finalize) |fin| {
+            fin(@ptrCast(&env_sentinel), instance_data, instance_hint);
+        }
+        instance_data = null;
+        instance_finalize = null;
+        instance_hint = null;
         for (handles.items) |v| v.drop();
         handles.deinit(allocator);
         handles = .empty;
         scope_marks.deinit(allocator);
         scope_marks = .empty;
+        esc_scopes.deinit(allocator);
+        esc_scopes = .empty;
+        callback_scope_depth = 0;
         var i = loaded_libs.items.len;
-        while (i > 0) : (i -= 1) closeLib(loaded_libs.items[i - 1]);
+        while (i > 0) : (i -= 1) {
+            closeLib(loaded_libs.items[i - 1]);
+        }
         loaded_libs.deinit(allocator);
         loaded_libs = .empty;
-        pending_registered_mod = null;
+        mod_stack.deinit(allocator);
+        mod_stack = .empty;
     }
 
     fn openScope() usize {
@@ -184,16 +268,12 @@ pub const NodeNapi = struct {
     fn getVal(hv: ?NapiValue) ?V {
         const h = hv orelse return null;
         const idx = @intFromPtr(h);
-        if (idx == 0 or idx > handles.items.len) {
-            return null;
-        }
+        if (idx == 0 or idx > handles.items.len) return null;
         return handles.items[idx - 1];
     }
 
     fn reqVal(env: ?NapiEnv, hv: ?NapiValue, has_out: bool) ?V {
-        if (env != null and has_out) {
-            return getVal(hv);
-        }
+        if (env != null and has_out) return getVal(hv);
         return null;
     }
 
@@ -250,6 +330,12 @@ pub const NodeNapi = struct {
         return n;
     }
 
+    fn cStrLen16(ptr: [*]const u16) usize {
+        var n: usize = 0;
+        while (ptr[n] != 0) : (n += 1) {}
+        return n;
+    }
+
     fn isObjLike(v: V) bool {
         if (v.isCall()) return true;
         return v.isCol() and v.asCol().kind != .bigint and v.asCol().kind != .symbol;
@@ -257,9 +343,9 @@ pub const NodeNapi = struct {
 
     fn packPtr(p: usize) [2]V {
         const lo: u32 = @truncate(p);
-        const hi: u32 = b242: {
-            if (comptime @bitSizeOf(usize) > 32) break :b242 @truncate(p >> 32);
-            break :b242 0;
+        const hi: u32 = hi_blk: {
+            if (comptime @bitSizeOf(usize) > 32) break :hi_blk @truncate(p >> 32);
+            break :hi_blk 0;
         };
         return .{ num(@floatFromInt(lo)), num(@floatFromInt(hi)) };
     }
@@ -267,9 +353,7 @@ pub const NodeNapi = struct {
     fn unpackPtr(lo_v: V, hi_v: V) usize {
         const lo: usize = @as(u32, @intFromFloat(lo_v.asNum()));
         const hi: usize = @as(u32, @intFromFloat(hi_v.asNum()));
-        if (comptime @bitSizeOf(usize) > 32) {
-            return (hi << 32) | lo;
-        }
+        if (comptime @bitSizeOf(usize) > 32) return (hi << 32) | lo;
         return lo;
     }
 
@@ -277,21 +361,19 @@ pub const NodeNapi = struct {
         defer Builtins.release(frame.args);
         const cb: NapiCallback = @ptrFromInt(unpackPtr(frame.env[0], frame.env[1]));
         const da = unpackPtr(frame.env[2], frame.env[3]);
-        var info =
-            CbInfo{
-                .this_v = frame.receiver,
-                .args = frame.args,
-                .data = if (da == 0) null else @ptrFromInt(da),
-            };
+        var info = CbInfo{
+            .this_v = frame.receiver,
+            .args = frame.args,
+            .data = if (da == 0) null else @ptrFromInt(da),
+        };
         const depth = scope_marks.items.len;
         const mark = openScope();
         const ret_h = cb(@ptrCast(&env_sentinel), @ptrCast(&info));
         const out: V = blk: {
             if (pending == null) {
-                break :blk (if (getVal(ret_h)) |rv| rv.read() else .undef);
-            } else {
-                break :blk .undef;
+                break :blk if (getVal(ret_h)) |rv| rv.read() else .undef;
             }
+            break :blk .undef;
         };
         closeScopeTo(depth, mark);
         return out;
@@ -301,6 +383,16 @@ pub const NodeNapi = struct {
         const cbp = packPtr(@intFromPtr(cb));
         const datap = packPtr(if (data) |d| @intFromPtr(d) else 0);
         return Callable.make(nativeTrampoline, 64, 0, &.{ cbp[0], cbp[1], datap[0], datap[1] });
+    }
+
+    fn makeNamedNativeFn(cb: NapiCallback, data: ?*anyopaque, name: ?[]const u8) V {
+        const fn_v = makeNativeFn(cb, data);
+        if (name) |nm| {
+            if (nm.len > 0) {
+                CallableProps.appendRaw(CallableProps.ensurePropsFor(fn_v), str("name"), RtHelpers.makeStr(nm));
+            }
+        }
+        return fn_v;
     }
 
     fn hasNamedProp(obj: V, key: []const u8) bool {
@@ -316,9 +408,7 @@ pub const NodeNapi = struct {
                 (if (c.props) |p| p.lookup(key) != null else false);
         }
         if (c.kind == .object) {
-            if (c.lookup(key) != null or CallableProps.lookupProtoSlot(c, key) != null) {
-                return true;
-            }
+            if (c.lookup(key) != null or CallableProps.lookupProtoSlot(c, key) != null) return true;
             return LangOps.lookupAccessor(c, "\x00g:", key) != null or
                 LangOps.lookupAccessor(c, "\x00s:", key) != null;
         }
@@ -327,11 +417,8 @@ pub const NodeNapi = struct {
                 if (eq(u8, key, "length") or eq(u8, key, "byteLength") or eq(u8, key, "byteOffset")) {
                     return true;
                 }
-                if (Objects.arrayIndex(key)) |idx| {
-                    return idx < c.data.bytes.?.len;
-                } else {
-                    return false;
-                }
+                if (Objects.arrayIndex(key)) |idx| return idx < c.data.bytes.?.len;
+                return false;
             }
         }
         return false;
@@ -339,125 +426,49 @@ pub const NodeNapi = struct {
 
     fn setPropOrElem(
         env: ?NapiEnv,
-        object: ?NapiValue,
+        obj_h: ?NapiValue,
         name_z: ?[*:0]const u8,
-        index: u32,
-        is_named: bool,
-        value: ?NapiValue,
+        idx: u32,
+        named: bool,
+        val_h: ?NapiValue,
     ) NapiStatus {
-        const obj = reqVal(env, object, !is_named or name_z != null) orelse return .invalid_arg;
-        const val = getVal(value) orelse return .invalid_arg;
+        const obj = reqVal(env, obj_h, !named or name_z != null) orelse return .invalid_arg;
+        const val = getVal(val_h) orelse return .invalid_arg;
         if (!isObjLike(obj)) return .object_expected;
-        const key: V = b306: {
-            if (is_named) break :b306 RtHelpers.makeStr(std.mem.span(name_z.?));
-            break :b306 num(@floatFromInt(index));
+        const key: V = blk: {
+            if (named) break :blk RtHelpers.makeStr(std.mem.span(name_z.?));
+            break :blk num(@floatFromInt(idx));
         };
         CollectionOps.define(obj, key, val.read());
-        if (pending != null) {
-            return .pending_exception;
-        }
-        return .ok;
+        return if (pending != null) .pending_exception else .ok;
     }
 
     fn getPropOrElem(
         env: ?NapiEnv,
-        object: ?NapiValue,
+        obj_h: ?NapiValue,
         name_z: ?[*:0]const u8,
-        index: u32,
-        is_named: bool,
-        result: ?*?NapiValue,
+        idx: u32,
+        named: bool,
+        out: ?*?NapiValue,
     ) NapiStatus {
-        const obj = reqVal(env, object, result != null and (!is_named or name_z != null)) orelse
-            return .invalid_arg;
+        const obj = reqVal(env, obj_h, out != null and (!named or name_z != null)) orelse return .invalid_arg;
         if (!isObjLike(obj)) return .object_expected;
-        const key: V = b315: {
-            if (is_named) break :b315 RtHelpers.makeStr(std.mem.span(name_z.?));
-            break :b315 num(@floatFromInt(index));
+        const key: V = blk: {
+            if (named) break :blk RtHelpers.makeStr(std.mem.span(name_z.?));
+            break :blk num(@floatFromInt(idx));
         };
-        return outChecked(env, result, CollectionOps.getBorrowed(obj, key));
-    }
-
-    fn definePropKey(d: NapiPropertyDescriptor) ?V {
-        if (d.utf8name) |s| return RtHelpers.makeStr(std.mem.span(s));
-        if (d.name) |nv| {
-            return (if (getVal(nv)) |v| v.read() else null);
-        } else {
-            return null;
-        }
-    }
-
-    fn makeBuf(
-        env: ?NapiEnv,
-        length: usize,
-        src: ?[*]const u8,
-        is_copy: bool,
-        out_data: ?*?[*]u8,
-        result: ?*?NapiValue,
-    ) NapiStatus {
-        if (env == null or result == null) return .invalid_arg;
-        if (comptime !feat.binary) return .generic_failure;
-        if (length > BufferBuiltin.max_bytes or (is_copy and length > 0 and src == null)) {
-            return .invalid_arg;
-        }
-        const raw = allocator.alloc(u8, length) catch @panic("out of memory");
-        if (is_copy) {
-            if (length > 0) @memcpy(raw, src.?[0..length]);
-        } else @memset(raw, 0);
-        if (out_data) |dp| dp.* = raw.ptr;
-        return outVal(env, result, BufferBuiltin.makeFromRaw(raw, true));
-    }
-
-    fn makeNamedErrObj(err_name: []const u8, code: ?[]const u8, msg: []const u8) V {
-        const err = if (code != null and code.?.len > 0)
-            Collection.make(false, &.{
-                str("name"),
-                str(err_name),
-                str("message"),
-                RtHelpers.makeStr(msg),
-                str("code"),
-                RtHelpers.makeStr(code.?),
-            })
-        else
-            Collection.make(false, &.{ str("name"), str(err_name), str("message"), RtHelpers.makeStr(msg) });
-        err.asCol().is_error = true;
-        CallStack.attach(err.asCol());
-        return err;
-    }
-
-    fn throwNamedC(
-        err_name: []const u8,
-        env: ?NapiEnv,
-        code: ?[*:0]const u8,
-        msg: ?[*:0]const u8,
-    ) NapiStatus {
-        if (env == null or msg == null) return .invalid_arg;
-        if (pending != null) return .pending_exception;
-        pending = makeNamedErrObj(
-            err_name,
-            if (code) |c| std.mem.span(c) else null,
-            std.mem.span(msg.?),
-        );
-        return .ok;
+        return outChecked(env, out, CollectionOps.getBorrowed(obj, key));
     }
 
     fn throwDlopenFailed(msg: []u8) V {
         const err = Collection.make(false, &.{
-            str("name"),
-            str("Error"),
-            str("message"),
-            String.adopt(msg),
-            str("code"),
-            str("ERR_DLOPEN_FAILED"),
+            str("name"), str("Error"), str("message"), String.adopt(msg), str("code"), str("ERR_DLOPEN_FAILED"),
         });
         err.asCol().is_error = true;
         CallStack.attach(err.asCol());
         pending = err;
         return .undef;
     }
-
-    const failDlopenFmt = NapiExports.failDlopenFmt;
-    const openNativeLib = NapiExports.openNativeLib;
-    const lookupRegisterSymbol = NapiExports.lookupRegisterSymbol;
 
     fn dlopen(args: []const V) V {
         defer Builtins.release(args);
@@ -478,28 +489,26 @@ pub const NodeNapi = struct {
                 "The \"filename\" argument must be of type string",
             );
         }
-        var flags: c_int = b420: {
-            if (comptime builtin.os.tag == .windows) break :b420 0;
-            break :b420 PosixDl.RTLD_LAZY;
+        var flags: c_int = flg: {
+            if (comptime builtin.os.tag == .windows) break :flg 0;
+            break :flg PosixDl.RTLD_LAZY;
         };
         const flags_v = Builtins.arg(args, 2);
         if (flags_v.isNum() and std.math.isFinite(flags_v.asNum())) {
             flags = @intCast(toInt32(flags_v.asNum()));
         }
-        pending_registered_mod = null;
-        const lib = openNativeLib(file_v.asStr().bytes, flags) orelse return .undef;
+        const stack_mark = mod_stack.items.len;
+        const lib = NodeNapiPe.openNativeLib(file_v.asStr().bytes, flags) orelse return .undef;
         var init_fn: ?NapiRegisterFn = null;
-        if (pending_registered_mod) |pmod| {
-            pending_registered_mod = null;
-            init_fn = pmod.nm_register_func;
-        }
-        const register = init_fn orelse lookupRegisterSymbol(lib) orelse {
+        if (mod_stack.items.len > stack_mark) init_fn = mod_stack.pop().?.nm_register_func;
+        const register = init_fn orelse NodeNapiPe.lookupRegisterSymbol(lib) orelse {
             closeLib(lib);
-            return throwDlopenFailed(std.fmt.allocPrint(
+            const msg = std.fmt.allocPrint(
                 allocator,
                 "Module did not self-register: '{s}'",
                 .{file_v.asStr().bytes},
-            ) catch @panic("out of memory"));
+            ) catch @panic("out of memory");
+            return throwDlopenFailed(msg);
         };
         loaded_libs.append(allocator, lib) catch @panic("out of memory");
         const exports_v: V = blk: {
@@ -513,9 +522,7 @@ pub const NodeNapi = struct {
         const exports_h = makeHandle(exports_v);
         const ret_h = register(@ptrCast(&env_sentinel), exports_h);
         if (pending == null and ret_h != null and ret_h.? != exports_h) {
-            if (getVal(ret_h)) |new_exp| {
-                CollectionOps.define(mod_v, str("exports"), new_exp.read());
-            }
+            if (getVal(ret_h)) |new_exp| CollectionOps.define(mod_v, str("exports"), new_exp.read());
         }
         closeScopeTo(depth, mark);
         return .undef;
