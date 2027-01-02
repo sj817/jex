@@ -50,6 +50,39 @@ pub const Collection = struct {
     inline_bucket: u8 = 0,
     inline_attached: bool = false,
     pub const use_dense_vals: bool = true;
+    pub const IMMORTAL_REFS: u32 = std.math.maxInt(u32);
+    pub const HAS_REF_BIT: u64 = @as(u64, 1) << 63;
+    pub const VISITED_MASK: u64 = HAS_REF_BIT - 1;
+
+    pub inline fn hasRef(self: *const Collection) bool {
+        return (self.visited & HAS_REF_BIT) != 0;
+    }
+
+    pub inline fn markHasRef(self: *Collection, v: V) void {
+        if (v.isCol() or v.isCall()) self.visited |= HAS_REF_BIT;
+    }
+
+    pub inline fn markHasRefSlice(self: *Collection, vals: []const V) void {
+        for (vals) |v| {
+            if (v.isCol() or v.isCall()) {
+                self.visited |= HAS_REF_BIT;
+                return;
+            }
+        }
+    }
+    pub const ARENA_REFS: u32 = std.math.maxInt(u32) - 1;
+
+    pub inline fn isImmortal(self: *const Collection) bool {
+        return if (use_arc) self.refs == IMMORTAL_REFS else false;
+    }
+
+    pub inline fn isArena(self: *const Collection) bool {
+        return if (use_arc) self.refs == ARENA_REFS else false;
+    }
+
+    pub inline fn isStaticOrArena(self: *const Collection) bool {
+        return if (use_arc) self.refs >= ARENA_REFS else false;
+    }
 
     inline fn isDense(self: *const Collection) bool {
         return (self.inline_bucket & 0x80) != 0;
@@ -238,7 +271,7 @@ pub const Collection = struct {
 
     fn read(self: *Collection) V {
         if (use_arc) {
-            self.refs += 1;
+            if (self.refs < ARENA_REFS) self.refs += 1;
             return V.makeCol(self);
         }
         return CollectionPool.cloneNoArc(self);
@@ -246,6 +279,7 @@ pub const Collection = struct {
 
     fn drop(self: *Collection) void {
         if (use_arc) {
+            if (self.refs >= ARENA_REFS) return;
             self.refs -= 1;
             if (self.refs == 0) {
                 if (CollectionPool.fastDropInline(self)) {

@@ -180,8 +180,9 @@ pub const ContainerCycle = struct {
     fn reaches(self: *Collection, target: *Collection) bool {
         if (self.id == target.id) return true;
 
-        if (self.visited == Collection.epoch) return false;
-        self.visited = Collection.epoch;
+        const ep = Collection.epoch & Collection.VISITED_MASK;
+        if ((self.visited & Collection.VISITED_MASK) == ep) return false;
+        self.visited = (self.visited & Collection.HAS_REF_BIT) | ep;
 
         if (self.props) |p| {
             if (p.reaches(target)) return true;

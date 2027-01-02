@@ -14,10 +14,31 @@ const boolean = _zls.boolean;
 const num = _zls.num;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
+
 pub const StringSplitSearch = struct {
+    pub const builtin = @import("builtin");
+    const vec_w: usize = if (builtin.cpu.arch == .x86_64) 32 else 16;
     const lastIndexLimit = StringExtra.lastIndexLimit;
     const eq = std.mem.eql;
     const sliceValue = StringExtra.sliceValue;
+    inline fn findVec(comptime W: usize, hay: []const u8, pos: *usize, max_p: usize, nd: []const u8) ?usize {
+        const Vec, const Mask = .{ @Vector(W, u8), std.meta.Int(.unsigned, W) };
+        const last_i = nd.len - 1;
+        const first_v: Vec, const last_v: Vec = .{ @splat(nd[0]), @splat(nd[last_i]) };
+
+        while (pos.* + W <= max_p + 1) : (pos.* += W) {
+            const h0: Vec = hay[pos.*..][0..W].*;
+            const h1: Vec = hay[pos.* + last_i ..][0..W].*;
+            var mask: Mask = @bitCast((h0 == first_v) & (h1 == last_v));
+            while (mask != 0) : (mask &= mask - 1) {
+                const hit = pos.* + @ctz(mask);
+                if (nd.len <= 2 or eq(u8, hay[hit + 1 .. hit + last_i], nd[1..last_i])) return hit;
+            }
+        }
+
+        return null;
+    }
+
     fn fastFindPos(haystack: []const u8, start: usize, needle: []const u8) ?usize {
         if (needle.len == 0) return @min(start, haystack.len);
         if (start > haystack.len or needle.len > haystack.len - start) return null;
@@ -25,22 +46,11 @@ pub const StringSplitSearch = struct {
 
         const last_idx, const max_pos = .{ needle.len - 1, haystack.len - needle.len };
         const first_b, const last_b = .{ needle[0], needle[last_idx] };
-        const first_v: @Vector(16, u8) = @splat(first_b);
-        const last_v: @Vector(16, u8) = @splat(last_b);
         var pos: usize = start;
 
-        while (pos + 16 <= max_pos + 1) : (pos += 16) {
-            const hv0: @Vector(16, u8) = haystack[pos..][0..16].*;
-            const hv1: @Vector(16, u8) = haystack[pos + last_idx ..][0..16].*;
-            var mask: u16 = @bitCast((hv0 == first_v) & (hv1 == last_v));
-            while (mask != 0) {
-                const hit = pos + @ctz(mask);
-                if (needle.len <= 2 or eq(u8, haystack[hit + 1 .. hit + last_idx], needle[1..last_idx])) {
-                    return hit;
-                }
-
-                mask &= mask - 1;
-            }
+        if (findVec(vec_w, haystack, &pos, max_pos, needle)) |hit| return hit;
+        if (comptime vec_w == 32) {
+            if (findVec(16, haystack, &pos, max_pos, needle)) |hit| return hit;
         }
 
         while (pos <= max_pos) {

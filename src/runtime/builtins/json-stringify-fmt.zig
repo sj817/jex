@@ -24,7 +24,10 @@ const num = _zls.num;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
+
 pub const JsonStringifyFmt = struct {
+    pub const builtin = @import("builtin");
+    const vec_w: usize = if (builtin.cpu.arch == .x86_64) 32 else 16;
     const lookupShapeSer = JsonFast.lookupShapeSer;
     const isOmitted = JsonStringify.Serializer.isOmitted;
     const ShapeSerEntry = JsonFast.ShapeSerEntry;
@@ -35,26 +38,43 @@ pub const JsonStringifyFmt = struct {
             .{ '"', '\\', 'b', 'f', 'n', 'r', 't' };
         break :blk t;
     };
-    pub fn writeEscapedTail(self: anytype, s: []const u8, first_esc: usize) void {
-        var i: usize, var start: usize = .{ first_esc, 0 };
-        const v_sp: @Vector(16, u8) = @splat(0x20);
-        const v_q: @Vector(16, u8) = @splat('"');
-        const v_bs: @Vector(16, u8) = @splat('\\');
-        const v_hi: @Vector(16, u8) = @splat(0x7F);
+    inline fn scanEscVec(comptime W: usize, self: anytype, s: []const u8, start: usize) usize {
+        const Vec = @Vector(W, u8);
+        const Mask = std.meta.Int(.unsigned, W);
+        const v_sp: Vec, const v_q: Vec = .{ @splat(0x20), @splat('"') };
+        const v_bs: Vec, const v_hi: Vec = .{ @splat('\\'), @splat(0x7F) };
+        var i = start;
 
-        while (i < s.len) {
-            while (i + 16 <= s.len) : (i += 16) {
-                const chunk: @Vector(16, u8) = s[i..][0..16].*;
-                if (self.out_ascii and @as(u16, @bitCast(chunk >= v_hi)) != 0) self.out_ascii = false;
-                const hit: u16 = @bitCast((chunk < v_sp) | (chunk == v_q) | (chunk == v_bs));
-                if (hit != 0) {
-                    i += @ctz(hit);
-                    break;
-                }
-            }
-            if (i >= s.len) break;
+        while (i + W <= s.len) : (i += W) {
+            const chunk: Vec = s[i..][0..W].*;
+            if (self.out_ascii and @as(Mask, @bitCast(chunk >= v_hi)) != 0) self.out_ascii = false;
+            const hit: Mask = @bitCast((chunk < v_sp) | (chunk == v_q) | (chunk == v_bs));
+            if (hit != 0) return i + @ctz(hit);
+        }
+
+        return i;
+    }
+
+    inline fn scanEscFrom(self: anytype, s: []const u8, start: usize) usize {
+        var i = scanEscVec(vec_w, self, s, start);
+        if (comptime vec_w == 32) i = scanEscVec(16, self, s, i);
+
+        while (i < s.len) : (i += 1) {
             const b = s[i];
             if (b >= 0x80) self.out_ascii = false;
+            if (b < 0x20 or b == '"' or b == '\\') return i;
+        }
+
+        return s.len;
+    }
+
+    pub fn writeEscapedTail(self: anytype, s: []const u8, first_esc: usize) void {
+        var i: usize, var start: usize = .{ first_esc, 0 };
+
+        while (i < s.len) {
+            i = scanEscFrom(self, s, i);
+            if (i >= s.len) break;
+            const b = s[i];
             const e = esc_lut[b];
             if (e == 0) i += 1;
             if (e == 0) continue;
@@ -75,23 +95,8 @@ pub const JsonStringifyFmt = struct {
     pub fn writeString(self: anytype, s: []const u8) void {
         self.out.ensureUnusedCapacity(allocator, s.len + 2) catch @panic("out of memory");
         self.out.appendAssumeCapacity('"');
-        var i: usize = 0;
-        const v_sp: @Vector(16, u8) = @splat(0x20);
-        const v_q: @Vector(16, u8) = @splat('"');
-        const v_bs: @Vector(16, u8) = @splat('\\');
-        const v_hi: @Vector(16, u8) = @splat(0x7F);
-
-        while (i + 16 <= s.len) : (i += 16) {
-            const chunk: @Vector(16, u8) = s[i..][0..16].*;
-            if (self.out_ascii and @as(u16, @bitCast(chunk >= v_hi)) != 0) self.out_ascii = false;
-            const hit: u16 = @bitCast((chunk < v_sp) | (chunk == v_q) | (chunk == v_bs));
-            if (hit != 0) return self.writeEscapedTail(s, i + @ctz(hit));
-        }
-        while (i < s.len) : (i += 1) {
-            const b = s[i];
-            if (b >= 0x80) self.out_ascii = false;
-            if (b < 0x20 or b == '"' or b == '\\') return self.writeEscapedTail(s, i);
-        }
+        const esc = scanEscFrom(self, s, 0);
+        if (esc < s.len) return self.writeEscapedTail(s, esc);
         self.out.appendSliceAssumeCapacity(s);
         self.out.appendAssumeCapacity('"');
     }

@@ -157,12 +157,16 @@ function lowerClassBody(
       }
       continue
     }
-    if (m.key.type !== 'Identifier' && m.key.type !== 'PrivateIdentifier') {
+    const isStrLitKey = m.key.type === 'Literal' && typeof m.key.value === 'string'
+    if (m.key.type !== 'Identifier' && m.key.type !== 'PrivateIdentifier' && !isStrLitKey) {
       env.unit.fail(m, 'expected class member with a static or private name')
     }
     if (m.type === 'PropertyDefinition') {
       const isPriv = m.key.type === 'PrivateIdentifier'
-      const rawName = m.key.name
+      const rawName =
+        m.key.type === 'Identifier' || m.key.type === 'PrivateIdentifier'
+          ? m.key.name
+          : String((m.key as { value?: unknown }).value ?? '')
       const key = isPriv ? privateMangle(slot, rawName) : rawName
       const scopeTag = m.static ? 'static' : 'instance'
       if (!isPriv && (rawName === '__proto__' || rawName === 'constructor')) {

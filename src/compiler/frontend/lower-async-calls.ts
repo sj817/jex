@@ -31,7 +31,7 @@ import {
 } from '../midend/ir.ts'
 import type { AsyncCtx } from './lower-async-expr.ts'
 import { lowerInstanceof } from './lower-builtin.ts'
-import { lowerRegexLitMemberCall } from './lower-call.ts'
+import { ATOMICS_METHODS, EXTRA_METHODS, lowerRegexLitMemberCall } from './lower-call.ts'
 import { isProcessEnvMember, lowerProcessCall } from './node-builtins.ts'
 
 export type AsyncCallOps = {
@@ -218,8 +218,15 @@ function lowerAsyncMemberCall(
       return regexCall
     }
   }
+  if (env.builtin(c.object, 'Atomics') && ATOMICS_METHODS.has(name)) {
+    env.state.control = env.state.exceptions = true
+    const rawCallee = ops.lowerAsyncExpr(ctx, c)
+    const callee = argsHaveAwait ? ops.spill(ctx, rawCallee) : rawCallee
+    return ['invoke', callee, ...ops.lowerArgList(ctx, n.arguments)]
+  }
   const knownObj = env.state.objectMethods.has(name) || env.state.hasDynamicMethods
-  if (!methods.has(name) && !env.state.classMethods.has(name) && !knownObj) {
+  const isExtra = EXTRA_METHODS.has(name) || ATOMICS_METHODS.has(name)
+  if (!methods.has(name) && !env.state.classMethods.has(name) && !knownObj && !isExtra) {
     if (c.optional) {
       const rawCallee = ops.lowerAsyncExpr(ctx, c)
       const callee = argsHaveAwait ? ops.spill(ctx, rawCallee) : rawCallee
@@ -233,7 +240,7 @@ function lowerAsyncMemberCall(
     }
     env.unit.fail(n, `unsupported method .${name}`)
   }
-  if (throwingMethods.has(name) || knownObj) {
+  if (throwingMethods.has(name) || knownObj || ATOMICS_METHODS.has(name)) {
     env.state.control = env.state.exceptions = true
   }
   const rawObj = ops.lowerAsyncExpr(ctx, c.object)

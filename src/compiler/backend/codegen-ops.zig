@@ -4,6 +4,7 @@ const aot_re = @import("codegen-aot-re.zig");
 const native_fn = @import("codegen-native-fn.zig");
 const ops_expr = @import("codegen-ops-expr.zig");
 const ops_access = @import("codegen-ops-access.zig");
+const arena_lit = @import("codegen-arena-lit.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
@@ -37,7 +38,16 @@ pub fn tryEmitDirectCall(e: anytype, args: []const Json, id: usize, safe: bool) 
         if (a == .array and is(tag(a), "spread")) return false;
     }
 
-    if (safe and call_args.len >= 2) {
+    var all_no_throw = native_fn.isRawDirectEligible(arity);
+    if (all_no_throw) {
+        for (call_args) |a| {
+            if (!ops_expr.isNoThrowDirectArg(a)) {
+                all_no_throw = false;
+                break;
+            }
+        }
+    }
+    if (safe and call_args.len >= 2 and !all_no_throw) {
         try e.out.print("build{d}: {{ var sent{d}=false;\n", .{ id, id });
         for (call_args, 0..) |arg, i| {
             try e.out.print("const a{d}_{d}:V=", .{ id, i });
@@ -115,6 +125,7 @@ pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
     const fm = @import("codegen-fast-methods.zig");
     if (is(op, "method") and try fm.tryEmitSliceFastSafe(e, args, id)) return;
     if (is(op, "object") and try ops_expr.tryEmitShapedObjLit(e, args, id)) return;
+    if (is(op, "object") and try arena_lit.tryEmitObjValsCached(e, args, id)) return;
     if (is(op, "builtin") and try fm.tryEmitDefineValueFast(e, args)) return;
     const object = is(op, "object");
     const method = is(op, "method");
@@ -442,6 +453,7 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
         if (is(op, "object")) {
             e.serial += 1;
             if (try ops_expr.tryEmitShapedObjLit(e, args, e.serial)) return true;
+            if (try arena_lit.tryEmitObjValsCached(e, args, e.serial)) return true;
         }
         const cached_obj = is(op, "object") and ops_access.canCacheObjLit(args);
         const make_fn: S = if (is(op, "array"))

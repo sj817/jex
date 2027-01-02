@@ -59,6 +59,7 @@ pub const DefineIC = struct {
         if (to_s == from_s) {
             checkFast(c, key, value);
             c.items[slot_i].replace(value);
+            c.markHasRef(value);
             return true;
         }
         if (Collection.use_dense_vals) {
@@ -67,6 +68,7 @@ pub const DefineIC = struct {
                 const idx: usize = slot_i;
                 c.items = c.items.ptr[0 .. idx + 1];
                 c.items[idx] = value;
+                c.markHasRef(value);
                 c.shape_id = to_s;
                 return true;
             }
@@ -78,6 +80,7 @@ pub const DefineIC = struct {
             c.items = c.items.ptr[0 .. idx + 2];
             c.items[idx] = str(key);
             c.items[idx + 1] = value;
+            c.markHasRef(value);
             c.shape_id = to_s;
             return true;
         }

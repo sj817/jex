@@ -191,6 +191,8 @@ pub fn emitProgram(
     }
 
     try aot_re.emitRegexAot(&buffer.writer, ir);
+    try buffer.writer.writeAll("\n// @jex-fn-sec:begin\n");
     try buffer.writer.writeAll(fn_buf.written());
+    try buffer.writer.writeAll("\n// @jex-fn-sec:end\n");
     try dir.writeFile(init.io, .{ .sub_path = args[2], .data = buffer.written() });
 }

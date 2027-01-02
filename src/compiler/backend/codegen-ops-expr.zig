@@ -123,6 +123,11 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
     return true;
 }
 
+pub fn isNoThrowDirectArg(n: Json) bool {
+    if (isLiteralNode(n)) return true;
+    return n == .array and n.array.items.len == 2 and is(tag(n), "local");
+}
+
 pub fn isLiteralNode(n: Json) bool {
     if (n != .array or n.array.items.len == 0 or n.array.items[0] != .string) return false;
     const op = tag(n);

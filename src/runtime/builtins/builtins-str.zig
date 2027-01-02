@@ -216,8 +216,12 @@ pub const BuiltinsStr = struct {
         const s = units(bytes);
         defer allocator.free(s);
 
-        if (StringExtra.unitMethod(u16, name, base, s, args)) |res| return res;
-        if (StringExtra.method(name, base, s, args)) |res| return res;
+        if (comptime @hasDecl(StringExtra, "unitMethod")) {
+            if (StringExtra.unitMethod(u16, name, base, s, args)) |res| return res;
+        }
+        if (comptime @hasDecl(StringExtra, "method")) {
+            if (StringExtra.method(name, base, s, args)) |res| return res;
+        }
         fail("unsupported string method: " ++ name);
     }
 
@@ -228,37 +232,39 @@ pub const BuiltinsStr = struct {
         }
 
         if (comptime eq(u8, name, "isWellFormed")) return boolean(true);
-        if (comptime eq(u8, name, "repeat")) return StringExtra.repeat(base, args);
-        if (comptime eq(u8, name, "concat")) return StringExtra.concat(base, args);
-        if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase") or eq(
-            u8,
-            name,
-            "toLocaleLowerCase",
-        ) or eq(u8, name, "toLocaleUpperCase")) {
+        if (comptime eq(u8, name, "repeat") and @hasDecl(StringExtra, "repeat")) {
+            return StringExtra.repeat(base, args);
+        }
+        if (comptime eq(u8, name, "concat") and @hasDecl(StringExtra, "concat")) {
+            return StringExtra.concat(base, args);
+        }
+        if (comptime @hasDecl(StringExtra, "changeCase") and
+            (eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase") or
+                eq(u8, name, "toLocaleLowerCase") or eq(u8, name, "toLocaleUpperCase")))
+        {
             return StringExtra.changeCase(
                 base,
                 comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toLocaleLowerCase"),
             );
         }
 
-        if (comptime eq(u8, name, "trim") or eq(
-            u8,
-            name,
-            "trimStart",
-        ) or eq(u8, name, "trimLeft") or eq(u8, name, "trimEnd") or eq(u8, name, "trimRight")) {
+        if (comptime @hasDecl(StringExtra, "trimUtf8") and
+            (eq(u8, name, "trim") or eq(u8, name, "trimStart") or
+                eq(u8, name, "trimLeft") or eq(u8, name, "trimEnd") or eq(u8, name, "trimRight")))
+        {
             return StringExtra.trimUtf8(name, base);
         }
 
-        if (comptime eq(u8, name, "startsWith") or eq(u8, name, "endsWith") or eq(u8, name, "includes")) {
+        if (comptime @hasDecl(StringExtra, "searchUtf8NoPos") and
+            (eq(u8, name, "startsWith") or eq(u8, name, "endsWith") or eq(u8, name, "includes")))
+        {
             if (args.len <= 1 or args[1].isUndef()) {
                 return StringExtra.searchUtf8NoPos(name, bytes, arg(args, 0));
             }
         }
 
-        if (comptime eq(u8, name, "split")) {
-            if (StringExtra.splitUtf8(base, arg(args, 0), arg(args, 1))) |res| {
-                return res;
-            }
+        if (comptime eq(u8, name, "split") and @hasDecl(StringExtra, "splitUtf8")) {
+            if (StringExtra.splitUtf8(base, arg(args, 0), arg(args, 1))) |res| return res;
         }
 
         if (comptime eq(u8, name, "charCodeAt")) {
@@ -291,8 +297,8 @@ pub const BuiltinsStr = struct {
                 }
             }
 
-            if (StringExtra.unitMethod(u8, name, base, bytes, args)) |res| {
-                return res;
+            if (comptime @hasDecl(StringExtra, "unitMethod")) {
+                if (StringExtra.unitMethod(u8, name, base, bytes, args)) |res| return res;
             }
         }
 

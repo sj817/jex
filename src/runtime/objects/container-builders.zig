@@ -157,6 +157,7 @@ pub const CollectionBuilders = struct {
         const len = self.items.len;
         self.resizeItems(len + 1);
         self.items[len] = value;
+        self.markHasRef(value);
     }
 
     fn appendSymbolSide(self: *Collection, key: V, value: V) void {
@@ -210,6 +211,7 @@ pub const CollectionBuilders = struct {
         self.resizeItems(len + 2);
         self.items[len] = key;
         self.items[len + 1] = value;
+        self.markHasRef(value);
         if (self.kind == .object) {
             if (key.isStr()) {
                 const kb = key.asStr().bytes;
@@ -252,7 +254,10 @@ pub const CollectionBuilders = struct {
     fn make(array: bool, items: []const V) V {
         next_id.* += 1;
         const self = create(if (array) .array else .object, items.len, next_id.*);
-        if (items.len > 0) @memcpy(self.items, items);
+        if (items.len > 0) {
+            @memcpy(self.items, items);
+            self.markHasRefSlice(items);
+        }
         if (!array) ShapeTable.initObject(self);
         return V.makeCol(self);
     }

@@ -291,7 +291,9 @@ pub const ProxyHooks = struct {
 
     fn callProxyMethod(comptime name: []const u8, base: V, args: []const V) V {
         defer base.drop();
-        const prop = ProxyOps.trapGet(base, str(name), base);
+        const key = str(name);
+        defer key.drop();
+        const prop = ProxyOps.trapGet(base, key, base);
         if (pending != null) {
             prop.drop();
             Builtins.release(args);

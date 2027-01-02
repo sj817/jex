@@ -110,8 +110,9 @@ pub const WeakTable = struct {
 
     fn countRefsInCol(node: *Collection, target: *Collection, epoch: u64) usize {
         if (node == target) return 1;
-        if (node.visited == epoch) return 0;
-        node.visited = epoch;
+        const ep = epoch & Collection.VISITED_MASK;
+        if ((node.visited & Collection.VISITED_MASK) == ep) return 0;
+        node.visited = (node.visited & Collection.HAS_REF_BIT) | ep;
         var total: usize = 0;
         switch (node.kind) {
             .array => {

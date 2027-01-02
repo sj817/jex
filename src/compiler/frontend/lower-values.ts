@@ -72,6 +72,20 @@ function wrapGlobalCall(env: ScopeEnv, site: Node, name: string): IR {
   )
 }
 
+const GLOBAL_SINGLETON_CTORS = new Set([
+  'SharedArrayBuffer',
+  'Atomics',
+  'Object',
+  'Array',
+  'String',
+  'Number',
+  'Boolean',
+  'Date',
+  'RegExp',
+  'Map',
+  'Set',
+])
+
 const builtinCtorValues = new Map<string, [string, number, boolean, boolean]>([
   ['Object', ['object_call', 1, false, false]],
   ['Array', ['array_new', 1, true, false]],
@@ -132,6 +146,9 @@ export function lowerGlobalIdentValue(
   }
   if (n.name === 'AbortSignal') {
     return materializeAbortSignal(env, n)
+  }
+  if (GLOBAL_SINGLETON_CTORS.has(n.name)) {
+    return ['get', ['builtin', 'global_this_obj'], ['str', n.name]]
   }
   if (
     (n.name === 'Function' || n.name === 'eval') &&

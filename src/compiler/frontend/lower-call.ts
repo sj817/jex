@@ -18,6 +18,22 @@ import { lowerExpr, lowerMember } from './lower-expr.ts'
 import { lowerProcessCall } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
+export const EXTRA_METHODS = new Set(['toLocaleLowerCase', 'toLocaleUpperCase'])
+export const ATOMICS_METHODS = new Set([
+  'load',
+  'store',
+  'add',
+  'sub',
+  'and',
+  'or',
+  'xor',
+  'exchange',
+  'compareExchange',
+  'isLockFree',
+  'wait',
+  'notify',
+])
+
 function lowerErrorCtor(env: ScopeEnv, callee: Node, args: Node[]): IR | null {
   for (const name of errorSubclasses) {
     if (!env.builtin(callee, name)) {
@@ -78,6 +94,15 @@ export function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
       env.state.control = env.state.exceptions = true
     }
     return ['builtin', op, ...args]
+  }
+
+  if (env.builtin(n.callee, 'SharedArrayBuffer')) {
+    env.state.control = env.state.exceptions = true
+    return [
+      'invoke',
+      ['get', ['builtin', 'global_this_obj'], ['str', 'SharedArrayBuffer']],
+      ...args,
+    ]
   }
 
   if (env.builtin(n.callee, 'Buffer')) {
@@ -169,9 +194,15 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     return ['method', name, ['builtin', 'get_callable_member', recvObj, memberKey], ...args]
   }
 
-  const knownObj = env.state.objectMethods.has(name) || env.state.hasDynamicMethods
+  if (env.builtin(c.object, 'Atomics') && ATOMICS_METHODS.has(name)) {
+    env.state.control = env.state.exceptions = true
+    return ['invoke', lowerExpr(env, c), ...args]
+  }
 
-  if (!methods.has(name) && !env.state.classMethods.has(name) && !knownObj) {
+  const knownObj = env.state.objectMethods.has(name) || env.state.hasDynamicMethods
+  const isExtra = EXTRA_METHODS.has(name) || ATOMICS_METHODS.has(name)
+
+  if (!methods.has(name) && !env.state.classMethods.has(name) && !knownObj && !isExtra) {
     if (c.optional) {
       return ['invoke', lowerExpr(env, c), ...args]
     }
@@ -186,7 +217,7 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     checkNoArcMethod(env, n, name)
   }
 
-  if (throwingMethods.has(name) || knownObj) {
+  if (throwingMethods.has(name) || knownObj || ATOMICS_METHODS.has(name)) {
     env.state.control = env.state.exceptions = true
   }
 

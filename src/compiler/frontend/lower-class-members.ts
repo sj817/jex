@@ -106,8 +106,12 @@ export function lowerMethodMember(
   capCtx?: ClassCaptureCtx | null,
 ): IR | null {
   const isPriv = m.key.type === 'PrivateIdentifier'
-  const rawName =
-    m.key.type === 'Identifier' || m.key.type === 'PrivateIdentifier' ? m.key.name : ''
+  let rawName = ''
+  if (m.key.type === 'Identifier' || m.key.type === 'PrivateIdentifier') {
+    rawName = m.key.name
+  } else if (m.key.type === 'Literal' && typeof m.key.value === 'string') {
+    rawName = m.key.value
+  }
   const key = isPriv ? privateMangle(slot, rawName) : rawName
   const scopeTag = m.static ? 'static' : 'instance'
   const fn = m.value

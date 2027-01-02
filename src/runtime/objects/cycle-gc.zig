@@ -64,7 +64,8 @@ pub const CycleGc = struct {
     }
 
     pub fn isAcyclic(c: *const Collection) bool {
-        if (c.props != null) return false;
+        if (c.isStaticOrArena()) return true;
+        if (c.props != null or c.hasRef()) return false;
         return switch (c.kind) {
             .date,
             .bigint,

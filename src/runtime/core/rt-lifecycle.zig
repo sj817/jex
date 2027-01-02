@@ -37,6 +37,7 @@ const ProcessExtra = _zls.ProcessExtra;
 const ProcessExtra39 = _zls.ProcessExtra39;
 const ProxyOps = _zls.ProxyOps;
 const RegexCache = _zls.RegexCache;
+const ScopedArena = _zls.ScopedArena;
 const SliceObj = _zls.SliceObj;
 const StaticStr = _zls.StaticStr;
 const String = _zls.String;
@@ -123,6 +124,13 @@ fn runCleanup() void {
         .{ true, CallStack },
         .{ true, Objects },
         .{ true, CallableProps },
+        .{
+            @hasDecl(@This(), "ScopedArena"),
+            if (comptime @hasDecl(@This(), "ScopedArena"))
+                @This().ScopedArena
+            else
+                CycleGcCleanup,
+        },
         .{ use_arc, CycleGcCleanup },
         .{ true, CollectionPool },
         .{ true, Collection },

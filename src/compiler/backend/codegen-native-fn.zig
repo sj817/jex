@@ -450,19 +450,21 @@ pub fn emitFnHeader(e: anytype, id: usize, arity: usize, is_direct: bool) WriteE
     try e.put(") V {\n");
 }
 
+pub fn isRawDirectEligible(arity: usize) bool {
+    return arity <= 4;
+}
+
 pub fn emitDirectTrampoline(e: anytype, id: usize, arity: usize) WriteError!void {
     try e.out.print(
-        "fn jex_fn_{d}(frame: Frame) V {{ defer frame.releaseExtra({d}); return jex_direct_{d}(",
+        "fn jex_fn_{d}(frame: Frame) V {{\ndefer frame.releaseExtra({d});\nreturn jex_direct_{d}(",
         .{ id, arity, id },
     );
     for (0..arity) |i| {
         const sep: S = if (i != 0) ", " else "";
         try e.out.print("{s}Builtins.arg(frame.args, {d})", .{ sep, i });
     }
-
-    try e.put("); }\n");
+    try e.put(");\n}\n");
 }
-
 const native_arr = @import("codegen-native-arr.zig");
 pub const knownNumArrSlot = native_arr.knownNumArrSlot;
 pub const isNumArrOp = native_arr.isNumArrOp;

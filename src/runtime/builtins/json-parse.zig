@@ -17,6 +17,8 @@ var allocator: std.mem.Allocator = undefined;
 const JsonTmpl = JsonParseTmpl;
 
 pub const JsonParse = struct {
+    pub const builtin = @import("builtin");
+    const vec_w: usize = if (builtin.cpu.arch == .x86_64) 32 else 16;
     const max_depth: usize = 512;
     const ParseErr = error{ SyntaxError, DepthExceeded };
     const hashShort = JsonTmpl.hashShort;
@@ -66,29 +68,38 @@ pub const JsonParse = struct {
         return String.copy(bytes);
     }
 
+    inline fn scanJsonStr(comptime W: usize, src: []const u8, from: usize) usize {
+        const Vec, const Mask = .{ @Vector(W, u8), std.meta.Int(.unsigned, W) };
+        const v_q: Vec, const v_bs: Vec, const v_sp: Vec = .{ @splat('"'), @splat('\\'), @splat(0x20) };
+        var i = from;
+        while (i + W <= src.len) : (i += W) {
+            const c: Vec = src[i..][0..W].*;
+            const hit: Mask = @bitCast((c == v_q) | (c == v_bs) | (c < v_sp));
+            if (hit != 0) return i + @ctz(hit);
+        }
+        return i;
+    }
+
+    inline fn scanWsVec(comptime W: usize, src: []const u8, from: usize) usize {
+        const Vec, const Mask = .{ @Vector(W, u8), std.meta.Int(.unsigned, W) };
+        const v_sp: Vec, const v_tb: Vec = .{ @splat(' '), @splat('\t') };
+        const v_nl: Vec, const v_cr: Vec = .{ @splat('\n'), @splat('\r') };
+        var i = from;
+        while (i + W <= src.len) : (i += W) {
+            const c: Vec = src[i..][0..W].*;
+            const ws = (c == v_sp) | (c == v_tb) | (c == v_nl) | (c == v_cr);
+            const non_ws: Mask = ~@as(Mask, @bitCast(ws));
+            if (non_ws != 0) return i + @ctz(non_ws);
+        }
+        return i;
+    }
+
     fn readRawStrImpl(self: anytype) ParseErr!RawStr {
         if (self.pos >= self.src.len or self.src[self.pos] != '"') return error.SyntaxError;
         self.pos += 1;
         const start = self.pos;
-        var i = start;
-        const v_q: @Vector(16, u8), const v_bs: @Vector(16, u8), const v_sp: @Vector(16, u8) =
-            .{ @splat('"'), @splat('\\'), @splat(0x20) };
-        while (i + 16 <= self.src.len) : (i += 16) {
-            const chunk: @Vector(16, u8) = self.src[i..][0..16].*;
-            const hit: u16 = @bitCast((chunk == v_q) | (chunk == v_bs) | (chunk < v_sp));
-            if (hit != 0) {
-                const j = i + @ctz(hit);
-                if (self.src[j] == '"') {
-                    self.pos = j + 1;
-                    return .{ .bytes = self.src[start..j] };
-                }
-                if (self.src[j] == '\\') {
-                    const v = try self.parseStrEsc(start, j);
-                    return .{ .bytes = v.asStr().bytes, .val = v };
-                }
-                return error.SyntaxError;
-            }
-        }
+        var i = scanJsonStr(vec_w, self.src, start);
+        if (comptime vec_w == 32) i = scanJsonStr(16, self.src, i);
         while (i < self.src.len) : (i += 1) {
             const b = self.src[i];
             if (b == '"') {
@@ -396,12 +407,14 @@ pub const JsonParse = struct {
             }
 
             inline fn skipWs(self: *@This()) void {
-                while (self.pos < self.src.len) {
-                    const b = self.src[self.pos];
-                    if (b > ' ') return;
-                    if (b != ' ' and b != '\t' and b != '\n' and b != '\r') return;
-                    self.pos += 1;
+                if (self.pos >= self.src.len or self.src[self.pos] > ' ') return;
+                var i = scanWsVec(vec_w, self.src, self.pos);
+                if (comptime vec_w == 32) i = scanWsVec(16, self.src, i);
+                while (i < self.src.len) : (i += 1) {
+                    const b = self.src[i];
+                    if (b > ' ' or (b != ' ' and b != '\t' and b != '\n' and b != '\r')) break;
                 }
+                self.pos = i;
             }
 
             fn internStr(_: *@This(), bytes: []const u8) V {

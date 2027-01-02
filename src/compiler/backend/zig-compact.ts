@@ -307,7 +307,7 @@ function compactLinesAndTokens(zigSrc: string): string {
     if (trimmed.length === 0) {
       continue
     }
-    if (trimmed.startsWith('//') && !isDocComment) {
+    if (trimmed.startsWith('//') && !isDocComment && !trimmed.startsWith('// @jex-fn-sec:')) {
       continue
     }
     if (injectCold) {
