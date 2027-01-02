@@ -18,8 +18,10 @@ const PromiseBuiltin = _zls.PromiseBuiltin;
 const V = _zls.V;
 const WorkerArgs = _zls.WorkerArgs;
 const WorkerBuiltin = _zls.WorkerBuiltin;
+const WorkerInProc = _zls.WorkerInProc;
 const WorkerPoll = _zls.WorkerPoll;
 const WorkerPortBridge = _zls.WorkerPortBridge;
+const WorkerThread = _zls.WorkerThread;
 const fail = _zls.fail;
 const num = _zls.num;
 const str = _zls.str;
@@ -80,6 +82,10 @@ pub const WorkerRuntime = struct {
                 };
                 switch (comptime act) {
                     .post_message => {
+                        if (st.inproc_port) |ip| {
+                            _ = WorkerThread.postToWorker(ip, Builtins.arg(frame.args, 0));
+                            return .undef;
+                        }
                         _ = WorkerPortBridge.sendEncodedMsg(
                             &st.bridges,
                             if (st.active and st.core != null)
@@ -100,7 +106,10 @@ pub const WorkerRuntime = struct {
                             return p;
                         }
                         st.term_promises.append(allocator, p.read().asCol()) catch @panic("out of memory");
-                        if (st.core) |c| c.terminate();
+                        if (st.inproc_port) |ip| {
+                            ip.terminated.store(true, .release);
+                            wakeLoop();
+                        } else if (st.core) |c| c.terminate();
                         return p;
                     },
                     .ref, .unref => {
@@ -182,6 +191,30 @@ pub const WorkerRuntime = struct {
         var spec: WorkerArgs.Spec = .{};
         defer spec.deinit();
         if (!WorkerArgs.parse(&spec, args)) return .undef;
+        if (WorkerThread.shouldUseInProc(&spec)) {
+            const tid = WorkerBuiltin.wl.next_tid;
+            WorkerBuiltin.wl.next_tid += 1;
+            const port = WorkerInProc.createPort(tid, spec.worker_name, spec.entry_path);
+            if (!WorkerInProc.encodeValue(spec.worker_data, &port.worker_data)) {
+                port.release();
+                port.release();
+                return .undef;
+            }
+            const st = allocator.create(WorkerState) catch @panic("out of memory");
+            st.* = .{ .id = WorkerBuiltin.wl.next_id, .tid = tid };
+            WorkerBuiltin.wl.next_id += 1;
+            if (!WorkerThread.spawnInProc(st, port)) {
+                port.release();
+                port.release();
+                allocator.destroy(st);
+                return Flow.throwError("Error", "Failed to spawn worker thread");
+            }
+            WorkerBuiltin.workers.append(allocator, st) catch @panic("out of memory");
+            const lim = spec.limits_v;
+            spec.limits_v = .undef;
+            return makeWorkerObj(st, lim);
+        }
+
         var env_lim: std.ArrayList(u8) = .empty;
         defer env_lim.deinit(allocator);
         if (!WorkerArgs.encodeEnvAndLimits(spec.limits_v, &env_lim)) return .undef;
@@ -293,7 +326,8 @@ pub const WorkerRuntime = struct {
         const in_h = parseHandle(ProcessBuiltin.envMap().get("JEX_WORKER_IN") orelse return) orelse return;
 
         const out_h = parseHandle(ProcessBuiltin.envMap().get("JEX_WORKER_OUT") orelse return) orelse return;
-        const tid = std.fmt.parseInt(u64, ProcessBuiltin.envMap().get("JEX_WORKER_TID") orelse "1", 10) catch 1;
+        const tid_s = ProcessBuiltin.envMap().get("JEX_WORKER_TID") orelse "1";
+        const tid = std.fmt.parseInt(u64, tid_s, 10) catch 1;
         inline for (.{ in_h, out_h }) |h| clearInherit(h);
         inline for (.{
             "JEX_WORKER_IN",
@@ -370,8 +404,57 @@ pub const WorkerRuntime = struct {
     const drainStdio = WorkerPoll.drainStdio;
     const drainFrames = WorkerPoll.drainFrames;
     const finishWorker = WorkerPoll.finishWorker;
-    const poll = WorkerPoll.poll;
-    const hasActive = WorkerPoll.hasActive;
-    const cleanup = WorkerPoll.cleanup;
+    fn poll() bool {
+        var did = false;
+        for (WorkerBuiltin.workers.items) |st| {
+            if (pending == null and st.active) {
+                if (st.inproc_port) |ip| {
+                    if (WorkerThread.pollParent(st, ip)) {
+                        did = true;
+                    }
+                }
+            }
+        }
+
+        if (!WorkerBuiltin.wl.is_main and pending == null) {
+            if (WorkerThread.pollWorkerSide()) {
+                did = true;
+            }
+        }
+
+        if (WorkerPoll.poll()) {
+            did = true;
+        }
+        return did;
+    }
+
+    fn hasActive() bool {
+        for (WorkerBuiltin.workers.items) |st| {
+            if (st.active and st.inproc_port != null and st.referenced) {
+                return true;
+            }
+        }
+
+        if (!WorkerBuiltin.wl.is_main and WorkerThread.hasActiveWorkerSide()) {
+            return true;
+        }
+        return WorkerPoll.hasActive();
+    }
+
+    fn cleanup() void {
+        for (WorkerBuiltin.workers.items) |st| {
+            if (st.inproc_port) |ip| {
+                ip.terminated.store(true, .release);
+                if (st.inproc_thread) |th| {
+                    st.inproc_thread = null;
+                    th.join();
+                }
+                ip.release();
+                st.inproc_port = null;
+            }
+        }
+
+        WorkerPoll.cleanup();
+    }
 };
 // @jex-rt:end

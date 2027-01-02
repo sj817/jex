@@ -168,9 +168,22 @@ pub fn emitProgram(
         aot_re.hasAnyOp(funcs, class_ops);
     try rt_gen.emitRuntime(&buffer.writer, features, emitter.exceptions, has_str_extra, has_class);
     try aot_re.emitFnMeta(&emitter, ir);
+    const tls_kw: []const u8 = if (features.mc) "threadlocal " else "";
+    const entry_path: S = if (ir.object.get("entryPath")) |ev|
+        (if (ev == .string) ev.string else "")
+    else
+        "";
     try emitter.out.print(
-        "\nconst use_arc = {};\nconst report_memory = {};\nvar globals: [{d}]?V = @splat(null);\n",
-        .{ is(args[3], "arc"), is(args[4], "stats"), ir.object.get("globals").?.integer },
+        "\nconst use_arc = {};\nconst report_memory = {};\n" ++
+            "const jex_entry_path: []const u8 = \"{f}\";\n" ++
+            "{s}var globals: [{d}]?V = @splat(null);\n",
+        .{
+            is(args[3], "arc"),
+            is(args[4], "stats"),
+            std.zig.fmtString(entry_path),
+            tls_kw,
+            ir.object.get("globals").?.integer,
+        },
     );
     try aot_re.emitLazyGlobals(&emitter, ir);
 
@@ -178,15 +191,15 @@ pub fn emitProgram(
     for (funcs, 0..) |n, i| try emitter.function(n, i, a);
     try native_fn.emitHelpers(&buffer.writer, fn_buf.written());
     try buffer.writer.print(
-        "var prop_ics: [{d}]PropIC = @splat(.{{}});\n" ++
-            "var method_ics: [{d}]MethodIC = @splat(.{{}});\n" ++
-            "var lit_shapes: [{d}]u32 = @splat(0);\n",
-        .{ emitter.prop_ic_count, emitter.method_ic_count, emitter.lit_shape_count },
+        "{s}var prop_ics: [{d}]PropIC = @splat(.{{}});\n" ++
+            "{s}var method_ics: [{d}]MethodIC = @splat(.{{}});\n" ++
+            "{s}var lit_shapes: [{d}]u32 = @splat(0);\n",
+        .{ tls_kw, emitter.prop_ic_count, tls_kw, emitter.method_ic_count, tls_kw, emitter.lit_shape_count },
     );
     if (emitter.define_ic_count > 0) {
         try buffer.writer.print(
-            "var define_ics: [{d}]DefineIC = @splat(.{{}});\n",
-            .{emitter.define_ic_count},
+            "{s}var define_ics: [{d}]DefineIC = @splat(.{{}});\n",
+            .{ tls_kw, emitter.define_ic_count },
         );
     }
 

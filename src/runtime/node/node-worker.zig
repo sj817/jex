@@ -10,6 +10,7 @@ const Frame = _zls.Frame;
 const NetEventList = _zls.NetEventList;
 const RtHelpers = _zls.RtHelpers;
 const V = _zls.V;
+const WorkerInProc = _zls.WorkerInProc;
 const WorkerPortBridge = _zls.WorkerPortBridge;
 const WorkerRuntime = _zls.WorkerRuntime;
 var global_io: std.Io = undefined;
@@ -57,6 +58,9 @@ pub const WorkerBuiltin = struct {
         referenced: bool = true,
         exit_code: i64 = 0,
         core: ?*ParentCore = null,
+        inproc_port: ?*WorkerInProc.InProcPort = null,
+        inproc_thread: ?std.Thread = null,
+        inproc_online_emitted: bool = false,
         stdout_col: ?*Collection = null,
         stderr_col: ?*Collection = null,
         listeners: [ev_names.len]NetEventList = @splat(.{}),
@@ -93,7 +97,11 @@ pub const WorkerBuiltin = struct {
             lpSA: ?*SA,
             nSize: u32,
         ) callconv(.winapi) i32;
-        extern "kernel32" fn SetHandleInformation(hObj: PipeHandle, dwMask: u32, dwFlags: u32) callconv(.winapi) i32;
+        extern "kernel32" fn SetHandleInformation(
+            hObj: PipeHandle,
+            dwMask: u32,
+            dwFlags: u32,
+        ) callconv(.winapi) i32;
         extern "kernel32" fn PeekNamedPipe(
             hPipe: PipeHandle,
             lpBuf: ?*anyopaque,
@@ -346,14 +354,16 @@ pub const WorkerBuiltin = struct {
 
     fn parseHandle(raw: []const u8) ?PipeHandle {
         const val = std.fmt.parseInt(usize, raw, 10) catch return null;
-        return if (val == 0) {
-            null;
-        } else if (comptime is_windows)
-            @ptrFromInt(val)
-        else if (val <= std.math.maxInt(i32))
-            @intCast(val)
-        else
-            null;
+        if (val == 0) {
+            return null;
+        }
+        if (comptime is_windows) {
+            return @ptrFromInt(val);
+        }
+        if (val <= std.math.maxInt(i32)) {
+            return @intCast(val);
+        }
+        return null;
     }
 
     fn writeRawFrame(h: PipeHandle, kind: FrameKind, port_id: u32, payload: []const u8) bool {
@@ -435,9 +445,7 @@ pub const WorkerBuiltin = struct {
         const id = wl.next_port_id;
         wl.next_port_id +%= 2;
         if (wl.next_port_id == 0) {
-            wl.next_port_id = if (wl.is_main) 1;
-        } else {
-            2;
+            wl.next_port_id = if (wl.is_main) 1 else 2;
         }
         return id;
     }

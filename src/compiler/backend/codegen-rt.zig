@@ -114,8 +114,138 @@ fn isMinimalCore(f: Features, has_stack: bool, has_str_extra: bool, has_class: b
     return true;
 }
 
+var worker_tls_mode: bool = false;
+
+fn isSharedWhitelist(raw: []const u8) bool {
+    const markers = [_][]const u8{
+        "pub const SharedArrayBufferBuiltin = struct {", "pub const AtomicsBuiltin = struct {",
+        "pub const IoPool = struct {",                   "pub const FetchRuntime = struct {",
+        "pub const WorkerInProc = struct {",
+    };
+
+    for (markers) |m| if (std.mem.indexOf(u8, raw, m) != null) return true;
+    return false;
+}
+
+fn isSharedGlobalLine(lead: []const u8) bool {
+    const prefixes = [_][]const u8{
+        "var raw_args:",      "pub var argv:",       "pub var allocator:",
+        "pub var global_io:", "pub var output:",     "pub var allocated:",
+        "pub var freed:",     "pub var live_bytes:", "pub var peak_bytes:",
+    };
+
+    for (prefixes) |p| if (std.mem.startsWith(u8, lead, p)) return true;
+    return false;
+}
+
+fn isContainerOpen(line: []const u8, brace_idx: usize) bool {
+    var end = brace_idx;
+    while (end > 0 and (line[end - 1] == ' ' or line[end - 1] == '\t')) {
+        end -= 1;
+    }
+    var start = end;
+    while (start > 0 and (std.ascii.isAlphanumeric(line[start - 1]) or line[start - 1] == '_')) start -= 1;
+    const word = line[start..end];
+    return std.mem.eql(u8, word, "struct") or
+        std.mem.eql(u8, word, "union") or
+        std.mem.eql(u8, word, "enum") or
+        std.mem.eql(u8, word, "opaque");
+}
+
+fn writeLineWithTls(
+    out: *std.Io.Writer,
+    line: []const u8,
+    lead: []const u8,
+    in_container: bool,
+    apply_tls: bool,
+) WriteError!void {
+    if (apply_tls and in_container and !isSharedGlobalLine(lead)) {
+        const prefix_len = line.len - lead.len;
+        if (std.mem.startsWith(u8, lead, "var ")) {
+            try out.writeAll(line[0..prefix_len]);
+            try out.writeAll("threadlocal ");
+            return out.writeAll(lead);
+        }
+        if (std.mem.startsWith(u8, lead, "pub var ")) {
+            try out.writeAll(line[0..prefix_len]);
+            try out.writeAll("pub threadlocal ");
+            return out.writeAll(lead[4..]);
+        }
+    }
+    if (apply_tls and in_container) {
+        const pairs = [_][2][]const u8{
+            .{ "max_shapes: usize = 32768;", "max_shapes: usize = 1024;" },
+            .{ "ctor_slack_cap: usize = 1024;", "ctor_slack_cap: usize = 64;" },
+            .{ "ctor_cache_sets: usize = 512;", "ctor_cache_sets: usize = 32;" },
+            .{ "proto_hits: [512]ProtoHit", "proto_hits: [64]ProtoHit" },
+            .{ "get_cap: usize = 8192;", "get_cap: usize = 256;" },
+            .{ "get_shift: u6 = 13;", "get_shift: u6 = 8;" },
+            .{ "get_v_cap: usize = 1024;", "get_v_cap: usize = 64;" },
+            .{ "meth_cap: usize = 4096;", "meth_cap: usize = 128;" },
+            .{ "meth_shift: u6 = 12;", "meth_shift: u6 = 7;" },
+            .{ "meth_v_cap: usize = 256;", "meth_v_cap: usize = 32;" },
+            .{ "static_cap: usize = 4096;", "static_cap: usize = 256;" },
+            .{ "mega: [1024]Mega", "mega: [64]Mega" },
+        };
+        for (pairs) |pr| if (std.mem.indexOf(u8, line, pr[0])) |p| {
+            try out.writeAll(line[0..p]);
+            try out.writeAll(pr[1]);
+            try out.writeAll(line[p + pr[0].len ..]);
+            return;
+        };
+    }
+    try out.writeAll(line);
+}
+
+fn updateScopeStack(line: []const u8, stack: *[64]bool, depth: *usize) void {
+    var i: usize = 0;
+    var in_str = false;
+    var in_chr = false;
+    while (i < line.len) : (i += 1) {
+        const c = line[i];
+        if (in_str) {
+            if (c == '\\' and i + 1 < line.len) {
+                i += 1;
+            } else if (c == '"') {
+                in_str = false;
+            }
+            continue;
+        }
+        if (in_chr) {
+            if (c == '\\' and i + 1 < line.len) {
+                i += 1;
+            } else if (c == '\'') {
+                in_chr = false;
+            }
+            continue;
+        }
+        if (c == '/' and i + 1 < line.len and line[i + 1] == '/') break;
+        if (c == '"') {
+            in_str = true;
+            continue;
+        }
+        if (c == '\'') {
+            in_chr = true;
+            continue;
+        }
+        if (c == '{') {
+            const is_c = stack[depth.*] and isContainerOpen(line, i);
+            if (depth.* + 1 < stack.len) {
+                depth.* += 1;
+                stack[depth.*] = is_c;
+            }
+        } else if (c == '}' and depth.* > 0) depth.* -= 1;
+    }
+}
+
 fn writeCompactSlice(out: *std.Io.Writer, slice: []const u8) WriteError!void {
     var it = std.mem.splitScalar(u8, slice, '\n');
+    const apply_tls = worker_tls_mode and !isSharedWhitelist(slice);
+    const is_ic_mask = std.mem.indexOf(u8, slice, "ProtoSlackIC = struct") != null or
+        std.mem.indexOf(u8, slice, "DefineIC = struct") != null;
+    var scope_stack: [64]bool = @splat(false);
+    scope_stack[0] = true;
+    var scope_depth: usize = 0;
     var has_pending_nl = false;
     var can_fold_close = false;
     while (it.next()) |raw_line| {
@@ -131,12 +261,28 @@ fn writeCompactSlice(out: *std.Io.Writer, slice: []const u8) WriteError!void {
         if (is_close and can_fold_close) {
             try out.writeAll(" ");
             try out.writeAll(trimmed);
+            updateScopeStack(line, &scope_stack, &scope_depth);
             has_pending_nl = true;
             can_fold_close = true;
             continue;
         }
         if (has_pending_nl) try out.writeAll("\n");
-        try out.writeAll(if (is_line_lit or is_doc) trimmed else line);
+        if (is_line_lit or is_doc) {
+            try out.writeAll(trimmed);
+        } else if (apply_tls and is_ic_mask and (std.mem.indexOf(u8, line, "& 511;") != null or
+            std.mem.indexOf(u8, line, "& 1023;") != null))
+        {
+            var n: []const u8 = "& 1023;";
+            if (std.mem.indexOf(u8, line, "& 511;") != null) n = "& 511;";
+            const p = std.mem.indexOf(u8, line, n).?;
+            try out.writeAll(line[0..p]);
+            try out.writeAll("& 63;");
+            try out.writeAll(line[p + n.len ..]);
+            updateScopeStack(line, &scope_stack, &scope_depth);
+        } else {
+            try writeLineWithTls(out, line, lead, scope_stack[scope_depth], apply_tls);
+            updateScopeStack(line, &scope_stack, &scope_depth);
+        }
         has_pending_nl = true;
         can_fold_close = !is_line_lit and !is_doc and std.mem.indexOf(u8, line, "//") == null;
     }
@@ -145,11 +291,31 @@ fn writeCompactSlice(out: *std.Io.Writer, slice: []const u8) WriteError!void {
 
 pub fn emitFragment(out: *std.Io.Writer, raw: []const u8) WriteError!void {
     const begin = std.mem.indexOf(u8, raw, "// @jex-zls:begin") orelse return writeCompactSlice(out, raw);
-    const end_marker = std.mem.indexOfPos(u8, raw, begin, "// @jex-zls:end") orelse return writeCompactSlice(out, raw);
+    const end_marker = std.mem.indexOfPos(u8, raw, begin, "// @jex-zls:end") orelse {
+        return writeCompactSlice(out, raw);
+    };
     var after = end_marker + "// @jex-zls:end".len;
     if (after < raw.len and raw[after] == 10) after += 1;
     try writeCompactSlice(out, raw[0..begin]);
-    try writeCompactSlice(out, raw[after..]);
+
+    const body = raw[after..];
+    if (std.mem.indexOf(u8, raw, "pub const ByteStorage = struct {") != null) {
+        const needle = "allocator.free(self.data);";
+        if (std.mem.indexOf(u8, body, needle)) |pos| {
+            try writeCompactSlice(out, body[0..pos]);
+            try out.writeAll(
+                "if (comptime feat.binary) {\n" ++
+                    "  if (SharedArrayBufferBuiltin.releaseIfShared(self.data.ptr)) {\n" ++
+                    "    allocator.destroy(self);\n" ++
+                    "    return;\n" ++
+                    "  }\n" ++
+                    "}\n",
+            );
+            try writeCompactSlice(out, body[pos..]);
+            return;
+        }
+    }
+    try writeCompactSlice(out, body);
 }
 
 fn emitRuntimeTail(
@@ -179,11 +345,10 @@ fn emitRuntimeTail(
     } else {
         try out.writeAll("const StringExtra = struct {}; ");
     }
-    if (f.array_extra) {
-        try emitFragment(out, rt_embed.read("collections/array-extra.zig"));
-    } else {
+    if (f.array_extra)
+        try emitFragment(out, rt_embed.read("collections/array-extra.zig"))
+    else
         try out.writeAll(rt_stubs.array_extra_stub);
-    }
     if (minimal_core) {
         try emitFragment(out, rt_table.collections_min_stub);
     } else {
@@ -199,11 +364,10 @@ fn emitRuntimeTail(
         try emitFragment(out, rt_embed.read("builtins/string-methods-thunk.zig"));
     }
 
-    if (hasProcessBuiltin(f)) {
-        try emitFragment(out, rt_embed.read("builtins/process.zig"));
-    } else {
+    if (hasProcessBuiltin(f))
+        try emitFragment(out, rt_embed.read("builtins/process.zig"))
+    else
         try out.writeAll(rt_stubs.process_builtin_stub);
-    }
 
     if (f.proc_more) {
         try emitFragment(out, rt_embed.read("builtins/process-extra.zig"));
@@ -216,11 +380,15 @@ fn emitRuntimeTail(
     }
 
     try rt_table.emitOptionalModules(out, f);
-    if (hasNodeDispatch39(f)) {
-        try emitFragment(out, rt_embed.read("node/node-dispatch-39.zig"));
-    } else {
-        try out.writeAll(rt_stubs.node_dispatch_39_stub);
+
+    if (f.mc) {
+        try emitFragment(out, rt_embed.read("node/node-worker-inproc.zig"));
+        try emitFragment(out, rt_embed.read("node/node-worker-thread.zig"));
     }
+    if (hasNodeDispatch39(f))
+        try emitFragment(out, rt_embed.read("node/node-dispatch-39.zig"))
+    else
+        try out.writeAll(rt_stubs.node_dispatch_39_stub);
 
     if (hasNodeExtra(f)) {
         try emitFragment(out, rt_embed.read("node/node-dispatch-extra.zig"));
@@ -251,6 +419,9 @@ pub fn emitRuntime(
 ) WriteError!void {
     var f = raw_f;
     if (f.http_node or f.mc or f.als_diag or f.ws or f.util_web) f.events = true;
+    const prev_tls = worker_tls_mode;
+    worker_tls_mode = f.mc;
+    defer worker_tls_mode = prev_tls;
     try emitFragment(out, rt_embed.read("core/runtime.zig"));
     try emitFragment(out, rt_embed.read("core/rt-flow.zig"));
     try emitFragment(out, rt_embed.read("core/rt-string.zig"));
@@ -263,11 +434,9 @@ pub fn emitRuntime(
     const nb_e = std.mem.indexOfPos(u8, nb, nb_b, "// @jex-rt:end") orelse unreachable;
     try writeCompactSlice(out, nb[nb_b + "// @jex-rt:begin".len .. nb_e]);
     try out.writeAll("};\n");
-    if (has_stack) {
-        try emitFragment(out, rt_embed.read("core/error-stack.zig"));
-    } else {
-        try emitFragment(out, rt_stubs.call_stack_stub);
-    }
+    var stk: []const u8 = rt_stubs.call_stack_stub;
+    if (has_stack) stk = rt_embed.read("core/error-stack.zig");
+    try emitFragment(out, stk);
     try out.writeAll("\nconst feat = struct {");
     inline for (@typeInfo(Features).@"struct".fields) |field| {
         try out.print(" const {s} = {};", .{ field.name, @field(f, field.name) });

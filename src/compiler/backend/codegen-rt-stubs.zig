@@ -19,7 +19,12 @@ pub const minimal_core_gc_ic_stub =
     " _: []const u8, _: u32, _: bool, _: u32) ?PropEntry { return null; } inline fn putProp(_: u32, _" ++
     ": []const u8, _: u32, _: u32, _: bool) void {} inline fn getMeth(_: u32, _: []const u8, _: u32) " ++
     "?MethEntry { return null; } inline fn putMeth(_: u32, _: []const u8, _: u32, _: u32, _: ?*const " ++
-    "fn (Frame) V) void {} inline fn cleanup() void {} };\nconst ProtoSlackIC = struct { inline fn ep" ++
+    "fn (Frame) V) void {} inline fn cleanup() void {} };\nconst ProtoSlackIC = struct { " ++
+    "pub const PROTO_OBJ_BIT: u8 = 0x40; " ++
+    "inline fn markProtoSetter() void {} " ++
+    "inline fn hasAnyProtoSetter() bool { return false; } " ++
+    "inline fn constructCached(_: Callable) ?V { return null; } " ++
+    "inline fn ep" ++
     "och() u32 { return 1; } inline fn bumpProtoEpoch() void {} " ++
     "inline fn bumpIfProtoObj(_: *const Collection) void {} inline fn ensureProtoRoot(_: *Collect" ++
     "ion) u32 { return 0; } inline fn inheritShape(_: u32, _: u32) void {} inline fn hasProtoRoot(_: " ++
