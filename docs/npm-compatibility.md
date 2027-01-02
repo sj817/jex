@@ -1,6 +1,6 @@
 # Jex npm 生态兼容性与实测基准
 
-> 测试环境：Windows x64（P-core 独占）· WSL2 Linux x64（静态 `musl` ELF）· Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0 · Jex `0.6.0-beta.1`
+> 测试环境：Windows x64（P-core 独占）· WSL2 Linux x64（静态 `musl` ELF）· Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0 · Jex `0.7.0-beta.1`
 >
 > 复现命令：`node scripts/npm-bench.ts`（31 包原生矩阵，加 `--compat` 运行 `compat/` 对照）、`node scripts/npm-bench-web.ts --fast`（8 组 Web 框架与全栈 API `--fast` 基准）与 `node jex.ts build <file> --target linux-x64 --fast`（跨平台静态 `musl` ELF 交叉编译）
 
@@ -35,7 +35,7 @@
 | `cors`@2.8.6 | 零修改直编 · **PASS** | 7203 ms / 910 KB | 118.3 / 12.3 ms | 77/77 (peak 62) · Express/Connect CORS 预检中间件零修改直编，提速 **9.6x**，0 泄漏 |
 | `fast-xml-parser`@5.12.2 | 零修改直编（`--no-builtin-compat`） · **PASS** | 7977 ms / 1037 KB | 131.4 / 10.9 ms | 90/90 (peak 36) · **v0.6 已从 `compat/` 剥离转纯原生 Zero-Shim**，提速 **12.1x**，0 泄漏 |
 | `jsonwebtoken`@9.0.3 | 内置 `compat/` · **PASS** | 32975 ms / 3438 KB | 144.8 / 30.6 ms | 946/946 (peak 360) · **77 模块**（含 `jws`/`jwa`/`lodash.isplainobject`），仅零代码重定向 `safe-buffer -> node:buffer`，0 泄漏 |
-| `zod`@4.6.7 | 内置 `compat/` · **PASS** | 16582 ms / 1369 KB | 267.1 / 15.8 ms | 158/158 (peak 120) · 内置无环 Zod v3/v4 校验引擎（`>=3.0.0 <5.0.0`，支持 ARC 与 `--no-arc`），提速 **16.9x**，0 泄漏 |
+| `zod`@4.6.7 | 零修改直编（`--no-builtin-compat`） · **PASS** | 69004 ms / 5637 KB | 224.1 / 49.7 ms | **v0.7 已从 `compat/` 剥离转纯原生 Zero-Shim**，96 模块零修改直编通过，0 泄漏 |
 | `marked`@18.4.5 | 零修改直编（`--no-builtin-compat`） · **PASS** | 9153 ms / 1137 KB | 109.0 / 21.9 ms | 108/108 (peak 78) · **v0.6 已从 `compat/` 剥离转纯原生 Zero-Shim**，提速 **5.0x**，0 泄漏 |
 | `dayjs`@1.11.23 | 零修改直编（`--no-builtin-compat`） · **PASS** | 5695 ms / 829 KB | 110.8 / 10.2 ms | 28/28 (peak 20) · **v0.6 已从 `compat/` 剥离转纯原生 Zero-Shim**，提速 **10.9x**，0 泄漏 |
 | `pathe`@2.0.3 | `jex.compat.json` · **PASS** | 2358 ms / 497 KB | 124.9 / 11.8 ms | 0/0 · 零代码重定向到原生 `node:path/posix`（更小更快） |
@@ -43,11 +43,10 @@
 | `commander`@15.1.0 | 零修改直编（`--no-builtin-compat`） · **PASS** | 8549 ms / 1068 KB | 111.9 / 12.7 ms | 86/86 (peak 49) · **v0.6 已从 `compat/` 剥离转纯原生 Zero-Shim**，0 泄漏 |
 | `chalk`@6.0.1 | 零修改直编（`--no-builtin-compat`） · **PASS** | 6078 ms / 745 KB | 214.3 / 13.4 ms | 234/234 (peak 136) · **v0.6 已从 `compat/` 剥离转纯原生 Zero-Shim**，0 泄漏 |
 | `dotenv`@18.0.10 | 零修改直编 · 编译通过 / 运行期受限 | 28983 ms / 1427 KB | 142.2 / 13.8 ms | - · 成环 X 光诊断：`cyclic reference: Array[0] -> Object.configDotenv -> Closure[5]` |
-| `zod`@4.6.7 | 零修改直编 · 编译通过 / 运行期受限 | 69004 ms / 5637 KB | 224.1 / 49.7 ms | - · **96 模块**全部编译通过，成环 X 光诊断：`Array[0] -> Closure[0] -> Closure[0] -> Closure[2]` |
 
 **阶段汇总（31 包矩阵）**：
-- **28/31** 主流 npm 包 **零修改直编（`--no-builtin-compat`）并原生运行 100% 通过**（v0.6 将 `fast-xml-parser@5.12.2`、`marked@18.4.5`、`dayjs@1.11.23`、`commander@15.1.0`、`chalk@6.0.1` 晋升为纯原生 Zero-Shim），全部 0 泄漏
-- **31/31（100%）** 主流 npm 包 **零错误通过前端与 Zig 原生机器码编译**，配合精简后的内置 `compat/` 注册表（仅 6 项）全部端到端原生运行通过且 0 泄漏（另含 `@koa/router@13.1.1` 100% 零修改原生通过）
+- **29/31** 主流 npm 包 **零修改直编（`--no-builtin-compat`）并原生运行 100% 通过**（v0.6 晋升 5 项，v0.7 再将 **`zod@4.6.7`** 晋升为纯原生 Zero-Shim），全部 0 泄漏
+- **31/31（100%）** 主流 npm 包 **零错误通过前端与 Zig 原生机器码编译**，配合精简后的内置 `compat/` 注册表（仅 **5 项**）全部端到端原生运行通过且 0 泄漏（另含 `@koa/router@13.1.1` 100% 零修改原生通过）
 
 ## 二、经典 Web 框架（含 Express 4/5、Koa 2/3 与 Fastify 4/5 多版本）端到端实测
 
@@ -92,8 +91,8 @@
 
 Jex 内置多版本社区兼容注册表（位于仓库 `compat/jex.compat.json`），默认作为低优先级回退层自动生效（用户无需任何配置即可直接 `jex build express-app.ts`，无论是 Express 4 还是 Express 5），使用 `--no-builtin-compat` 可禁用内置注册表，或在项目目录中提供自定义 `jex.compat.json` 覆盖内置规则（用户规则优先级始终高于内置规则）：
 
-- 内置覆盖清单（v0.6 已从 17 项精简至仅 **6 项**）：`express`（多版本有序规则数组：`^5.0.0` → `./express.ts`、`^4.0.0` → `./express-v4.ts`，均设 `exact: true` 保留真实内部子路径与中间件生态）、`koa`（多版本有序规则数组：`^3.0.0` → `./koa-v3.ts`、`^2.0.0` → `./koa-v2.ts`，支持真实 `@koa/router` 零修改直连）、`fastify`（`>=4.0.0 <6.0.0` → `./fastify.ts`，无环插件封装、7 阶段 Hooks、JSON Schema 校验与 `app.inject()`）、`depd`（`./depd.ts`，替代 V8 专属 `Error.prepareStackTrace` CallSite API）、`safe-buffer`（`exact: true` 零代码重定向至 `node:buffer`）、`zod`（`>=3.0.0 <5.0.0` → `./zod.ts`，无环不可变链校验器，支持 ARC 与 `--no-arc`）
-- v0.6 已剥离并晋升为 **100% `--no-builtin-compat` 纯原生 Zero-Shim** 的 **11 项**历史垫片：`commander@15.1.0`、`debug@4.4.3`、`ee-first@1.1.1`、`on-finished@2.4.2`、`proxy-addr@2.0.8`、`safer-buffer@2.1.2`、`chalk@6.0.1`、`dayjs@1.11.23`、`marked@18.4.5`、`fast-xml-parser@5.12.2`、`path-expression-matcher@1.6.2`
+- 内置覆盖清单（v0.7 已从 17 项 → v0.6 的 6 项 → 精简至仅 **5 项**）：`express`（多版本有序规则数组：`^5.0.0` → `./express.ts`、`^4.0.0` → `./express-v4.ts`，均设 `exact: true` 保留真实内部子路径与中间件生态）、`koa`（多版本有序规则数组：`^3.0.0` → `./koa-v3.ts`、`^2.0.0` → `./koa-v2.ts`，支持真实 `@koa/router` 零修改直连）、`fastify`（`>=4.0.0 <6.0.0` → `./fastify.ts`，无环插件封装、7 阶段 Hooks、JSON Schema 校验与 `app.inject()`）、`depd`（`./depd.ts`，替代 V8 专属 `Error.prepareStackTrace` CallSite API）、`safe-buffer`（`exact: true` 零代码重定向至 `node:buffer`）
+- v0.6–v0.7 已剥离并晋升为 **100% `--no-builtin-compat` 纯原生 Zero-Shim** 的 **12 项**历史垫片（v0.7 新增 `zod@4.6.7`）：`commander@15.1.0`、`debug@4.4.3`、`ee-first@1.1.1`、`on-finished@2.4.2`、`proxy-addr@2.0.8`、`safer-buffer@2.1.2`、`chalk@6.0.1`、`dayjs@1.11.23`、`marked@18.4.5`、`fast-xml-parser@5.12.2`、`path-expression-matcher@1.6.2`
 - 支持 `exact: true`（仅精确匹配包名而不吞噬子路径导入，如 `express/lib/router`）与 `originDir` 解析（内置补丁内导入的裸包名自动回溯至用户工程的 `node_modules/`）
 
 在项目目录创建 `jex.compat.json`，支持简洁字符串、单条结构化规则与 **有序多版本规则数组**（按顺序命中首条满足 `versions` 与 `platforms` 的规则，若已安装版本不满足任何规则则安全跳过而不误用其他大版本适配）：
@@ -233,4 +232,32 @@ WSL2 Linux x64 静态 `musl` ELF 实测：
 | `path-to-regexp@9.0.1` | Batch D | `--no-builtin-compat` | `0xf0b3a954` |
 | `ufo@1.6.4` | Batch D | `--no-builtin-compat` | `0xeac63e30` |
 
-> 汇总：截至目前全仓表格内通过 `jex build` 端到端验证的唯一 npm 包共 **85 个唯一包 / 87 个已验证版本组合**（其中 **78 个零修改原生直编 `--no-builtin-compat`**；另在正文注记零修改直通的 `@koa/router@13.1.1` 不计入表格唯一包数）
+## 十一、v0.7 新增 21 个零修改直编生态包（`--no-builtin-compat`）
+
+以下 **21 个**新增包（5 个新解锁包 + 16 个 `oss-v7` 新包）全部在 `--no-builtin-compat --memory-stats`（`live_bytes=0, created == destroyed`）与 `--fast` 双模式下 100% 通过，黄金哈希与 Node.js / Bun 逐字节一致：
+
+| 包名 / 版本 | 批次 | 模式 | 校验哈希 | 泄漏 |
+| --- | --- | --- | --- | --- |
+| `fast-deep-equal`@3.1.5 | v0.7 解锁 | `--no-builtin-compat` | `0x0ec8baf2` | `0B` |
+| `dequal`@2.0.3 | v0.7 解锁 | `--no-builtin-compat` | `0x070968c4` | `0B` |
+| `dset`@3.1.4 | v0.7 解锁 | `--no-builtin-compat` | `0x10aec11c` | `0B` |
+| `dlv`@1.1.3 | v0.7 解锁 | `--no-builtin-compat` | `0xc7073fe9` | `0B` |
+| `camelcase`@10.0.1 | v0.7 解锁 | `--no-builtin-compat` | `0x205c9ebc` | `0B` |
+| `methods`@2.0.0 | oss-v7 | `--no-builtin-compat` | `0xada094b4` | `0B` |
+| `merge-descriptors`@2.0.0 | oss-v7 | `--no-builtin-compat` | `0x7b3cad56` | `0B` |
+| `defu`@6.1.7 | oss-v7 | `--no-builtin-compat` | `0x876dca8d` | `0B` |
+| `scule`@1.3.0 | oss-v7 | `--no-builtin-compat` | `0xbd31189b` | `0B` |
+| `just-clone`@6.2.0 | oss-v7 | `--no-builtin-compat` | `0x2c1ebc08` | `0B` |
+| `dot-prop`@10.2.0 | oss-v7 | `--no-builtin-compat` | `0x271d4ba0` | `0B` |
+| `flat`@6.0.1 | oss-v7 | `--no-builtin-compat` | `0xb9382137` | `0B` |
+| `pretty-bytes`@7.2.0 | oss-v7 | `--no-builtin-compat` | `0x064d69f0` | `0B` |
+| `change-case`@5.4.4 | oss-v7 | `--no-builtin-compat` | `0x64314e76` | `0B` |
+| `base64-js`@1.5.1 | oss-v7 | `--no-builtin-compat` | `0x7543f3dc` | `0B` |
+| `ieee754`@1.2.1 | oss-v7 | `--no-builtin-compat` | `0x105aa51a` | `0B` |
+| `he`@2.0.0 | oss-v7 | `--no-builtin-compat` | `0xe9f8a613` | `0B` |
+| `smol-toml`@1.9.1 | oss-v7 | `--no-builtin-compat` | `0xaf8540cb` | `0B` |
+| `tiny-lru`@13.1.1 | oss-v7 | `--no-builtin-compat` | `0x0b3c953c` | `0B` |
+| `parse-ms`@5.0.0 | oss-v7 | `--no-builtin-compat` | `0xd472ec0b` | `0B` |
+| `rou3`@1.0.0 | oss-v7 | `--no-builtin-compat` | `0x24ab9bef` | `0B` |
+
+> 汇总：截至目前全仓表格内通过 `jex build` 端到端验证的唯一 npm 包共 **106 个唯一包 / 108 个已验证版本组合**（其中 **100 个零修改原生直编 `--no-builtin-compat`**；另在正文注记零修改直通的 `@koa/router@13.1.1` 不计入表格唯一包数）
