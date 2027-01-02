@@ -97,7 +97,7 @@ const CycleGcCleanup = struct {
     }
 };
 
-fn runCleanup() void {
+pub fn runCleanup() void {
     dropGlobals();
     inline for (.{
         .{ feat.proc_more, ProcessExtra39 },
@@ -167,7 +167,15 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var buf: [4096]u8 = undefined;
     var file = std.Io.File.Writer.init(.stdout(), global_io, &buf);
     output = &file.interface;
-    entry().drop();
+    if (comptime @hasDecl(@import("root"), "jex_rt_standalone")) {
+        const jex_entry = struct {
+            extern fn jex_user_entry() callconv(.c) u64;
+        };
+        const ev: V = .{ .bits = jex_entry.jex_user_entry() };
+        ev.drop();
+    } else {
+        entry().drop();
+    }
     if (comptime feat.async_rt)
         if (!process_exiting and pending == null) EventLoop.run() else {
             EventLoop.cleanup();

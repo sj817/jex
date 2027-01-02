@@ -43,6 +43,7 @@ import {
 import { prepareFnObjBuild } from './src/compiler/backend/fn-obj-build.ts'
 import { ensureNativeDeps } from './src/compiler/backend/native-deps.ts'
 import { prepareRegexObjBuild, splitRegexAotUnit } from './src/compiler/backend/regex-obj-build.ts'
+import { prepareRtObjBuild } from './src/compiler/backend/rt-obj-build.ts'
 import { type ResolvedTarget, resolveTarget } from './src/compiler/backend/targets.ts'
 import { compactGeneratedZig } from './src/compiler/backend/zig-compact.ts'
 import { lower } from './src/compiler/frontend/frontend.ts'
@@ -231,25 +232,13 @@ async function buildNativeOutput(opts: {
   fast: boolean
   stats: boolean
   noCache: boolean
+  noArc: boolean
   fnShards: boolean
   embedSpecs: string[]
   includeCSources: string[]
 }): Promise<string> {
-  const {
-    work,
-    zig,
-    native,
-    dst,
-    target,
-    features,
-    dev,
-    fast,
-    stats,
-    noCache,
-    fnShards,
-    embedSpecs,
-    includeCSources,
-  } = opts
+  const { work, zig, native, dst, target, features, dev, fast, stats } = opts
+  const { noCache, fnShards, embedSpecs, includeCSources } = opts
   const depLink = await ensureNativeDeps(cache, tmp, features, target)
   const cFfi = compileCIncludeObjects({ cacheDir: cache, target, sources: includeCSources })
   const embedManifest = buildEmbedManifest(embedSpecs)
@@ -341,13 +330,31 @@ async function buildNativeOutput(opts: {
           noCache,
         })
       : { mainInput, fnObjs: [] as string[], binStatusSuffix: '' }
-  const allStatusSuffix = `${binStatusSuffix}${fnBuild.binStatusSuffix}`
+  const rtIn = {
+    rootDir: root,
+    work,
+    cache,
+    localCache,
+    rawZig: compacted,
+    target,
+    zigVersion: zigVer,
+    optMode,
+    mcpu,
+    useArc: !opts.noArc,
+    reportMemory: stats,
+    features: features ?? {},
+    noCache,
+  }
+  const rtBuild =
+    fnShards && !selfHosted && fnBuild.fnObjs.length > 0 ? await prepareRtObjBuild(rtIn) : null
+  const rtObjs = rtBuild ? [rtBuild.rtObj] : []
+  const allStatusSuffix = `${binStatusSuffix}${rtBuild?.statusSuffix ?? ''}${fnBuild.binStatusSuffix}`
   zigBuildExe(
     fnBuild.mainInput,
     native,
     target,
     optMode,
-    [...reObjs, ...fnBuild.fnObjs, ...extraDepLibs],
+    [...reObjs, ...rtObjs, ...fnBuild.fnObjs, ...extraDepLibs],
     extraLinkFlags,
     localCache,
     strip,
@@ -376,21 +383,9 @@ async function main([cmd, file, ...options]: string[]) {
   if (cmd === 'clean' && file === undefined) {
     return clean()
   }
-  const {
-    noArc,
-    strictAcyclic,
-    stats,
-    fast,
-    dev,
-    noCache,
-    fnShards,
-    fnShardsFlag,
-    builtinCompat,
-    targetSpec,
-    embedSpecs,
-    includeCSources,
-    rest,
-  } = parseCliOptions(options)
+  const cli = parseCliOptions(options)
+  const { noArc, strictAcyclic, stats, fast, dev, noCache, fnShards, fnShardsFlag } = cli
+  const { builtinCompat, targetSpec, embedSpecs, includeCSources, rest } = cli
   const target = resolveTarget(targetSpec)
   if (cmd === 'run' && !target.isNative) {
     throw Error(
@@ -475,6 +470,7 @@ async function main([cmd, file, ...options]: string[]) {
         fast,
         stats,
         noCache,
+        noArc,
         fnShards,
         embedSpecs,
         includeCSources,

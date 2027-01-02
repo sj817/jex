@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { availableParallelism } from 'node:os'
+import { availableParallelism, constants as osConstants, setPriority } from 'node:os'
 import { basename, join } from 'node:path'
 import {
   computeObjectCacheKey,
@@ -14,7 +14,7 @@ import {
 import { type FnShardUnit, splitFnSectionIntoShards } from './fn-obj-shards.ts'
 import type { ResolvedTarget } from './targets.ts'
 
-export const MAX_FN_SHARD_CONCURRENCY = 8
+export const MAX_FN_SHARD_CONCURRENCY = 3
 
 export type FnObjBuildInput = {
   work: string
@@ -44,6 +44,13 @@ export type FnObjBuildResult = {
 function runAsync(exe: string, args: string[], env?: NodeJS.ProcessEnv): Promise<void> {
   return new Promise((resolve, reject) => {
     const p = spawn(exe, args, { stdio: 'inherit', windowsHide: true, env })
+    if (process.platform === 'win32' && p.pid !== undefined) {
+      try {
+        setPriority(p.pid, osConstants.priority.PRIORITY_BELOW_NORMAL)
+      } catch {
+        // Ignore priority adjustment failures.
+      }
+    }
     p.on('error', reject)
     p.on('close', (code, signal) => {
       if (code === 0) {

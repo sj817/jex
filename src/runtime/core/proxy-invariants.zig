@@ -122,7 +122,20 @@ pub const ProxyInvariants = struct {
 
         if (c.class_id) |cid| {
             const tid: ?usize = if (c.is_class) Class.table[cid].parent else cid;
-            if (comptime globals.len > 0) {
+            if (comptime @hasDecl(@import("root"), "jex_rt_standalone")) {
+                const g_sa = struct {
+                    extern var jex_globals_ptr: ?*anyopaque;
+                    extern var jex_globals_len: usize;
+                };
+                if (g_sa.jex_globals_len > 0) {
+                    if (tid) |gid| {
+                        if (gid < g_sa.jex_globals_len) {
+                            const slots: [*]?V = @ptrCast(@alignCast(g_sa.jex_globals_ptr.?));
+                            if (slots[gid]) |gv| return !proto_v.same(gv);
+                        }
+                    }
+                }
+            } else if (comptime globals.len > 0) {
                 if (tid) |gid| {
                     if (gid < globals.len) {
                         if (globals[gid]) |gv| return !proto_v.same(gv);
@@ -284,7 +297,13 @@ pub const ProxyInvariants = struct {
             var cursor: ?usize = cid;
             while (cursor) |id| : (cursor = Class.table[id].parent) {
                 if (c.is_class and id != cid) {
-                    if (comptime globals.len > 0) {
+                    const has_g = if (comptime @hasDecl(@import("root"), "jex_rt_standalone"))
+                        struct {
+                            extern var jex_globals_len: usize;
+                        }.jex_globals_len > 0
+                    else
+                        globals.len > 0;
+                    if (has_g) {
                         if (globalSlot(id).asCol().lookup(trap_name)) |slot| {
                             return slot.read();
                         }

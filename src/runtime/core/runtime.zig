@@ -21,7 +21,24 @@ const str = _zls.str;
 // @jex-zls:end
 pub const std = @import("std");
 
+const _jex_sa_globals = struct {
+    extern var jex_globals_ptr: ?*anyopaque;
+    extern var jex_globals_len: usize;
+    extern fn jex_init_lazy_global(idx: usize) callconv(.c) u64;
+};
+
 pub fn globalSlot(i: usize) *V {
+    if (comptime @hasDecl(@import("root"), "jex_rt_standalone")) {
+        if (_jex_sa_globals.jex_globals_len == 0) unreachable;
+        const slots: [*]?V = @ptrCast(@alignCast(_jex_sa_globals.jex_globals_ptr.?));
+        if (slots[i]) |*v| return v;
+        const lazy_bits = _jex_sa_globals.jex_init_lazy_global(i);
+        if (lazy_bits != V.BITS_UNDEF) {
+            slots[i] = .{ .bits = lazy_bits };
+            return &slots[i].?;
+        }
+        fail("module variable used before initialization");
+    }
     if (globals.len == 0) unreachable;
     if (globals[i]) |*v| return v;
     if (comptime @hasDecl(@This(), "initLazyGlobal")) {
@@ -33,6 +50,14 @@ pub fn globalSlot(i: usize) *V {
 }
 
 pub fn dropGlobals() void {
+    if (comptime @hasDecl(@import("root"), "jex_rt_standalone")) {
+        if (_jex_sa_globals.jex_globals_len == 0) return;
+        const slots: [*]?V = @ptrCast(@alignCast(_jex_sa_globals.jex_globals_ptr.?));
+        for (slots[0.._jex_sa_globals.jex_globals_len]) |slot| {
+            if (slot) |v| v.drop();
+        }
+        return;
+    }
     for (globals) |slot| if (slot) |v| v.drop();
 }
 

@@ -53,7 +53,19 @@ pub const CallStack = struct {
         return @intFromFloat(@floor(limit));
     }
 
+    const _jex_sa_meta = struct {
+        extern var jex_fn_meta_ptr: ?*const anyopaque;
+        extern var jex_fn_meta_len: usize;
+    };
+
     fn metaAt(id: usize) Meta {
+        if (comptime @hasDecl(@import("root"), "jex_rt_standalone")) {
+            if (id < _jex_sa_meta.jex_fn_meta_len) {
+                const ptr: [*]const Meta = @ptrCast(@alignCast(_jex_sa_meta.jex_fn_meta_ptr.?));
+                return ptr[id];
+            }
+            return .{ .name = "", .file = "<native>", .line = 1 };
+        }
         if (id < fn_meta.len) {
             return fn_meta[id];
         }

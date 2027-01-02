@@ -90,9 +90,7 @@ export function computeBinaryCacheKey(input: BuildCacheKeyInput): string {
   return h.digest('hex')
 }
 
-export function getBinaryCachePath(cacheDir: string, key: string, suffix: string): string {
-  return join(cacheDir, 'bin', `${key}${suffix}`)
-}
+export const getBinaryCachePath = (c: string, k: string, s: string) => join(c, 'bin', `${k}${s}`)
 
 export type ObjectCacheKeyInput = {
   target: string
@@ -108,6 +106,9 @@ export function computeObjectCacheKey(input: ObjectCacheKeyInput): string {
   const h = createHash('sha256')
   h.update(`jex-obj-v1\0target:${input.target}\0host:${process.platform}-${process.arch}\0`)
   h.update(`zig:${input.zigVersion}\0opt:${input.optMode}\0`)
+  if (input.kind || input.abiHash) {
+    h.update(`kind:${input.kind ?? ''}\0abi:${input.abiHash ?? ''}\0`)
+  }
   if (input.mcpu) {
     h.update(`mcpu:${input.mcpu}\0`)
   }
@@ -127,9 +128,11 @@ export function getObjectCachePath(
   return join(dir, `${prefix}${key}${ext}`)
 }
 
-export function getFnObjectCachePath(cacheDir: string, key: string, ext: string): string {
-  return getObjectCachePath(cacheDir, key, ext, 'fn-')
-}
+export const getFnObjectCachePath = (c: string, k: string, e: string) =>
+  getObjectCachePath(c, k, e, 'fn-')
+
+export const getRtObjectCachePath = (c: string, k: string, e: string) =>
+  getObjectCachePath(c, k, e, 'rt-')
 
 export function getZigLocalCacheDir(cacheDir: string): string {
   const dir = join(cacheDir, 'zig-local')
@@ -359,9 +362,8 @@ export function pruneBinaryCache(
   return removed
 }
 
-export function writeCompactZig(zigPath: string, compacted: string): void {
+export const writeCompactZig = (zigPath: string, compacted: string) =>
   writeFileIfChanged(zigPath, compacted)
-}
 export function pruneGeneratorCache(
   cacheDir: string,
   keep: number = DEFAULT_MAX_GEN_CACHE_ENTRIES,
