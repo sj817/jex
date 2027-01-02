@@ -21,6 +21,7 @@ export type ZigOptMode = 'ReleaseSmall' | 'ReleaseFast' | 'Debug'
 export const DEFAULT_MAX_BIN_CACHE_ENTRIES = 512
 export const DEFAULT_MAX_GEN_CACHE_ENTRIES = 8
 export const DEFAULT_MAX_STAGE_SLOTS = 24
+export const DEFAULT_MAX_FE_CACHE_ENTRIES = 4096
 const STALE_SLOT_LOCK_MS = 5 * 60 * 1000
 
 let cachedZigVersion: string | undefined
@@ -390,6 +391,92 @@ export function pruneGeneratorCache(
         removed++
       } catch {}
     }
+  }
+  return removed
+}
+
+const FE_PRUNE_INTERVAL = 128
+let feWriteCount = 0
+
+export function getFeCachePath(cacheDir: string, key: string): string {
+  const dir = join(cacheDir, 'fe')
+  mkdirSync(dir, { recursive: true })
+  const safe = /^[0-9a-f]{64}$/.test(key) ? key : createHash('sha256').update(key).digest('hex')
+  return join(dir, `${safe}.json`)
+}
+
+function defaultFeCacheDir(): string {
+  return join(process.cwd(), '.jex', 'cache')
+}
+
+export function readFeTransformCache(
+  key: string,
+  cacheDir: string = defaultFeCacheDir(),
+): string | null {
+  const filePath = getFeCachePath(cacheDir, key)
+  if (!existsSync(filePath)) {
+    return null
+  }
+  try {
+    const data = readFileSync(filePath, 'utf8')
+    touchCacheEntry(filePath)
+    return data
+  } catch {
+    return null
+  }
+}
+
+export function writeFeTransformCache(
+  key: string,
+  json: string,
+  cacheDir: string = defaultFeCacheDir(),
+): void {
+  const filePath = getFeCachePath(cacheDir, key)
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+  try {
+    writeFileSync(tmpPath, json, 'utf8')
+    renameSync(tmpPath, filePath)
+  } catch {
+    try {
+      rmSync(tmpPath, { force: true })
+    } catch {}
+    writeFileSync(filePath, json, 'utf8')
+  }
+  feWriteCount++
+  if (feWriteCount % FE_PRUNE_INTERVAL === 0) {
+    pruneFeTransformCache(cacheDir)
+  }
+}
+
+export function pruneFeTransformCache(
+  cacheDir: string,
+  maxEntries: number = DEFAULT_MAX_FE_CACHE_ENTRIES,
+): number {
+  const feDir = join(cacheDir, 'fe')
+  if (!existsSync(feDir)) {
+    return 0
+  }
+  const entries: { full: string; mtimeMs: number }[] = []
+  for (const item of readdirSync(feDir, { withFileTypes: true })) {
+    if (!item.isFile() || !/^[0-9a-f]{64}.json$/.test(item.name)) {
+      continue
+    }
+    const full = join(feDir, item.name)
+    try {
+      entries.push({ full, mtimeMs: statSync(full).mtimeMs })
+    } catch {}
+  }
+  if (entries.length <= maxEntries) {
+    return 0
+  }
+  entries.sort((a, b) => a.mtimeMs - b.mtimeMs)
+  const excess = entries.length - maxEntries
+  let removed = 0
+  for (let i = 0; i < excess; i++) {
+    try {
+      unlinkSync(entries[i].full)
+      removed++
+    } catch {}
   }
   return removed
 }

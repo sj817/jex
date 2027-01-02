@@ -21,6 +21,7 @@ pub fn build(b: *std.Build) void {
         .name = "jex-codegen",
         .root_module = codegen_mod,
     });
+    b.installArtifact(codegen_exe);
 
     const zls_hub_mod = b.createModule(.{
         .root_source_file = b.path("src/runtime/rt-zls-hub.zig"),

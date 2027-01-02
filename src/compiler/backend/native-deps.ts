@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   copyFileSync,
   existsSync,
@@ -9,11 +9,13 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { RuntimeFeatures } from '../frontend/features.ts'
+import { extractArchive, verifyArchiveMagic } from './native-deps-zip.ts'
 import type { ResolvedTarget } from './targets.ts'
 
 export type NativeDepId = 'sqlite' | 'brotli' | 'mbedtls' | 'nghttp2'
@@ -93,13 +95,68 @@ function sleepMs(ms: number) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
+const STALE_LOCK_MS = 10 * 60 * 1000
+const FETCH_TIMEOUT_MS = 30_000
+const FETCH_RETRY_DELAYS_MS = [500, 1000, 2000, 4000]
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false
+  }
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+function tryReclaimStaleLock(lockDir: string): boolean {
+  const ownerPath = join(lockDir, 'owner.json')
+  try {
+    if (existsSync(ownerPath)) {
+      const parsed = JSON.parse(readFileSync(ownerPath, 'utf8')) as {
+        pid?: number
+        startedAt?: number
+      }
+      const age = Date.now() - (parsed.startedAt ?? 0)
+      if (typeof parsed.pid === 'number' && !isPidAlive(parsed.pid)) {
+        rmSync(lockDir, { recursive: true, force: true })
+        return true
+      }
+      if (age > STALE_LOCK_MS) {
+        rmSync(lockDir, { recursive: true, force: true })
+        return true
+      }
+      return false
+    }
+    const st = statSync(lockDir)
+    if (Date.now() - st.mtimeMs > STALE_LOCK_MS) {
+      rmSync(lockDir, { recursive: true, force: true })
+      return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
 function acquireLock(lockDir: string) {
   const deadline = Date.now() + 180_000
+  const ownerPayload = JSON.stringify({ pid: process.pid, startedAt: Date.now() })
   while (true) {
     try {
       mkdirSync(lockDir)
+      try {
+        writeFileSync(join(lockDir, 'owner.json'), ownerPayload)
+      } catch {
+        // Best-effort owner metadata.
+      }
       return
     } catch {
+      if (tryReclaimStaleLock(lockDir)) {
+        continue
+      }
       if (Date.now() > deadline) {
         throw Error(`timed out waiting for native dep lock: ${lockDir}`)
       }
@@ -108,15 +165,65 @@ function acquireLock(lockDir: string) {
   }
 }
 
-function verifySha256(filePath: string, expected: string): boolean {
-  const actual = createHash('sha256').update(readFileSync(filePath)).digest('hex')
-  return actual === expected
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599)
+}
+
+async function fetchArchiveBuffer(spec: DepSpec): Promise<Buffer> {
+  const maxAttempts = FETCH_RETRY_DELAYS_MS.length + 1
+  let lastError: unknown = null
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let statusError: { err: Error; retryable: boolean } | null = null
+    try {
+      const res = await fetch(spec.url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+      if (!res.ok) {
+        statusError = {
+          err: Error(`failed to download ${spec.url}: HTTP ${res.status}`),
+          retryable: isRetryableHttpStatus(res.status),
+        }
+      } else {
+        return Buffer.from(await res.arrayBuffer())
+      }
+    } catch (err) {
+      lastError = err
+      if (attempt >= FETCH_RETRY_DELAYS_MS.length) {
+        throw err
+      }
+      sleepMs(FETCH_RETRY_DELAYS_MS[attempt])
+      continue
+    }
+    if (!statusError.retryable || attempt >= FETCH_RETRY_DELAYS_MS.length) {
+      throw statusError.err
+    }
+    lastError = statusError.err
+    sleepMs(FETCH_RETRY_DELAYS_MS[attempt])
+  }
+  throw lastError instanceof Error ? lastError : Error(`failed to download ${spec.url}`)
+}
+
+function verifyArchiveBuffer(
+  archiveName: string,
+  buf: Buffer,
+  expectedSha256: string,
+): string | null {
+  if (!verifyArchiveMagic(archiveName, buf)) {
+    return `invalid archive magic header for ${archiveName}`
+  }
+  const actual = createHash('sha256').update(buf).digest('hex')
+  if (actual !== expectedSha256) {
+    return `SHA-256 mismatch for ${archiveName}: expected ${expectedSha256}, got ${actual}`
+  }
+  return null
+}
+
+function verifyArchiveFile(filePath: string, archiveName: string, expectedSha256: string): boolean {
+  return verifyArchiveBuffer(archiveName, readFileSync(filePath), expectedSha256) === null
 }
 
 async function ensureArchive(archivesDir: string, spec: DepSpec): Promise<string> {
   mkdirSync(archivesDir, { recursive: true })
   const dst = join(archivesDir, spec.archive)
-  if (existsSync(dst) && verifySha256(dst, spec.sha256)) {
+  if (existsSync(dst) && verifyArchiveFile(dst, spec.archive, spec.sha256)) {
     return dst
   }
 
@@ -126,30 +233,30 @@ async function ensureArchive(archivesDir: string, spec: DepSpec): Promise<string
     if (!existsSync(src)) {
       throw Error(`offline native dep missing: ${src}`)
     }
-    if (!verifySha256(src, spec.sha256)) {
-      throw Error(`SHA-256 mismatch for ${src}`)
+    const err = verifyArchiveBuffer(spec.archive, readFileSync(src), spec.sha256)
+    if (err !== null) {
+      throw Error(`offline ${err} (${src})`)
     }
     copyFileSync(src, dst)
     return dst
   }
 
-  const res = await fetch(spec.url)
-  if (!res.ok) {
-    throw Error(`failed to download ${spec.url}: HTTP ${res.status}`)
+  const buf = await fetchArchiveBuffer(spec)
+  const checkErr = verifyArchiveBuffer(spec.archive, buf, spec.sha256)
+  if (checkErr !== null) {
+    throw Error(checkErr)
   }
-  const buf = Buffer.from(await res.arrayBuffer())
-  const actual = createHash('sha256').update(buf).digest('hex')
-  if (actual !== spec.sha256) {
-    throw Error(`SHA-256 mismatch for ${spec.archive}: expected ${spec.sha256}, got ${actual}`)
-  }
-  const staged = `${dst}.${process.pid}.tmp`
-  writeFileSync(staged, buf)
+  const staged = `${dst}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   try {
-    renameSync(staged, dst)
-  } catch {
-    if (!existsSync(dst)) {
-      copyFileSync(staged, dst)
+    writeFileSync(staged, buf)
+    try {
+      renameSync(staged, dst)
+    } catch {
+      if (!existsSync(dst)) {
+        copyFileSync(staged, dst)
+      }
     }
+  } finally {
     rmSync(staged, { force: true })
   }
   return dst
@@ -285,9 +392,7 @@ async function ensureSingleDep(
       const objDir = join(work, 'obj')
       mkdirSync(extractDir, { recursive: true })
       mkdirSync(objDir, { recursive: true })
-      const winTar = join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'tar.exe')
-      const tarBin = process.platform === 'win32' && existsSync(winTar) ? winTar : 'tar'
-      runTool(tarBin, ['-xf', archivePath, '-C', extractDir])
+      extractArchive(archivePath, extractDir)
       const srcRoot = findExtractedRoot(extractDir)
       const includes = spec.includeDirs.map((d) => `-I${join(srcRoot, d)}`)
       const sources = collectSources(srcRoot, spec)

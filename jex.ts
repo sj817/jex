@@ -146,6 +146,14 @@ function zigBuildExe(
 }
 
 function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean } {
+  const envGen = process.env.JEX_GEN_PATH
+  if (envGen && existsSync(envGen)) {
+    return { compiler: envGen, hit: true }
+  }
+  const prebuiltGen = join(root, 'bin', `jex-gen${hostSuffix}`)
+  if (existsSync(prebuiltGen)) {
+    return { compiler: prebuiltGen, hit: true }
+  }
   const srcDir = join(root, 'src')
   const src = join(srcDir, 'compiler', 'backend', 'codegen.zig')
   const hasher = createHash('sha256').update(process.platform + process.arch)
@@ -263,7 +271,7 @@ async function buildNativeOutput(opts: {
   const localCache = getZigLocalCacheDir(cache)
   writeFileIfChanged(compactZigPath, compacted)
 
-  const { mainInput, reObj, binStatusSuffix } = compactedRe
+  const reBuild = compactedRe
     ? await prepareRegexObjBuild({
         work,
         cache,
@@ -277,12 +285,15 @@ async function buildNativeOutput(opts: {
         noCache,
       })
     : { mainInput: compactZigPath, reObj: [] as string[], binStatusSuffix: '' }
+  const { mainInput, binStatusSuffix } = reBuild
+  const shardedReObjs = (reBuild as { objPaths?: string[] }).objPaths
+  const reObjs = shardedReObjs && shardedReObjs.length > 0 ? shardedReObjs : reBuild.reObj
   zigBuildExe(
     mainInput,
     native,
     target,
     optMode,
-    [...reObj, ...depLink.libs],
+    [...reObjs, ...depLink.libs],
     depLink.linkFlags,
     localCache,
     strip,

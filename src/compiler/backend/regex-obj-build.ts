@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { basename, join } from 'node:path'
 import {
   computeObjectCacheKey,
@@ -10,9 +11,11 @@ import {
   writeFileIfChanged,
   type ZigOptMode,
 } from './build-cache.ts'
+import { type RegexShardUnit, splitCompactedRegexIntoShards } from './regex-obj-shards.ts'
 import type { ResolvedTarget } from './targets.ts'
 
 export const DEFAULT_REGEX_AOT_SPLIT_BYTES = 32768
+export const MAX_REGEX_SHARD_CONCURRENCY = 8
 
 export type SplitRegexAotResult = { mainZig: string; regexZig: string }
 
@@ -84,6 +87,23 @@ function runAsync(exe: string, args: string[], env?: NodeJS.ProcessEnv): Promise
     })
   })
 }
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  const workers = Math.max(1, Math.min(limit, items.length))
+  let next = 0
+  const runWorker = async () => {
+    while (next < items.length) {
+      const idx = next++
+      await fn(items[idx], idx)
+    }
+  }
+  await Promise.all(Array.from({ length: workers }, () => runWorker()))
+}
+
 export function splitRegexAotUnit(
   rawZig: string,
   minBytes = DEFAULT_REGEX_AOT_SPLIT_BYTES,
@@ -186,38 +206,12 @@ export function splitRegexAotUnit(
   }
 }
 
-export async function prepareRegexObjBuild(
+async function compileRegexUnits(
+  units: RegexShardUnit[],
   input: RegexObjBuildInput,
-): Promise<RegexObjBuildResult> {
-  const {
-    work,
-    cache,
-    localCache,
-    compactZigPath,
-    compactedRe,
-    target,
-    zigVersion,
-    optMode,
-    mcpu,
-    noCache,
-  } = input
-  const ext = target.os === 'windows' ? '.obj' : '.o'
-  const objKey = computeObjectCacheKey({
-    target: target.triple,
-    zigVersion,
-    optMode,
-    mcpu,
-    zigSource: compactedRe,
-  })
-  const cachedObj = getObjectCachePath(cache, objKey, ext)
-  if (!noCache && existsSync(cachedObj)) {
-    touchCacheEntry(cachedObj)
-    return { mainInput: compactZigPath, reObj: [cachedObj], binStatusSuffix: ' (re obj hit)' }
-  }
-
-  const rePath = join(work, 'regex_aot.zig')
-  const reObjPath = join(work, `regex_aot${ext}`)
-  writeFileIfChanged(rePath, compactedRe)
+  ext: string,
+): Promise<{ objPaths: string[]; hits: number; built: number }> {
+  const { work, cache, localCache, target, zigVersion, optMode, mcpu, noCache } = input
   const objFlags = [...(target.isNative ? [] : ['-target', target.triple]), '-O', optMode]
   if (mcpu) {
     objFlags.push(`-mcpu=${mcpu}`)
@@ -227,9 +221,60 @@ export async function prepareRegexObjBuild(
     ZIG_LOCAL_CACHE_DIR: localCache,
     ZIG_GLOBAL_CACHE_DIR: getZigGlobalCacheDir(cache),
   }
-  await runAsync('zig', ['build-obj', rePath, ...objFlags, `-femit-bin=${reObjPath}`], objEnv)
-  if (!noCache) {
-    storeBinaryInCache(reObjPath, cachedObj)
+  const objPaths = new Array<string>(units.length)
+  const pending: { index: number; unit: RegexShardUnit; cachedObj: string }[] = []
+  let hits = 0
+
+  for (let i = 0; i < units.length; i++) {
+    const unit = units[i]
+    const objKey = computeObjectCacheKey({
+      target: target.triple,
+      zigVersion,
+      optMode,
+      mcpu,
+      zigSource: unit.source,
+    })
+    const cachedObj = getObjectCachePath(cache, objKey, ext)
+    if (!noCache && existsSync(cachedObj)) {
+      touchCacheEntry(cachedObj)
+      objPaths[i] = cachedObj
+      hits++
+    } else {
+      pending.push({ index: i, unit, cachedObj })
+    }
   }
-  return { mainInput: compactZigPath, reObj: [reObjPath], binStatusSuffix: ' (re obj built)' }
+
+  const concurrency = Math.min(availableParallelism(), MAX_REGEX_SHARD_CONCURRENCY)
+  await runWithConcurrency(pending, concurrency, async ({ index, unit, cachedObj }) => {
+    const srcPath = join(work, `${unit.name}.zig`)
+    const objPath = join(work, `${unit.name}${ext}`)
+    writeFileIfChanged(srcPath, unit.source)
+    await runAsync('zig', ['build-obj', srcPath, ...objFlags, `-femit-bin=${objPath}`], objEnv)
+    if (!noCache) {
+      storeBinaryInCache(objPath, cachedObj)
+    }
+    objPaths[index] = objPath
+  })
+
+  return { objPaths, hits, built: pending.length }
+}
+
+export async function prepareRegexObjBuild(
+  input: RegexObjBuildInput,
+): Promise<RegexObjBuildResult> {
+  const { compactZigPath, compactedRe, target } = input
+  const ext = target.os === 'windows' ? '.obj' : '.o'
+  const shards = splitCompactedRegexIntoShards(compactedRe)
+  const units: RegexShardUnit[] = shards ?? [{ name: 'regex_aot', source: compactedRe }]
+  const { objPaths, hits, built } = await compileRegexUnits(units, input, ext)
+
+  if (units.length === 1) {
+    const suffix = hits === 1 ? ' (re obj hit)' : ' (re obj built)'
+    return { mainInput: compactZigPath, reObj: objPaths, binStatusSuffix: suffix }
+  }
+  return {
+    mainInput: compactZigPath,
+    reObj: objPaths,
+    binStatusSuffix: ` (re shards: ${hits} hit, ${built} built)`,
+  }
 }

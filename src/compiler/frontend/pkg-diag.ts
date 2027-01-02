@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { readPackageJson } from './pkg-json-cache.ts'
 
 export type PackageInfo = {
   readonly name: string
@@ -44,23 +45,16 @@ function extractEntries(parsed: Record<string, unknown>): string[] {
 }
 
 function readPackageInfo(pkgJsonPath: string): PackageInfo | null {
-  try {
-    if (!existsSync(pkgJsonPath) || !statSync(pkgJsonPath).isFile()) {
-      return null
-    }
-    const parsed: unknown = JSON.parse(readFileSync(pkgJsonPath, 'utf8'))
-    if (!isRecord(parsed) || typeof parsed.name !== 'string' || !parsed.name) {
-      return null
-    }
-    const version = typeof parsed.version === 'string' && parsed.version ? parsed.version : '0.0.0'
-    return {
-      name: parsed.name,
-      version,
-      root: dirname(pkgJsonPath),
-      entries: extractEntries(parsed),
-    }
-  } catch {
+  const parsed = readPackageJson(pkgJsonPath)
+  if (!parsed || typeof parsed.name !== 'string' || !parsed.name) {
     return null
+  }
+  const version = typeof parsed.version === 'string' && parsed.version ? parsed.version : '0.0.0'
+  return {
+    name: parsed.name,
+    version,
+    root: dirname(pkgJsonPath),
+    entries: extractEntries(parsed),
   }
 }
 

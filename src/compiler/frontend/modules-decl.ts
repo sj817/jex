@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type {
   ExportDefaultDeclaration,
@@ -87,12 +89,26 @@ function resolveWith(resolver: LinkerState['resolver'], rec: ResolveCtx, spec: s
 }
 
 export function resolveSpec(state: LinkerState, rec: ResolveCtx, spec: string) {
-  const esm = resolveWith(state.resolver, rec, spec)
-  if (esm.path || esm.builtin) {
-    return esm
+  const originDir = rec.originDir && isBareSpecifier(spec) ? rec.originDir : dirname(rec.file)
+  const cacheKey = `${originDir}\0${rec.pkgDir ?? ''}\0${spec}`
+  let cache = state.resolveCache
+  if (!cache) {
+    cache = new Map()
+    state.resolveCache = cache
   }
-  const cjs = resolveWith(state.cjsResolver, rec, spec)
-  return cjs.path || cjs.builtin ? cjs : esm
+  const hit = cache.get(cacheKey)
+  if (hit !== undefined) {
+    return hit
+  }
+  let out = resolveWith(state.resolver, rec, spec)
+  if (!out.path && !out.builtin) {
+    const cjs = resolveWith(state.cjsResolver, rec, spec)
+    if (cjs.path || cjs.builtin) {
+      out = cjs
+    }
+  }
+  cache.set(cacheKey, out)
+  return out
 }
 
 export function probeInstalledPackage(state: LinkerState, rec: ResolveCtx, spec: string) {
@@ -101,8 +117,70 @@ export function probeInstalledPackage(state: LinkerState, rec: ResolveCtx, spec:
   }
   const res = resolveSpec(state, rec, spec)
   return res.path
-    ? { version: findNodeModulesPackage(res.path)?.version ?? null, dir: dirname(res.path) }
+    ? {
+        version: findNodeModulesPackage(res.path)?.version ?? null,
+        dir: dirname(res.path),
+        resolved: res,
+      }
     : null
+}
+
+const FE_CACHE_DIR = resolve(import.meta.dirname, '..', '..', '..', '.jex', 'cache', 'fe')
+const FE_CACHE_VERSION = 'v6-fe-1'
+
+export type FeTransformCacheEntry = { code: string; cjsExports?: string[]; transformed: boolean }
+
+export function computeFeCachePath(file: string, flags: string): string | null {
+  try {
+    const st = statSync(file)
+    if (!st.isFile()) {
+      return null
+    }
+    const raw = [FE_CACHE_VERSION, file, st.mtimeMs, st.size, flags].join('\0')
+    return join(FE_CACHE_DIR, `${createHash('sha256').update(raw).digest('hex')}.json`)
+  } catch {
+    return null
+  }
+}
+
+export function readFeCache(cachePath: string | null): FeTransformCacheEntry | null {
+  if (!cachePath || !existsSync(cachePath)) {
+    return null
+  }
+  try {
+    const p: unknown = JSON.parse(readFileSync(cachePath, 'utf8'))
+    if (
+      p !== null &&
+      typeof p === 'object' &&
+      'code' in p &&
+      typeof p.code === 'string' &&
+      'transformed' in p &&
+      typeof p.transformed === 'boolean'
+    ) {
+      const cjsExports =
+        'cjsExports' in p && Array.isArray(p.cjsExports)
+          ? p.cjsExports.filter((x): x is string => typeof x === 'string')
+          : undefined
+      return { code: p.code, cjsExports, transformed: p.transformed }
+    }
+  } catch {
+    // Ignore corrupt cache entries and recompute.
+  }
+  return null
+}
+
+export function writeFeCache(cachePath: string | null, entry: FeTransformCacheEntry): void {
+  if (!cachePath) {
+    return
+  }
+  try {
+    mkdirSync(FE_CACHE_DIR, { recursive: true })
+    const tmp = `${cachePath}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(entry), 'utf8')
+    renameSync(tmp, cachePath)
+  } catch {
+    // Best-effort cache persistence.
+  }
 }
 
 export function createRecord(
@@ -359,15 +437,15 @@ export function makeCanResolve(
 ) {
   const ctx: ResolveCtx = { file, originDir, pkgDir }
   return (spec: string) => {
-    const ver = state.compat ? (probeInstalledPackage(state, ctx, spec)?.version ?? null) : null
-    const eff = resolveEffectiveCompat(state, spec, ver).target ?? spec
+    const installed = state.compat ? probeInstalledPackage(state, ctx, spec) : null
+    const eff = resolveEffectiveCompat(state, spec, installed?.version ?? null).target ?? spec
     if (resolveBuiltinModule(eff)) {
       return true
     }
     if (isBuiltinSpecifier(eff)) {
       return false
     }
-    const r = resolveSpec(state, ctx, eff)
+    const r = installed && eff === spec ? installed.resolved : resolveSpec(state, ctx, eff)
     return Boolean(r.path && !r.builtin)
   }
 }

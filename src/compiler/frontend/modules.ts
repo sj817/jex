@@ -16,6 +16,7 @@ import { detectCommonJs, isExplicitCjsExt, transformCommonJs } from './cjs-compa
 import { type CompatOverrideMap, resolveCompatRule } from './compat-config.ts'
 import { rewriteCreateRequire } from './create-require.ts'
 import {
+  computeFeCachePath,
   createRecord,
   declareStmt,
   isBareSpecifier,
@@ -23,12 +24,14 @@ import {
   isJsonImportAttr,
   makeCanResolve,
   probeInstalledPackage,
+  readFeCache,
   registerDefaultExport,
   registerJsonModule,
   registerNamedExport,
   registerNestedTopVars,
   resolveEffectiveCompat,
   resolveSpec,
+  writeFeCache,
 } from './modules-decl.ts'
 import { scanDynamicImports } from './modules-link.ts'
 import { isBuiltinSpecifier, resolveBuiltinModule } from './node-builtins.ts'
@@ -104,6 +107,7 @@ export type ModuleRecord = {
 export type LinkerState = {
   resolver: ResolverFactory
   cjsResolver: ResolverFactory
+  resolveCache?: Map<string, ReturnType<ResolverFactory['sync']>>
   compat: CompatOverrideMap | null
   builtinCompatDir: string
   records: Map<string, ModuleRecord>
@@ -183,7 +187,8 @@ function resolveDependency(
     rec.unit.fail(site, `unsupported Node.js built-in module "${effective}"`)
   }
 
-  const result = resolveSpec(state, rec, effective)
+  const result =
+    installed && effective === spec ? installed.resolved : resolveSpec(state, rec, effective)
 
   if (!result.path || result.builtin) {
     rec.unit.fail(site, `cannot resolve module "${spec}"`)
@@ -256,6 +261,77 @@ function resolveDependency(
   return loadModule(state, dest, raw, { compatNote: effNote, originDir, pkgDir }, needed)
 }
 
+function parseAndTransformModule(
+  state: LinkerState,
+  file: string,
+  code: string,
+  originDir: string | undefined,
+  pkgDir: string | undefined,
+  fail: (n: Site, msg?: string) => never,
+): { code: string; cjsExports: string[] | undefined; ast: ReturnType<typeof parseSync> } {
+  let curCode = code
+  let cjsExports: string[] | undefined
+  const inNodeModules = /[/]node_modules[/]/.test(file)
+  const checkSemantic = !inNodeModules
+  const parseEsm = (src: string) => {
+    const esmName = file.replace(/.cjs$/i, '.mjs').replace(/.cts$/i, '.mts')
+    const parsed = parseSync(esmName, src, {
+      sourceType: 'module',
+      showSemanticErrors: checkSemantic,
+    })
+    if (parsed.errors[0]) {
+      fail({ start: parsed.errors[0].labels?.[0]?.start }, parsed.errors[0].message)
+    }
+    return parsed
+  }
+  const feFlags = [originDir ?? '', pkgDir ?? '', state.compat ? 'c1' : 'c0'].join('\0')
+  const feCachePath = inNodeModules ? computeFeCachePath(file, feFlags) : null
+  const feCached = readFeCache(feCachePath)
+  let ast: ReturnType<typeof parseSync>
+  if (feCached) {
+    curCode = feCached.code
+    cjsExports = feCached.cjsExports
+    ast = feCached.transformed
+      ? parseEsm(curCode)
+      : parseSync(file, curCode, { showSemanticErrors: false })
+    if (ast.errors[0]) {
+      fail({ start: ast.errors[0].labels?.[0]?.start }, ast.errors[0].message)
+    }
+  } else {
+    ast = parseSync(file, curCode, { showSemanticErrors: checkSemantic })
+    if (ast.errors[0]) {
+      fail({ start: ast.errors[0].labels?.[0]?.start }, ast.errors[0].message)
+    }
+    let transformed = false
+    const crCode = rewriteCreateRequire(file, curCode, ast.program)
+    if (crCode !== null) {
+      curCode = crCode
+      transformed = true
+      ast = parseEsm(curCode)
+    }
+    const hasEsm = ast.program.body.some(
+      (s) => s.type.startsWith('Import') || s.type.startsWith('Export'),
+    )
+    if (detectCommonJs(ast.program) || (isExplicitCjsExt(file) && !hasEsm)) {
+      const canRes = makeCanResolve(state, file, originDir, pkgDir)
+      const res = transformCommonJs(file, curCode, ast.program, canRes)
+      curCode = res.code
+      cjsExports = res.hasNamedExports
+      transformed = true
+      if (!/\bexport\s+default\b/.test(curCode)) {
+        curCode += '\nexport default {};\n'
+      }
+      ast = parseEsm(curCode)
+      if (!ast.program.body.some((s) => s.type === 'ExportDefaultDeclaration')) {
+        curCode += '\nexport default {};\n'
+        ast = parseEsm(curCode)
+      }
+    }
+    writeFeCache(feCachePath, { code: curCode, cjsExports, transformed })
+  }
+
+  return { code: curCode, cjsExports, ast }
+}
 export function loadModule(
   state: LinkerState,
   file: string,
@@ -265,7 +341,6 @@ export function loadModule(
 ): Exports {
   const { compatNote, originDir, pkgDir } = meta
   let curCode = code
-  let cjsExports: string[] | undefined
   const importChain = [...state.path, file]
   function fail(n: Site, msg = n.type): never {
     const lines = curCode.slice(0, n.start ?? 0).split('\n')
@@ -276,42 +351,9 @@ export function loadModule(
   function lineOf(offset = 0): number {
     return curCode.slice(0, offset).split('\n').length
   }
-  const parseEsm = (src: string) => {
-    const esmName = file.replace(/\.cjs$/i, '.mjs').replace(/\.cts$/i, '.mts')
-    const parsed = parseSync(esmName, src, { sourceType: 'module', showSemanticErrors: true })
-    if (parsed.errors[0]) {
-      fail({ start: parsed.errors[0].labels?.[0]?.start }, parsed.errors[0].message)
-    }
-    return parsed
-  }
-  let ast = parseSync(file, curCode, { showSemanticErrors: true })
-
-  if (ast.errors[0]) {
-    fail({ start: ast.errors[0].labels?.[0]?.start }, ast.errors[0].message)
-  }
-
-  const crCode = rewriteCreateRequire(file, curCode, ast.program)
-
-  if (crCode !== null) {
-    curCode = crCode
-    ast = parseEsm(curCode)
-  }
-
-  const hasEsm = ast.program.body.some(
-    (s) => s.type.startsWith('Import') || s.type.startsWith('Export'),
-  )
-
-  if (detectCommonJs(ast.program) || (isExplicitCjsExt(file) && !hasEsm)) {
-    const canRes = makeCanResolve(state, file, originDir, pkgDir)
-    const res = transformCommonJs(file, curCode, ast.program, canRes)
-    curCode = res.code
-    cjsExports = res.hasNamedExports
-    ast = parseEsm(curCode)
-    if (!ast.program.body.some((s) => s.type === 'ExportDefaultDeclaration')) {
-      curCode += '\nexport default {};\n'
-      ast = parseEsm(curCode)
-    }
-  }
+  const parsed = parseAndTransformModule(state, file, curCode, originDir, pkgDir, fail)
+  curCode = parsed.code
+  const { cjsExports, ast } = parsed
 
   const rec = createRecord(file, importChain, fail, lineOf, meta, cjsExports)
   const pureEnds = collectNoSideEffectsRanges(curCode, ast.comments)

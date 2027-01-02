@@ -1,4 +1,3 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import type {
   ExportAllDeclaration,
@@ -8,6 +7,7 @@ import type {
   StringLiteral,
 } from 'oxc-parser'
 import type { Exports, ModuleRecord, Stmt } from './modules.ts'
+import { readPackageJson } from './pkg-json-cache.ts'
 
 type Site = { start?: number; type?: string }
 
@@ -60,10 +60,6 @@ const pkgPolicyCache = new Map<string, CachedPkg | null>()
 
 function exportKey(name: ModuleExportName): string {
   return name.type === 'Literal' ? name.value : name.name
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === 'object' && !Array.isArray(v)
 }
 
 function globToRegExp(raw: string): RegExp {
@@ -136,19 +132,11 @@ function parseSideEffectsField(value: unknown): SideEffectsPolicy {
 }
 
 function readPkgPolicy(dir: string): CachedPkg | null {
-  const pkgJsonPath = join(dir, 'package.json')
-  try {
-    if (!existsSync(pkgJsonPath) || !statSync(pkgJsonPath).isFile()) {
-      return null
-    }
-    const parsed: unknown = JSON.parse(readFileSync(pkgJsonPath, 'utf8'))
-    if (!isRecord(parsed)) {
-      return null
-    }
-    return { root: dir, policy: parseSideEffectsField(parsed.sideEffects) }
-  } catch {
+  const parsed = readPackageJson(join(dir, 'package.json'))
+  if (!parsed) {
     return null
   }
+  return { root: dir, policy: parseSideEffectsField(parsed.sideEffects) }
 }
 
 function findCachedPkgPolicy(filePath: string): CachedPkg | null {
