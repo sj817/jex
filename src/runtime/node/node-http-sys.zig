@@ -394,10 +394,7 @@ pub const HttpSys = struct {
             setNonBlockAndNoDelay(s, true);
             return s;
         }
-        const s = if (comptime is_linux)
-            Posix.c.accept4(srv_sock, null, null, Posix.c.SOCK_NONBLOCK | Posix.c.SOCK_CLOEXEC)
-        else
-            Posix.c.accept(srv_sock, null, null);
+        const s = Posix.c.accept(srv_sock, null, null);
         if (s < 0) return null;
         setNonBlockAndNoDelay(s, true);
         return s;
