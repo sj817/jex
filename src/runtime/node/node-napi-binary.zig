@@ -21,6 +21,14 @@ pub const NapiBinary = struct {
     const Env = ?N.NapiEnv;
     const Val = ?N.NapiValue;
     const St = N.NapiStatus;
+    const Tag = N.NapiTypeTag;
+
+    var type_tags: std.AutoHashMapUnmanaged(u64, Tag) = .empty;
+
+    pub fn deinitTypeTags() void {
+        type_tags.deinit(allocator);
+        type_tags = .empty;
+    }
 
     const ExtBuf = struct {
         st: *ByteStorage,
@@ -355,6 +363,43 @@ pub const NapiBinary = struct {
     pub export fn napi_is_dataview(env: Env, value: Val, out: ?*bool) callconv(.c) St {
         const v = N.reqVal(env, value, out != null) orelse return .invalid_arg;
         return N.setOut(bool, env, out, v.isCol() and v.asCol().kind == .data_view);
+    }
+
+    pub export fn napi_object_freeze(env: Env, obj_h: Val) callconv(.c) St {
+        const obj = N.reqVal(env, obj_h, true) orelse return .invalid_arg;
+        if (!N.isObjLike(obj)) return .object_expected;
+        if (obj.isCol()) obj.asCol().is_frozen = true;
+        return .ok;
+    }
+
+    pub export fn napi_object_seal(env: Env, obj_h: Val) callconv(.c) St {
+        const obj = N.reqVal(env, obj_h, true) orelse return .invalid_arg;
+        if (!N.isObjLike(obj)) return .object_expected;
+        if (obj.isCol()) obj.asCol().is_sealed = true;
+        return .ok;
+    }
+
+    pub export fn napi_type_tag_object(env: Env, obj_h: Val, tag: ?*const Tag) callconv(.c) St {
+        const obj = N.reqVal(env, obj_h, tag != null) orelse return .invalid_arg;
+        if (!obj.isCol()) return .object_expected;
+        if (type_tags.contains(obj.asCol().id)) return .invalid_arg;
+        type_tags.put(allocator, obj.asCol().id, tag.?.*) catch @panic("out of memory");
+        return .ok;
+    }
+
+    pub export fn napi_check_object_type_tag(
+        env: Env,
+        obj_h: Val,
+        tag: ?*const Tag,
+        out: ?*bool,
+    ) callconv(.c) St {
+        const obj = N.reqVal(env, obj_h, tag != null and out != null) orelse return .invalid_arg;
+        if (!obj.isCol()) return N.setOut(bool, env, out, false);
+        const stored = type_tags.get(obj.asCol().id) orelse {
+            return N.setOut(bool, env, out, false);
+        };
+        const ok = stored.lower == tag.?.lower and stored.upper == tag.?.upper;
+        return N.setOut(bool, env, out, ok);
     }
 };
 // @jex-rt:end

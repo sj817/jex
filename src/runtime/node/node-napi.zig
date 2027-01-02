@@ -127,17 +127,9 @@ pub const NodeNapi = struct {
         reserved: [4]?*anyopaque,
     };
 
-    const NapiNodeVersion = extern struct {
-        major: u32,
-        minor: u32,
-        patch: u32,
-        release: [*:0]const u8,
-    };
+    const NapiNodeVersion = extern struct { major: u32, minor: u32, patch: u32, release: [*:0]const u8 };
 
-    const NapiTypeTag = extern struct {
-        lower: u64,
-        upper: u64,
-    };
+    const NapiTypeTag = extern struct { lower: u64, upper: u64 };
 
     const NapiExtendedErrorInfo = extern struct {
         error_message: ?[*:0]const u8,
@@ -191,6 +183,7 @@ pub const NodeNapi = struct {
     var callback_scope_depth: usize = 0;
     var loaded_libs: std.ArrayList(*anyopaque) = .empty;
     var mod_stack: std.ArrayList(*NapiModule) = .empty;
+    var pending_new_target: V = .undef;
     var instance_data: ?*anyopaque = null;
     var instance_finalize: ?NapiFinalize = null;
     var instance_hint: ?*anyopaque = null;
@@ -246,6 +239,7 @@ pub const NodeNapi = struct {
         loaded_libs = .empty;
         mod_stack.deinit(allocator);
         mod_stack = .empty;
+        pending_new_target = .undef;
     }
 
     fn openScope() usize {
@@ -361,10 +355,13 @@ pub const NodeNapi = struct {
         defer Builtins.release(frame.args);
         const cb: NapiCallback = @ptrFromInt(unpackPtr(frame.env[0], frame.env[1]));
         const da = unpackPtr(frame.env[2], frame.env[3]);
+        const nt = pending_new_target;
+        pending_new_target = .undef;
         var info = CbInfo{
             .this_v = frame.receiver,
             .args = frame.args,
             .data = if (da == 0) null else @ptrFromInt(da),
+            .new_target = nt,
         };
         const depth = scope_marks.items.len;
         const mark = openScope();

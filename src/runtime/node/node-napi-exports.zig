@@ -478,5 +478,26 @@ pub const NapiExports = struct {
     ) callconv(.c) St {
         return napi_get_property_names(env, obj, out);
     }
+
+    pub export fn napi_create_date(env: Env, time: f64, out: ?*Val) callconv(.c) St {
+        return N.outVal(env, out, Collection.makeDate(time));
+    }
+
+    pub export fn napi_get_date_value(env: Env, value: Val, out: ?*f64) callconv(.c) St {
+        const v = N.reqVal(env, value, out != null) orelse return .invalid_arg;
+        if (!v.isCol() or v.asCol().kind != .date) return .date_expected;
+        return N.setOut(f64, env, out, v.asCol().data.time_ms);
+    }
+
+    pub export fn napi_is_date(env: Env, value: Val, out: ?*bool) callconv(.c) St {
+        const v = N.reqVal(env, value, out != null) orelse return .invalid_arg;
+        return N.setOut(bool, env, out, v.isCol() and v.asCol().kind == .date);
+    }
+
+    pub export fn napi_run_script(env: Env, script: Val, out: ?*Val) callconv(.c) St {
+        const v = N.reqVal(env, script, out != null) orelse return .invalid_arg;
+        if (!v.isStr()) return .string_expected;
+        return .generic_failure;
+    }
 };
 // @jex-rt:end

@@ -3,7 +3,6 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const report_memory = _zls.report_memory;
-const jex_entry_path: []const u8 = "";
 const feat = _zls.feat;
 const entry = _zls.entry;
 const Builtins = _zls.Builtins;
@@ -111,7 +110,11 @@ pub const WorkerThread = struct {
             return true;
         }
 
-        if (jex_entry_path.len > 0 and eq(u8, spec.entry_path, jex_entry_path)) {
+        const entry_p = if (comptime @hasDecl(@import("root"), "jex_entry_path"))
+            @import("root").jex_entry_path
+        else
+            "";
+        if (entry_p.len > 0 and eq(u8, spec.entry_path, entry_p)) {
             return true;
         }
 

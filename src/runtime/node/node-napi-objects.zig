@@ -8,7 +8,9 @@ const CallableProps = _zls.CallableProps;
 const Collection = _zls.Collection;
 const CollectionOps = _zls.CollectionOps;
 const LangOps = _zls.LangOps;
+const NapiBinary = _zls.NapiBinary;
 const NodeNapi = _zls.NodeNapi;
+const ProtoSlackIC = _zls.ProtoSlackIC;
 const RtHelpers = _zls.RtHelpers;
 const String = _zls.String;
 const V = _zls.V;
@@ -23,32 +25,33 @@ pub const NapiObjects = struct {
     const Env = ?N.NapiEnv;
     const Val = ?N.NapiValue;
     const St = N.NapiStatus;
+    const Fin = N.NapiFinalize;
+    const Ref = N.NapiRef;
+    const Tag = N.NapiTypeTag;
 
     const RefEntry = struct { val: V, count: u32, alive: bool };
-    const WrapEntry = struct { data: ?*anyopaque, fin: ?N.NapiFinalize, hint: ?*anyopaque };
-    const ExtEntry = struct { data: ?*anyopaque, fin: ?N.NapiFinalize, hint: ?*anyopaque };
+    const WrapEntry = struct { data: ?*anyopaque, fin: ?Fin, hint: ?*anyopaque };
+    const ExtEntry = struct { data: ?*anyopaque, fin: ?Fin, hint: ?*anyopaque };
 
     var wraps: std.AutoHashMapUnmanaged(u64, WrapEntry) = .empty;
     var externals: std.AutoHashMapUnmanaged(u64, ExtEntry) = .empty;
-    var type_tags: std.AutoHashMapUnmanaged(u64, N.NapiTypeTag) = .empty;
+    var finalizers: std.ArrayListUnmanaged(ExtEntry) = .empty;
     var external_mem_delta: i64 = 0;
 
     fn cleanup() void {
         const env: Env = @ptrCast(&N.env_sentinel);
         var wit = wraps.valueIterator();
-        while (wit.next()) |e| {
-            if (e.fin) |f| f(env, e.data, e.hint);
-        }
+        while (wit.next()) |e| if (e.fin) |f| f(env, e.data, e.hint);
         wraps.deinit(allocator);
         wraps = .empty;
         var eit = externals.valueIterator();
-        while (eit.next()) |e| {
-            if (e.fin) |f| f(env, e.data, e.hint);
-        }
+        while (eit.next()) |e| if (e.fin) |f| f(env, e.data, e.hint);
         externals.deinit(allocator);
         externals = .empty;
-        type_tags.deinit(allocator);
-        type_tags = .empty;
+        NapiBinary.deinitTypeTags();
+        for (finalizers.items) |e| if (e.fin) |f| f(env, e.data, e.hint);
+        finalizers.deinit(allocator);
+        finalizers = .empty;
         external_mem_delta = 0;
     }
 
@@ -62,38 +65,45 @@ pub const NapiObjects = struct {
         if (!N.isObjLike(obj)) return .object_expected;
         if (count == 0) return .ok;
         for ((props orelse return .invalid_arg)[0..count]) |d| {
-            if (d.utf8name == null and d.name == null) return .name_expected;
-            const key = if (d.utf8name) |s|
-                RtHelpers.makeStr(std.mem.span(s))
-            else
-                (N.getVal(d.name) orelse return .invalid_arg).read();
-            if (d.method) |m| {
-                const nm: ?[]const u8 = nm_b: {
-                    if (d.utf8name) |s| break :nm_b std.mem.span(s);
-                    break :nm_b null;
-                };
-                CollectionOps.define(obj, key, N.makeNamedNativeFn(m, d.data, nm));
-            } else if (d.getter != null or d.setter != null) {
-                defer key.drop();
-                var kbuf: [64]u8 = undefined;
-                const kstr = Collection.property(key, &kbuf);
-                obj.asCol().has_accessor = true;
-                if (d.getter) |g| {
-                    CollectionOps.define(obj, String.concat("\x00g:", kstr), N.makeNativeFn(g, d.data));
-                }
-                if (d.setter) |s| {
-                    CollectionOps.define(obj, String.concat("\x00s:", kstr), N.makeNativeFn(s, d.data));
-                }
-            } else {
-                const val: V = if (d.value) |vv| (N.getVal(vv) orelse {
-                    key.drop();
-                    return .invalid_arg;
-                }).read() else .undef;
-                CollectionOps.define(obj, key, val);
-            }
-            if (pending != null) return .pending_exception;
+            const st = defineOneProp(obj, d);
+            if (st != .ok) return st;
         }
         return .ok;
+    }
+
+    fn defineOneProp(obj: V, d: N.NapiPropertyDescriptor) St {
+        if (d.utf8name == null and d.name == null) return .name_expected;
+        const key = if (d.utf8name) |s|
+            RtHelpers.makeStr(std.mem.span(s))
+        else
+            (N.getVal(d.name) orelse return .invalid_arg).read();
+        if (d.method) |m| {
+            const nm: ?[]const u8 = if (d.utf8name) |s| std.mem.span(s) else null;
+            CollectionOps.define(obj, key, N.makeNamedNativeFn(m, d.data, nm));
+        } else if (d.getter != null or d.setter != null) {
+            defer key.drop();
+            var kbuf: [64]u8 = undefined;
+            const kstr = Collection.property(key, &kbuf);
+            const tcol = if (obj.isCall())
+                CallableProps.ensurePropsFor(obj)
+            else
+                obj.asCol();
+            tcol.has_accessor = true;
+            const tv = V.makeCol(tcol);
+            if (d.getter) |g| {
+                CollectionOps.define(tv, String.concat("\x00g:", kstr), N.makeNativeFn(g, d.data));
+            }
+            if (d.setter) |s| {
+                CollectionOps.define(tv, String.concat("\x00s:", kstr), N.makeNativeFn(s, d.data));
+            }
+        } else {
+            const val: V = if (d.value) |vv| (N.getVal(vv) orelse {
+                key.drop();
+                return .invalid_arg;
+            }).read() else .undef;
+            CollectionOps.define(obj, key, val);
+        }
+        return if (pending != null) .pending_exception else .ok;
     }
 
     pub export fn napi_create_array(env: Env, out: ?*Val) callconv(.c) St {
@@ -224,7 +234,7 @@ pub const NapiObjects = struct {
         env: Env,
         val: Val,
         init_ref: u32,
-        out: ?*?N.NapiRef,
+        out: ?*?Ref,
     ) callconv(.c) St {
         const v = N.reqVal(env, val, out != null) orelse return .invalid_arg;
         const ref_e = allocator.create(RefEntry) catch @panic("out of memory");
@@ -233,25 +243,22 @@ pub const NapiObjects = struct {
         return .ok;
     }
 
-    pub export fn napi_delete_reference(env: Env, ref_h: ?N.NapiRef) callconv(.c) St {
+    pub export fn napi_delete_reference(env: Env, ref_h: ?Ref) callconv(.c) St {
         if (env == null or ref_h == null) return .invalid_arg;
         const ref_e: *RefEntry = @ptrCast(@alignCast(ref_h.?));
-        if (ref_e.alive) {
-            ref_e.val.drop();
-            ref_e.alive = false;
-        }
+        if (ref_e.alive) ref_e.val.drop();
         allocator.destroy(ref_e);
         return .ok;
     }
 
-    pub export fn napi_reference_ref(env: Env, ref_h: ?N.NapiRef, out: ?*u32) callconv(.c) St {
+    pub export fn napi_reference_ref(env: Env, ref_h: ?Ref, out: ?*u32) callconv(.c) St {
         if (env == null or ref_h == null) return .invalid_arg;
         const ref_e: *RefEntry = @ptrCast(@alignCast(ref_h.?));
         ref_e.count += 1;
         return N.writeOpt(u32, out, ref_e.count);
     }
 
-    pub export fn napi_reference_unref(env: Env, ref_h: ?N.NapiRef, out: ?*u32) callconv(.c) St {
+    pub export fn napi_reference_unref(env: Env, ref_h: ?Ref, out: ?*u32) callconv(.c) St {
         if (env == null or ref_h == null) return .invalid_arg;
         const ref_e: *RefEntry = @ptrCast(@alignCast(ref_h.?));
         if (ref_e.count == 0) return .generic_failure;
@@ -259,11 +266,17 @@ pub const NapiObjects = struct {
         return N.writeOpt(u32, out, ref_e.count);
     }
 
-    pub export fn napi_get_reference_value(env: Env, ref_h: ?N.NapiRef, out: ?*Val) callconv(.c) St {
+    pub export fn napi_get_reference_value(env: Env, ref_h: ?Ref, out: ?*Val) callconv(.c) St {
         if (env == null or ref_h == null or out == null) return .invalid_arg;
         const ref_e: *RefEntry = @ptrCast(@alignCast(ref_h.?));
         if (!ref_e.alive or ref_e.count == 0) return N.outVal(env, out, .undef);
         return N.outVal(env, out, ref_e.val.read());
+    }
+
+    fn failClass(p: V, c: V, st: St) St {
+        p.drop();
+        c.drop();
+        return st;
     }
 
     pub export fn napi_define_class(
@@ -287,17 +300,18 @@ pub const NapiObjects = struct {
         CallableProps.appendRaw(cprops, str("prototype"), proto.read());
         CollectionOps.define(proto, str("constructor"), ctor.read());
         if (prop_count > 0) {
-            const list = (props orelse {
-                proto.drop();
-                ctor.drop();
-                return .invalid_arg;
-            })[0..prop_count];
-            const proto_h = N.makeHandle(proto.read());
-            const st = napi_define_properties(env, proto_h, prop_count, list.ptr);
-            if (st != .ok) {
-                proto.drop();
-                ctor.drop();
-                return st;
+            const list = (props orelse return failClass(proto, ctor, .invalid_arg))[0..prop_count];
+            for (list) |d| {
+                const target_v = if ((d.attributes & (1 << 10)) != 0)
+                    ctor
+                else
+                    proto;
+                const st = defineOneProp(target_v, d);
+                if (st != .ok) {
+                    proto.drop();
+                    ctor.drop();
+                    return st;
+                }
             }
         }
         proto.drop();
@@ -317,7 +331,7 @@ pub const NapiObjects = struct {
         const inst = Collection.make(false, &.{});
         if (CallableProps.getProps(ctor.asCall())) |p| {
             if (p.lookup("prototype")) |proto| {
-                CollectionOps.define(inst, str("__proto__"), proto.read());
+                CollectionOps.define(inst, str("\x00proto"), proto.read());
                 inst.asCol().has_proto = true;
             }
         }
@@ -331,7 +345,10 @@ pub const NapiObjects = struct {
             };
             call_args[i] = av.read();
         }
+        const prev_nt = N.pending_new_target;
+        N.pending_new_target = ctor;
         const ret = ctor.asCall().callWithReceiver(inst, call_args);
+        N.pending_new_target = prev_nt;
         if (pending != null) {
             ret.drop();
             inst.drop();
@@ -360,11 +377,11 @@ pub const NapiObjects = struct {
         var cur = obj;
         var depth: usize = 0;
         while (depth < 64 and cur.isCol()) : (depth += 1) {
-            const next = cur.asCol().lookup("__proto__") orelse break;
-            if (next.isCol() and next.asCol().id == target_proto.asCol().id) {
+            const pcol = getColProto(cur.asCol()) orelse break;
+            if (pcol.id == target_proto.asCol().id) {
                 return N.setOut(bool, env, out, true);
             }
-            cur = next.*;
+            cur = V.makeCol(pcol);
         }
         return N.setOut(bool, env, out, false);
     }
@@ -375,27 +392,52 @@ pub const NapiObjects = struct {
         return N.outVal(env, out, info.new_target.read());
     }
 
+    fn getColProto(c: *Collection) ?*Collection {
+        if (!c.has_proto) return null;
+        if (c.lookup("\x00proto")) |pr| {
+            if (pr.isCol()) return pr.asCol();
+            return null;
+        }
+        return ProtoSlackIC.getProto(c);
+    }
+
     pub export fn napi_get_prototype(env: Env, obj_h: Val, out: ?*Val) callconv(.c) St {
         const obj = N.reqVal(env, obj_h, out != null) orelse return .invalid_arg;
         if (!N.isObjLike(obj)) return .object_expected;
         if (obj.isCol()) {
-            if (obj.asCol().lookup("__proto__")) |pr| return N.outVal(env, out, pr.read());
+            if (getColProto(obj.asCol())) |pr| return N.outVal(env, out, V.makeCol(pr).read());
         }
         return N.outVal(env, out, .nil);
+    }
+
+    pub export fn napi_add_finalizer(
+        env: Env,
+        js_obj: Val,
+        data: ?*anyopaque,
+        fin: ?Fin,
+        hint: ?*anyopaque,
+        out_ref: ?*?Ref,
+    ) callconv(.c) St {
+        const obj = N.reqVal(env, js_obj, true) orelse return .invalid_arg;
+        if (!obj.isCol()) return .object_expected;
+        const fe: ExtEntry = .{ .data = data, .fin = fin, .hint = hint };
+        finalizers.append(allocator, fe) catch @panic("oom");
+        if (out_ref) |rp| return napi_create_reference(env, js_obj, 0, rp);
+        return .ok;
     }
 
     pub export fn napi_wrap(
         env: Env,
         js_obj: Val,
-        native_obj: ?*anyopaque,
-        fin: ?N.NapiFinalize,
+        data: ?*anyopaque,
+        fin: ?Fin,
         hint: ?*anyopaque,
-        out_ref: ?*?N.NapiRef,
+        out_ref: ?*?Ref,
     ) callconv(.c) St {
         const obj = N.reqVal(env, js_obj, true) orelse return .invalid_arg;
         if (!obj.isCol()) return .object_expected;
-        wraps.put(allocator, obj.asCol().id, .{ .data = native_obj, .fin = fin, .hint = hint }) catch
-            @panic("out of memory");
+        const we: WrapEntry = .{ .data = data, .fin = fin, .hint = hint };
+        wraps.put(allocator, obj.asCol().id, we) catch @panic("oom");
         if (out_ref) |rp| return napi_create_reference(env, js_obj, 0, rp);
         return .ok;
     }
@@ -419,14 +461,15 @@ pub const NapiObjects = struct {
     pub export fn napi_create_external(
         env: Env,
         data: ?*anyopaque,
-        fin: ?N.NapiFinalize,
+        fin: ?Fin,
         hint: ?*anyopaque,
         out: ?*Val,
     ) callconv(.c) St {
         if (env == null or out == null) return .invalid_arg;
         const obj = Collection.make(false, &.{});
-        externals.put(allocator, obj.asCol().id, .{ .data = data, .fin = fin, .hint = hint }) catch
-            @panic("out of memory");
+        const id = obj.asCol().id;
+        const ee: ExtEntry = .{ .data = data, .fin = fin, .hint = hint };
+        externals.put(allocator, id, ee) catch @panic("oom");
         return N.outVal(env, out, obj);
     }
 
@@ -443,41 +486,6 @@ pub const NapiObjects = struct {
         external_mem_delta +%= change;
         out.?.* = external_mem_delta;
         return .ok;
-    }
-
-    pub export fn napi_object_freeze(env: Env, obj_h: Val) callconv(.c) St {
-        const obj = N.reqVal(env, obj_h, true) orelse return .invalid_arg;
-        if (!N.isObjLike(obj)) return .object_expected;
-        if (obj.isCol()) obj.asCol().is_frozen = true;
-        return .ok;
-    }
-
-    pub export fn napi_object_seal(env: Env, obj_h: Val) callconv(.c) St {
-        const obj = N.reqVal(env, obj_h, true) orelse return .invalid_arg;
-        if (!N.isObjLike(obj)) return .object_expected;
-        if (obj.isCol()) obj.asCol().is_sealed = true;
-        return .ok;
-    }
-
-    pub export fn napi_type_tag_object(env: Env, obj_h: Val, tag: ?*const N.NapiTypeTag) callconv(.c) St {
-        const obj = N.reqVal(env, obj_h, tag != null) orelse return .invalid_arg;
-        if (!obj.isCol()) return .object_expected;
-        if (type_tags.contains(obj.asCol().id)) return .invalid_arg;
-        type_tags.put(allocator, obj.asCol().id, tag.?.*) catch @panic("out of memory");
-        return .ok;
-    }
-
-    pub export fn napi_check_object_type_tag(
-        env: Env,
-        obj_h: Val,
-        tag: ?*const N.NapiTypeTag,
-        out: ?*bool,
-    ) callconv(.c) St {
-        const obj = N.reqVal(env, obj_h, tag != null and out != null) orelse return .invalid_arg;
-        if (!obj.isCol()) return N.setOut(bool, env, out, false);
-        const stored = type_tags.get(obj.asCol().id) orelse return N.setOut(bool, env, out, false);
-        const ok = stored.lower == tag.?.lower and stored.upper == tag.?.upper;
-        return N.setOut(bool, env, out, ok);
     }
 };
 // @jex-rt:end
