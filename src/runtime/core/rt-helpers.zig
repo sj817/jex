@@ -258,9 +258,11 @@ pub const RtHelpers = struct {
         return @intFromFloat(@trunc(n));
     }
 
-    fn parseListenArgs(args: []const V) ?struct { port: u16, host: []const u8, cb: ?V } {
+    const ListenArgs = struct { port: u16, host: []const u8, reuse_port: bool = false, cb: ?V };
+    fn parseListenArgs(args: []const V) ?ListenArgs {
         var port: u16 = 0;
         var host: []const u8 = "127.0.0.1";
+        var reuse_port = false;
         var cb: ?V = null;
         const a0 = Builtins.arg(args, 0);
         if (a0.isCall()) {
@@ -274,6 +276,7 @@ pub const RtHelpers = struct {
                     host = hs.asStr().bytes;
                 }
             }
+            if (a0.asCol().lookup("reusePort")) |rp| reuse_port = rp.isBool() and rp.asBool();
             if (Builtins.arg(args, 1).isCall()) cb = args[1];
         } else if (args.len > 0) {
             port = parsePortOrThrow(a0) orelse return null;
@@ -283,7 +286,7 @@ pub const RtHelpers = struct {
                 host = av.asStr().bytes;
             };
         }
-        return .{ .port = port, .host = host, .cb = cb };
+        return .{ .port = port, .host = host, .reuse_port = reuse_port, .cb = cb };
     }
 
     fn parseWriteArgs(args: []const V, is_end: bool) struct { chunk: V, enc: V, cb: ?V } {

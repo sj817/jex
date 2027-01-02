@@ -11,6 +11,7 @@ const Class = _zls.Class;
 const Collection = _zls.Collection;
 const CollectionOps = _zls.CollectionOps;
 const DefineIC = _zls.DefineIC;
+const NumberBuiltin = _zls.NumberBuiltin;
 const PropIC = _zls.PropIC;
 const ProtoSlackIC = _zls.ProtoSlackIC;
 const ShapeTable = _zls.ShapeTable;
@@ -212,6 +213,44 @@ pub const ShapeTableIcOps = struct {
         return true;
     }
 
+    inline fn readTaFast(ta: anytype, idx: usize) ?V {
+        const s = ta.byteSlice();
+        if (s.len == 0) return .undef;
+        return switch (ta.elem_kind) {
+            .int8 => num(@floatFromInt(@as(i8, @bitCast(s[idx])))),
+            .uint8_clamped => num(@floatFromInt(s[idx])),
+            .int16 => num(@floatFromInt(std.mem.readInt(i16, s[idx * 2 ..][0..2], .little))),
+            .uint16 => num(@floatFromInt(std.mem.readInt(u16, s[idx * 2 ..][0..2], .little))),
+            .int32 => num(@floatFromInt(std.mem.readInt(i32, s[idx * 4 ..][0..4], .little))),
+            .uint32 => num(@floatFromInt(std.mem.readInt(u32, s[idx * 4 ..][0..4], .little))),
+            .float64 => num(@bitCast(std.mem.readInt(u64, s[idx * 8 ..][0..8], .little))),
+            else => null,
+        };
+    }
+
+    inline fn writeTaFast(ta: anytype, idx: usize, x: f64) bool {
+        const s = ta.byteSlice();
+        if (s.len == 0) return true;
+        switch (ta.elem_kind) {
+            .int8 => s[idx] = @truncate(NumberBuiltin.toUint32(x)),
+            .int16, .uint16 => std.mem.writeInt(
+                u16,
+                s[idx * 2 ..][0..2],
+                @truncate(NumberBuiltin.toUint32(x)),
+                .little,
+            ),
+            .int32, .uint32 => std.mem.writeInt(
+                u32,
+                s[idx * 4 ..][0..4],
+                NumberBuiltin.toUint32(x),
+                .little,
+            ),
+            .float64 => std.mem.writeInt(u64, s[idx * 8 ..][0..8], @bitCast(x), .little),
+            else => return false,
+        }
+        return true;
+    }
+
     fn getNumBorrowed(base: V, idx_f: f64) V {
         if (base.isCol()) {
             const c = base.asCol();
@@ -219,6 +258,20 @@ pub const ShapeTableIcOps = struct {
                 if (arrayIdx(idx_f, c.items.len)) |idx| return c.items[idx].read();
                 const in_u32 = idx_f >= 0.0 and idx_f < 4294967295.0 and @trunc(idx_f) == idx_f;
                 if (in_u32 and c.props == null) return .undef;
+            } else if (comptime feat.binary) {
+                if (c.kind == .bytes) {
+                    const s = c.data.bytes.?.slice();
+                    if (arrayIdx(idx_f, s.len)) |idx| return num(@floatFromInt(s[idx]));
+                    return .undef;
+                }
+                if (c.kind == .typed_array) {
+                    const ta = c.data.typed_array.?;
+                    if (arrayIdx(idx_f, ta.len)) |idx| {
+                        if (readTaFast(ta, idx)) |v| return v;
+                    } else if (c.props == null) {
+                        return .undef;
+                    }
+                }
             }
         } else if (base.isStr() and idx_f >= 0.0 and idx_f < 4294967295.0 and
             @trunc(idx_f) == idx_f and String.isAscii(base.asStr()))
@@ -232,9 +285,26 @@ pub const ShapeTableIcOps = struct {
     }
 
     fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
-        if (base.isCol() and base.asCol().kind == .array and !base.asCol().is_frozen) {
-            if (arrayIdx(idx_f, base.asCol().items.len)) |idx| {
-                if (setArrayFast(base.asCol(), idx, value)) return;
+        if (base.isCol()) {
+            const c = base.asCol();
+            if (c.kind == .array and !c.is_frozen) {
+                if (arrayIdx(idx_f, c.items.len)) |idx| {
+                    if (setArrayFast(c, idx, value)) return;
+                }
+            } else if (comptime feat.binary) {
+                if (c.kind == .bytes and value.isNum()) {
+                    const s = c.data.bytes.?.slice();
+                    if (arrayIdx(idx_f, s.len)) |idx| s[idx] = BufferBuiltin.toByte(value);
+                    return;
+                }
+                if (c.kind == .typed_array and value.isNum()) {
+                    const ta = c.data.typed_array.?;
+                    if (arrayIdx(idx_f, ta.len)) |idx| {
+                        if (writeTaFast(ta, idx, value.asNum())) return;
+                    } else {
+                        return;
+                    }
+                }
             }
         }
         @call(.never_inline, setNumSlow, .{ base, idx_f, value });

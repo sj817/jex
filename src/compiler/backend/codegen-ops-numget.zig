@@ -52,11 +52,43 @@ fn emitNumGetFallbackOp(e: anytype, n: Json, is_get: bool, ic: usize) WriteError
     try e.put(")");
 }
 
+fn emitScalarFastExpr(e: anytype, op: S, id: usize) WriteError!void {
+    if (is(op, "<") or is(op, "<=") or is(op, ">") or is(op, ">=")) {
+        try e.out.print("boolean(_bl{d}.? {s} _br{d}.?)", .{ id, op, id });
+    } else if (is(op, "+") or is(op, "-") or is(op, "*")) {
+        try e.out.print("V.makeNum(_bl{d}.? {s} _br{d}.?)", .{ id, op, id });
+    } else if (is(op, "&") or is(op, "|") or is(op, "^")) {
+        try e.out.print(
+            "V.makeNum(@floatFromInt(NativeMath.i32Of(_bl{d}.?) {s} NativeMath.i32Of(_br{d}.?)))",
+            .{ id, op, id },
+        );
+    } else if (is(op, "<<")) {
+        try e.out.print(
+            "V.makeNum(@floatFromInt(NativeMath.i32Of(_bl{d}.?) <<" ++
+                " @intCast(NativeMath.u32Of(_br{d}.?) & 31)))",
+            .{ id, id },
+        );
+    } else if (is(op, ">>")) {
+        try e.out.print(
+            "V.makeNum(@floatFromInt(NativeMath.i32Of(_bl{d}.?) >>" ++
+                " @intCast(NativeMath.u32Of(_br{d}.?) & 31)))",
+            .{ id, id },
+        );
+    } else if (is(op, ">>>")) {
+        try e.out.print(
+            "V.makeNum(@floatFromInt(NativeMath.u32Of(_bl{d}.?) >>" ++
+                " @intCast(NativeMath.u32Of(_br{d}.?) & 31)))",
+            .{ id, id },
+        );
+    }
+}
+
 pub fn tryEmitNumGetBinary(e: anytype, op: S, args: []const Json, id: usize) WriteError!bool {
     if (e.has_proxy or e.has_accessors or e.async_mode or args.len != 2) return false;
     const is_cmp = is(op, "<") or is(op, "<=") or is(op, ">") or is(op, ">=");
-    const is_addsub = is(op, "+") or is(op, "-");
-    if (!is_cmp and !is_addsub) return false;
+    const is_arith = is(op, "+") or is(op, "-") or is(op, "*");
+    const is_bit = is(op, "&") or is(op, "|") or is(op, "^") or is(op, "<<") or is(op, ">>") or is(op, ">>>");
+    if (!is_cmp and !is_arith and !is_bit) return false;
 
     const l_get = isBorrowableNumGet(e, args[0]);
     const r_get = isBorrowableNumGet(e, args[1]);
@@ -70,19 +102,16 @@ pub fn tryEmitNumGetBinary(e: anytype, op: S, args: []const Json, id: usize) Wri
     try emitOptF64Operand(e, args[0], l_get, l_ic);
     try e.out.print(";\nconst _br{d}: ?f64 = ", .{id});
     try emitOptF64Operand(e, args[1], r_get, r_ic);
-    try e.out.print(";\nif (_bl{d} != null and _br{d} != null) {{\n", .{ id, id });
-    if (is_cmp) {
-        try e.out.print("break :binf{d} boolean(_bl{d}.? {s} _br{d}.?);\n}}\n", .{ id, id, op, id });
-    } else {
-        try e.out.print("break :binf{d} V.makeNum(_bl{d}.? {s} _br{d}.?);\n}}\n", .{ id, id, op, id });
-    }
+    try e.out.print(";\nif (_bl{d} != null and _br{d} != null) {{\nbreak :binf{d} ", .{ id, id, id });
+    try emitScalarFastExpr(e, op, id);
+    try e.put(";\n}\n");
     try e.out.print("const _fl{d}: V = ", .{id});
     try emitNumGetFallbackOp(e, args[0], l_get, l_ic);
-    if (l_get) try e.out.print("; defer _fl{d}.drop()", .{id});
+    if (l_get) try e.out.print(";\ndefer _fl{d}.drop()", .{id});
     try e.out.print(";\nconst _fr{d}: V = ", .{id});
     try emitNumGetFallbackOp(e, args[1], r_get, r_ic);
-    if (r_get) try e.out.print("; defer _fr{d}.drop()", .{id});
+    if (r_get) try e.out.print(";\ndefer _fr{d}.drop()", .{id});
     const helper = ops_access.binaryOpHelper(op, false);
-    try e.out.print(";\nbreak :binf{d} {s}_fl{d}, _fr{d}); }}", .{ id, helper, id, id });
+    try e.out.print(";\nbreak :binf{d} {s}_fl{d}, _fr{d});\n}}", .{ id, helper, id, id });
     return true;
 }

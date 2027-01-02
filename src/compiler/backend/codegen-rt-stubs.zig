@@ -20,7 +20,8 @@ pub const minimal_core_gc_ic_stub =
     ": []const u8, _: u32, _: u32, _: bool) void {} inline fn getMeth(_: u32, _: []const u8, _: u32) " ++
     "?MethEntry { return null; } inline fn putMeth(_: u32, _: []const u8, _: u32, _: u32, _: ?*const " ++
     "fn (Frame) V) void {} inline fn cleanup() void {} };\nconst ProtoSlackIC = struct { inline fn ep" ++
-    "och() u32 { return 1; } inline fn bumpProtoEpoch() void {} inline fn ensureProtoRoot(_: *Collect" ++
+    "och() u32 { return 1; } inline fn bumpProtoEpoch() void {} " ++
+    "inline fn bumpIfProtoObj(_: *const Collection) void {} inline fn ensureProtoRoot(_: *Collect" ++
     "ion) u32 { return 0; } inline fn inheritShape(_: u32, _: u32) void {} inline fn hasProtoRoot(_: " ++
     "u32) bool { return false; } inline fn getProtoForShape(_: u32) ?*Collection { return null; } inl" ++
     "ine fn getProto(_: *const Collection) ?*Collection { return null; } inline fn constructObj(_: Ca" ++

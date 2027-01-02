@@ -7,6 +7,7 @@ const NumberBuiltin = _zls.NumberBuiltin;
 const SliceObj = _zls.SliceObj;
 const SlicePool = _zls.SlicePool;
 const String = _zls.String;
+const StringUtf8 = _zls.StringUtf8;
 const V = _zls.V;
 const plus = _zls.plus;
 var allocator: std.mem.Allocator = undefined;
@@ -27,13 +28,25 @@ pub const StringExt = struct {
 
     const dropOwnerZero = String.dropOwnerZero;
 
+    inline fn isAsciiFast(b: []const u8) bool {
+        var i: usize = 0;
+        while (i + 8 <= b.len) : (i += 8) {
+            const w = std.mem.readInt(u64, b[i..][0..8], .little);
+            if ((w & 0x8080_8080_8080_8080) != 0) return false;
+        }
+        while (i < b.len) : (i += 1) {
+            if (b[i] >= 0x80) return false;
+        }
+        return true;
+    }
+
     fn tryAppendExt(a: *V, ext: *String.ExtHeader, right_bytes: []const u8) bool {
         _ = a;
         if (ext.refs != 1) return false;
         const cur, const old_flag = .{ ext.alloc_len & String.full_mask, ext.alloc_len >> String.len_shift };
         const cap = if (ext.cap != 0) ext.cap else cur;
         const total = cur + right_bytes.len;
-        const next_flag: u2 = if (old_flag == 1 and shortAscii(right_bytes))
+        const next_flag: u2 = if (old_flag == 1 and isAsciiFast(right_bytes))
             1
         else if (old_flag == 2)
             2
@@ -68,12 +81,12 @@ pub const StringExt = struct {
 
         const hdr = String.hdrPtr(sv.owner);
         const cur_raw, const hdr_len = .{ hdr.alloc_len, hdr.alloc_len & String.len_mask };
-        if (hdr_len > String.max_shared_alloc) return false;
+        if (hdr_len > String.max_slab_alloc) return false;
         const base: [*]u8 = @ptrFromInt((sv.owner & ~@as(usize, 1)) + @sizeOf(String.Header));
         const cap = String.slab_caps[hdrSlabClass(hdr, hdr_len)];
         const cur = sv.bytes.len;
         const old_flag = cur_raw >> String.len_shift;
-        const next_flag: u2 = if (old_flag == 1 and shortAscii(right_bytes))
+        const next_flag: u2 = if (old_flag == 1 and isAsciiFast(right_bytes))
             1
         else if (old_flag == 2)
             2
@@ -83,7 +96,7 @@ pub const StringExt = struct {
         if (is_heap and hdr.refs == 1) {
             if (total <= cap) {
                 @memcpy(base[cur..total], right_bytes);
-                const front = if (String.has_frontier and total <= String.max_shared_alloc)
+                const front = if (String.has_frontier and total <= String.max_slab_alloc)
                     total << String.frontier_shift
                 else
                     0;
@@ -96,7 +109,7 @@ pub const StringExt = struct {
                 }
                 return true;
             }
-            if (total > String.max_shared_alloc) {
+            if (total > String.max_slab_alloc) {
                 const new_cap = @max(total, @max(@as(usize, 8192), cur * 2));
                 const buf = allocator.alloc(u8, new_cap) catch @panic("out of memory");
                 @memcpy(buf[0..cur], base[0..cur]);
@@ -114,7 +127,7 @@ pub const StringExt = struct {
                 a.* = V.mk(V.TAG_HEAP_STR, @intFromPtr(ext));
                 return true;
             }
-            const cap_h = @min(@as(usize, String.max_shared_alloc), @max(total, cur * 2));
+            const cap_h = @min(@as(usize, String.max_slab_alloc), @max(total, cur * 2));
             const mem = allocInlineCap(total, cap_h);
             @memcpy(mem.dst[0..cur], base[0..cur]);
             @memcpy(mem.dst[cur..total], right_bytes);
@@ -124,6 +137,7 @@ pub const StringExt = struct {
             return true;
         }
         if (comptime String.has_frontier) {
+            if (old_flag == 1 and next_flag != 1) return false;
             if (sv.bytes.ptr == base and cur == hdrFrontier(hdr) and total <= cap) {
                 @memcpy(base[cur..total], right_bytes);
                 hdr.alloc_len = (hdr.alloc_len & (String.len_mask | String.cls_mask)) |
@@ -314,12 +328,60 @@ pub const StringExt = struct {
         return V.mk(V.TAG_HEAP_STR, mem.owner);
     }
 
-    var short_slice_cache: [1024]?*String.Header = @splat(null);
+    pub fn concatChainMove(lhs_owned: V, tail: []const V) V {
+        defer for (tail) |p| p.drop();
+
+        if (tail.len == 0) return lhs_owned;
+        var nbuf: [64]u8, var ibuf: [16]u8 = .{ undefined, undefined };
+        var sbuf: [1024]u8, var pos: usize = .{ undefined, 0 };
+        var all_ascii, var overflow = .{ true, false };
+        for (tail, 0..) |p, idx| {
+            const ch = chainChunk(p, &all_ascii, &ibuf, &nbuf) orelse {
+                var acc = lhs_owned;
+                if (!overflow and pos > 0) {
+                    if (!tryAppend(&acc, sbuf[0..pos])) {
+                        const tv = if (all_ascii)
+                            copyAscii(sbuf[0..pos])
+                        else
+                            copy(sbuf[0..pos]);
+                        acc = plus(acc, tv);
+                    }
+                }
+                for (tail[if (overflow) 0 else idx..]) |q| acc = plus(acc, q.read());
+                return acc;
+            };
+            if (!overflow and pos + ch.len <= sbuf.len) {
+                if (ch.len > 0) @memcpy(sbuf[pos..][0..ch.len], ch);
+            } else overflow = true;
+            pos += ch.len;
+        }
+        var lhs = lhs_owned;
+        if (!overflow) {
+            if (tryAppend(&lhs, sbuf[0..pos])) return lhs;
+            const tv = if (all_ascii)
+                copyAscii(sbuf[0..pos])
+            else
+                copy(sbuf[0..pos]);
+            return plus(lhs, tv);
+        }
+        const heap = allocator.alloc(u8, pos) catch @panic("out of memory");
+        defer allocator.free(heap);
+        var wpos: usize = 0;
+        for (tail) |p| {
+            const ch = chainChunk(p, &all_ascii, &ibuf, &nbuf).?;
+            if (ch.len > 0) @memcpy(heap[wpos..][0..ch.len], ch);
+            wpos += ch.len;
+        }
+        if (tryAppend(&lhs, heap)) return lhs;
+        return plus(lhs, if (all_ascii) copyAscii(heap) else copy(heap));
+    }
+
+    var short_slice_cache: [4096]?*String.Header = @splat(null);
     var short_slice_dirty: bool = false;
 
     pub fn internShortAscii(sub: []const u8) V {
         if (sub.len <= 2) return copyAscii(sub);
-        const idx: usize = @intCast(std.hash.Wyhash.hash(0, sub) & 1023);
+        const idx: usize = @intCast(std.hash.Wyhash.hash(0, sub) & 4095);
         if (short_slice_cache[idx]) |hdr| {
             const ow = @intFromPtr(hdr) | 1;
             if (String.eql(String.ownerBase(ow)[0 .. hdr.alloc_len & String.len_mask], sub)) {
@@ -368,149 +430,27 @@ pub const StringExt = struct {
         }
     }
 
-    const Utf16LenSlot = struct {
-        ptr: ?[*]const u8 = null,
-        byte_len: usize = 0,
-        u16_len: usize = 0,
-        owner: usize = 0,
-    };
-    const Utf8CurSlot = struct {
-        ptr: ?[*]const u8 = null,
-        byte_len: usize = 0,
-        u16_idx: usize = 0,
-        byte_off: usize = 0,
-        owner: usize = 0,
-    };
-
-    var utf16_len_cache: [2]Utf16LenSlot = .{ .{}, .{} };
-    var utf16_len_next: u1 = 0;
-    var utf8_cur_cache: [2]Utf8CurSlot = .{ .{}, .{} };
-    var utf8_cur_next: u1 = 0;
-
-    pub inline fn invalidateUtf8Caches(owner: usize) void {
-        inline for (0..2) |k| {
-            if (utf16_len_cache[k].owner == owner) utf16_len_cache[k].ptr = null;
-            if (utf8_cur_cache[k].owner == owner) utf8_cur_cache[k].ptr = null;
-        }
-    }
-
-    pub fn utf16Len(s: String) usize {
-        if (String.isAscii(s)) return s.bytes.len;
-        inline for (0..2) |k| {
-            if (utf16_len_cache[k].ptr == s.bytes.ptr and utf16_len_cache[k].byte_len == s.bytes.len) {
-                return utf16_len_cache[k].u16_len;
-            }
-        }
-        const n = std.unicode.calcUtf16LeLen(s.bytes) catch @panic("invalid UTF-8");
-        const idx: usize = utf16_len_next;
-        utf16_len_next +%= 1;
-        utf16_len_cache[idx] = .{
-            .ptr = s.bytes.ptr,
-            .byte_len = s.bytes.len,
-            .u16_len = n,
-            .owner = s.owner,
+    pub fn allocExtConcat(ab: []const u8, bb: []const u8, known_ascii: bool) V {
+        const total = ab.len + bb.len;
+        const cap = @min(String.max_growth_cap, @max(total, ab.len * 2));
+        const buf = allocator.alloc(u8, cap) catch @panic("out of memory");
+        @memcpy(buf[0..ab.len], ab);
+        @memcpy(buf[ab.len..total], bb);
+        const ext = allocator.create(String.ExtHeader) catch @panic("out of memory");
+        const flag: usize = if (known_ascii) 1 else 0;
+        ext.* = .{
+            .refs = 1,
+            .base_ptr = buf.ptr,
+            .alloc_len = total | (flag << String.len_shift),
+            .cap = cap,
         };
-        return n;
+        String.trackAlloc(cap);
+        return V.mk(V.TAG_HEAP_STR, @intFromPtr(ext));
     }
 
-    pub fn decodeAtU16(
-        s: String,
-        target_u16: usize,
-        comptime as_cp: bool,
-    ) ?(if (as_cp) u21 else u16) {
-        const bytes = s.bytes;
-
-        var slot: *Utf8CurSlot = undefined;
-        var hit = false;
-        inline for (0..2) |k| {
-            if (utf8_cur_cache[k].ptr == bytes.ptr and utf8_cur_cache[k].byte_len == bytes.len) {
-                slot = &utf8_cur_cache[k];
-                hit = true;
-                break;
-            }
-        }
-        if (!hit) {
-            const idx: usize = utf8_cur_next;
-            utf8_cur_next +%= 1;
-            slot = &utf8_cur_cache[idx];
-        }
-        var i: usize = if (hit and target_u16 >= slot.u16_idx) slot.byte_off else 0;
-        var u: usize = if (hit and target_u16 >= slot.u16_idx) slot.u16_idx else 0;
-        while (i < bytes.len) {
-            const b0 = bytes[i];
-            if (b0 < 0x80) {
-                if (u == target_u16) {
-                    slot.* = .{
-                        .ptr = bytes.ptr,
-                        .byte_len = bytes.len,
-                        .u16_idx = u,
-                        .byte_off = i,
-                        .owner = s.owner,
-                    };
-                    return b0;
-                }
-                i += 1;
-                u += 1;
-                continue;
-            }
-            const seq_len = std.unicode.utf8ByteSequenceLength(b0) catch return null;
-            if (i + seq_len > bytes.len) return null;
-            const cp = std.unicode.utf8Decode(bytes[i .. i + seq_len]) catch return null;
-            if (cp < 0x10000) {
-                if (u == target_u16) {
-                    slot.* = .{
-                        .ptr = bytes.ptr,
-                        .byte_len = bytes.len,
-                        .u16_idx = u,
-                        .byte_off = i,
-                        .owner = s.owner,
-                    };
-                    return @intCast(cp);
-                }
-                i += seq_len;
-                u += 1;
-            } else {
-                if (u == target_u16) {
-                    slot.* = .{
-                        .ptr = bytes.ptr,
-                        .byte_len = bytes.len,
-                        .u16_idx = u,
-                        .byte_off = i,
-                        .owner = s.owner,
-                    };
-                    if (comptime as_cp) {
-                        return cp;
-                    }
-                    return @intCast(0xD800 + ((cp - 0x10000) >> 10));
-                }
-                if (u + 1 == target_u16) {
-                    slot.* = .{
-                        .ptr = bytes.ptr,
-                        .byte_len = bytes.len,
-                        .u16_idx = u,
-                        .byte_off = i,
-                        .owner = s.owner,
-                    };
-                    return @intCast(0xDC00 + ((cp - 0x10000) & 0x3FF));
-                }
-                i += seq_len;
-                u += 2;
-            }
-        }
-        return null;
-    }
-
-    pub inline fn charCodeAtUsize(s: String, target_u16: usize) ?u16 {
-        if (String.isAscii(s)) {
-            return if (target_u16 < s.bytes.len) s.bytes[target_u16] else null;
-        }
-        return decodeAtU16(s, target_u16, false);
-    }
-
-    pub inline fn codePointAtUsize(s: String, target_u16: usize) ?u21 {
-        if (String.isAscii(s)) {
-            return if (target_u16 < s.bytes.len) s.bytes[target_u16] else null;
-        }
-        return decodeAtU16(s, target_u16, true);
-    }
+    pub const invalidateUtf8Caches = StringUtf8.invalidateUtf8Caches;
+    pub const utf16Len = StringUtf8.utf16Len;
+    pub const decodeAtU16 = StringUtf8.decodeAtU16;
+    pub const charCodeAtUsize = StringUtf8.charCodeAtUsize;
+    pub const codePointAtUsize = StringUtf8.codePointAtUsize;
 };

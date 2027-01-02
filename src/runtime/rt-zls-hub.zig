@@ -205,6 +205,7 @@ pub const SlicePool = @import("core/rt-lifecycle.zig").SlicePool;
 pub const str = @import("core/rt-lifecycle.zig").str;
 pub const strLit = @import("core/rt-lifecycle.zig").strLit;
 pub const StringExt = @import("core/rt-string-ext.zig").StringExt;
+pub const StringUtf8 = @import("core/rt-string-utf8.zig").StringUtf8;
 pub const String = @import("core/rt-string.zig").String;
 pub const ascii_chars = @import("core/runtime.zig").ascii_chars;
 pub const CallableObj = @import("core/runtime.zig").CallableObj;

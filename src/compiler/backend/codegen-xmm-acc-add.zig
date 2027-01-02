@@ -222,6 +222,7 @@ fn tryEmitPropReadAdd(e: anytype, acc: usize, add_rhs: Json, id: usize) WriteErr
                 .{ id, ic, id, id, acc },
             );
         }
+
         try e.out.print("Collection.addPropNumICSlow(&vars[{d}], _pb{d}, \"", .{ acc, id });
         try e.escaped(prop);
         try e.out.print("\", &prop_ics[{d}]);\n", .{ic});
@@ -248,11 +249,18 @@ fn tryEmitNestedPropAdd(e: anytype, acc: usize, add_rhs: Json, id: usize) WriteE
     const ib = at(add_rhs, 1);
     const prop = at(at(add_rhs, 2), 1).string;
     const ic_out = e.nextIC("prop_ic_count");
-    try e.out.print("{{ const _no{d}: V = Collection.getStrBorrowedIC(", .{id});
+    try e.put("{\n");
+    try e.out.print("var _no_own{d} = false;\nconst _nob{d}: V = ", .{ id, id });
     try e.emitBorrowed(at(ib, 1));
-    try e.put(", \"");
+    try e.out.print(";\nconst _no{d}: V = blk__no{d}: {{\n", .{ id, id });
+    try e.out.print("if (comptime @hasDecl(Collection, \"getStrSlotRawIC\")) {{\n", .{});
+    try e.out.print("if (Collection.getStrSlotRawIC(_nob{d}, \"", .{id});
     try e.escaped(at(at(ib, 2), 1).string);
-    try e.out.print("\", &prop_ics[{d}]); defer _no{d}.drop();\n", .{ ic_out, id });
+    try e.out.print("\", &prop_ics[{d}])) |_rv| break :blk__no{d} _rv;\n}}\n", .{ ic_out, id });
+    try e.out.print("_no_own{d} = true;\n", .{id});
+    try e.out.print("break :blk__no{d} Collection.getStrBorrowedIC(_nob{d}, \"", .{ id, id });
+    try e.escaped(at(at(ib, 2), 1).string);
+    try e.out.print("\", &prop_ics[{d}]);\n}};\ndefer if (_no_own{d}) _no{d}.drop();\n", .{ ic_out, id, id });
 
     if (is(prop, "length")) {
         try e.out.print(
@@ -322,16 +330,28 @@ fn tryEmitDenseArrAdd(e: anytype, acc: usize, add_rhs: Json, id: usize) WriteErr
     if (nested or direct) {
         if (nested) {
             const ic_a = e.nextIC("prop_ic_count");
-            try e.out.print("{{ const _ab{d}: V = Collection.getStrBorrowedIC(", .{id});
+            try e.put("{\n");
+            try e.out.print("var _ab_own{d} = false;\nconst _abb{d}: V = ", .{ id, id });
             try e.emitBorrowed(at(base, 1));
-            try e.put(", \"");
+            try e.out.print(";\nconst _ab{d}: V = blk__ab{d}: {{\n", .{ id, id });
+            try e.out.print("if (comptime @hasDecl(Collection, \"getStrSlotRawIC\")) {{\n", .{});
+            try e.out.print("if (Collection.getStrSlotRawIC(_abb{d}, \"", .{id});
             try e.escaped(at(at(base, 2), 1).string);
-            try e.out.print("\", &prop_ics[{d}]); defer _ab{d}.drop();\n", .{ ic_a, id });
+            try e.out.print("\", &prop_ics[{d}])) |_rv| break :blk__ab{d} _rv;\n}}\n", .{ ic_a, id });
+            try e.out.print("_ab_own{d} = true;\n", .{id});
+            try e.out.print("break :blk__ab{d} Collection.getStrBorrowedIC(_abb{d}, \"", .{ id, id });
+            try e.escaped(at(at(base, 2), 1).string);
+            try e.out.print(
+                "\", &prop_ics[{d}]);\n}};\n" ++
+                    "defer if (_ab_own{d}) _ab{d}.drop();\n",
+                .{ ic_a, id, id },
+            );
         } else {
             try e.out.print("{{ const _ab{d}: V = ", .{id});
             try e.emitBorrowed(base);
             try e.put(";\n");
         }
+
         try e.out.print("const _ai{d}: f64 = ", .{id});
         try native.emitNumExpr(e, idx_n, false);
         try e.out.print(

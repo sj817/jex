@@ -23,6 +23,7 @@ fn is(a: S, b: S) bool {
 
 const em = @import("codegen-emitter.zig");
 const borrow = @import("codegen-borrow.zig");
+const raw_get = @import("codegen-raw-get.zig");
 const entry_chunks = @import("codegen-entry-chunks.zig");
 
 pub const isEqOp = em.isEqOp;
@@ -326,6 +327,8 @@ const Emitter = struct {
             return true;
         } else if (try borrow.tryEmitPropEqStrLit(self, op, args, self.serial, false)) {
             return true;
+        } else if (try raw_get.tryEmitPropCmpRaw(self, op, args, self.serial)) {
+            return true;
         } else if (isEqOp(op) and args.len == 2 and
             self.isBorrowable(args[0]) and self.isBorrowable(args[1]))
         {
@@ -347,6 +350,8 @@ const Emitter = struct {
             try self.out.print("_e{d}, ", .{eid});
             try self.emitBorrowed(args[1]);
             try self.put("); }");
+        } else if (try raw_get.tryEmitPropTruthIC(self, cond)) {
+            return true;
         } else if (self.isBorrowable(cond)) {
             try self.put("V.truthy(");
             try self.emitBorrowed(cond);

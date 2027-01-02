@@ -27,8 +27,8 @@ pub const CycleGc = struct {
     const STATIC_IMMORTAL: u32 = std.math.maxInt(u32);
 
     const static_cap: usize = 4096;
-    pub const min_threshold: usize = 2048;
-    pub const max_threshold: usize = 65536;
+    pub const min_threshold: usize = 8192;
+    pub const max_threshold: usize = 262144;
     pub var threshold: usize = min_threshold;
 
     var purple_buf: [static_cap]*Collection = undefined;
@@ -97,20 +97,19 @@ pub const CycleGc = struct {
             .mime_params,
             => true,
             .array => blk: {
-                if (c.data.array_extra != null or c.items.len > 16) break :blk false;
+                if (c.data.array_extra != null or c.items.len > 32) break :blk false;
                 for (c.items) |v| {
-                    const ok = v.isNum() or v.isBool() or v.isNil() or v.isUndef() or v.isStr();
-                    if (!ok) break :blk false;
+                    if (v.isCol() or v.isCall()) break :blk false;
                 }
                 break :blk true;
             },
             .object => blk: {
-                if (c.has_accessor or c.has_proto or c.class_id != null) break :blk false;
+                // visitChildren traverses props + items only; proto is never traversed by CycleGc.
+                if (c.has_accessor) break :blk false;
                 if (c.items.len == 0) break :blk true;
-                if (!c.isDense() or c.items.len > 16) break :blk false;
+                if (!c.isDense() or c.items.len > 32) break :blk false;
                 for (c.items) |v| {
-                    const ok = v.isNum() or v.isBool() or v.isNil() or v.isUndef() or v.isStr();
-                    if (!ok) break :blk false;
+                    if (v.isCol() or v.isCall()) break :blk false;
                 }
                 break :blk true;
             },

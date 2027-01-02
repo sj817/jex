@@ -147,7 +147,8 @@ fn tryEmitCharCodeAt(e: anytype, args: []const Json) WriteError!bool {
         try e.put(if (bi) ", false)" else ", true)");
         return true;
     }
-    return tryEmitCharCodeAtBorrowedGet(e, args);
+    if (try tryEmitCharCodeAtBorrowedGet(e, args)) return true;
+    return fm_helpers.tryEmitCharCodeAtAny(e, args);
 }
 
 fn tryEmitRegexTest(e: anytype, args: []const Json) WriteError!bool {
@@ -324,6 +325,7 @@ fn tryEmitSimpleStrMethod(e: anytype, args: []const Json) WriteError!bool {
 pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
     if (try tryEmitStaticCallDirect(e, args)) return true;
     if (try tryEmitCharCodeAt(e, args)) return true;
+    if (try fm_helpers.tryEmitPushPropFast(e, args)) return true;
     if (!isBorrowKind(args[1], true)) return false;
     if (try tryEmitRegexTest(e, args)) return true;
     if (args.len == 3 and is(args[0].string, "push")) {
@@ -340,8 +342,9 @@ pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
 }
 
 pub fn tryEmitPushFastSafe(e: anytype, args: []const Json) !bool {
-    if (args.len != 3 or !std.mem.eql(u8, args[0].string, "push") or
-        !isBorrowKind(args[1], true)) return false;
+    if (args.len != 3 or !std.mem.eql(u8, args[0].string, "push")) return false;
+    if (try fm_helpers.tryEmitPushPropFast(e, args)) return true;
+    if (!isBorrowKind(args[1], true)) return false;
     if (args[2] == .array and args[2].array.items.len > 0 and
         std.mem.eql(u8, args[2].array.items[0].string, "spread")) return false;
     try e.put("Builtins.pushFast(");

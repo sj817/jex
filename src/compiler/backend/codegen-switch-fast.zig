@@ -1,4 +1,5 @@
 const std = @import("std");
+const ops = @import("codegen-ops.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
@@ -164,16 +165,50 @@ pub fn tryEmitFastSwitch(e: anytype, args: []const Json, id: usize) WriteError!b
 
     if (mode == null or case_count < 3) return false;
 
-    try e.out.print("{{ const selector{d}:V=", .{id});
-    try e.emit(args[0]);
-    try e.out.print("; defer selector{d}.drop();\n", .{id});
-
-    if (mode.? == .str_swar) {
-        try emitStrSwarDispatch(e, cases[0..case_count], default_arm, id);
+    try e.put("{\n");
+    const sel_n = args[0];
+    const raw_sel = !e.has_proxy and !e.has_accessors and !e.async_mode and
+        sel_n == .array and sel_n.array.items.len == 3 and is(tag(sel_n), "get") and
+        at(sel_n, 2) == .array and at(sel_n, 2).array.items.len == 2 and is(tag(at(sel_n, 2)), "str") and
+        !is(at(at(sel_n, 2), 1).string, "length") and ops.isBorrowableGetBase(e, at(sel_n, 1), at(sel_n, 2));
+    if (raw_sel) {
+        const ic = e.nextIC("prop_ic_count");
+        const key = at(at(sel_n, 2), 1).string;
+        try e.out.print("const case{d}: usize = sblk{d}: {{\nconst _spb{d} = ", .{ id, id, id });
+        try e.emitBorrowed(at(sel_n, 1));
+        try e.out.print(";\nif (comptime @hasDecl(Collection, \"getStrSlotRawIC\")) {{\n", .{});
+        try e.out.print("if (Collection.getStrSlotRawIC(_spb{d}, \"", .{id});
+        try e.escaped(key);
+        try e.out.print("\", &prop_ics[{d}])) |selector{d}| {{\n", .{ ic, id });
+        if (mode.? == .str_swar) {
+            try emitStrSwarDispatch(e, cases[0..case_count], default_arm, id);
+        } else {
+            try emitIntI32Dispatch(e, cases[0..case_count], default_arm, id);
+        }
+        try e.out.print("break :sblk{d} case{d};\n}}\n}}\n", .{ id, id });
+        try e.out.print(
+            "const selector{d}: V = " ++
+                "Collection.getStrBorrowedIC(_spb{d}, \"",
+            .{ id, id },
+        );
+        try e.escaped(key);
+        try e.out.print("\", &prop_ics[{d}]);\ndefer selector{d}.drop();\n", .{ ic, id });
+        if (mode.? == .str_swar) {
+            try emitStrSwarDispatch(e, cases[0..case_count], default_arm, id);
+        } else {
+            try emitIntI32Dispatch(e, cases[0..case_count], default_arm, id);
+        }
+        try e.out.print("break :sblk{d} case{d};\n}};\n", .{ id, id });
     } else {
-        try emitIntI32Dispatch(e, cases[0..case_count], default_arm, id);
+        try e.out.print("const selector{d}: V = ", .{id});
+        try e.emit(sel_n);
+        try e.out.print(";\ndefer selector{d}.drop();\n", .{id});
+        if (mode.? == .str_swar) {
+            try emitStrSwarDispatch(e, cases[0..case_count], default_arm, id);
+        } else {
+            try emitIntI32Dispatch(e, cases[0..case_count], default_arm, id);
+        }
     }
-
     const previous = try e.beginZone();
     if (all_terminate) {
         try e.out.print("switch (case{d}) {{\n", .{id});

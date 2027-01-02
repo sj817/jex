@@ -9,6 +9,7 @@ const Class = _zls.Class;
 const ClassCache = _zls.ClassCache;
 const Collection = _zls.Collection;
 const CollectionOps = _zls.CollectionOps;
+const DateBuiltin = _zls.DateBuiltin;
 const Flow = _zls.Flow;
 const Frame = _zls.Frame;
 const GeneratorOps = _zls.GeneratorOps;
@@ -275,20 +276,11 @@ pub const ShapeTableIcMethod = struct {
             return .undef;
         }
         if (self.kind == .date) {
-            const dm = [_][]const u8{
-                "getTime",         "setTime",            "toISOString",     "toUTCString",
-                "toDateString",    "toTimeString",       "toJSON",          "getTimezoneOffset",
-                "getFullYear",     "getUTCFullYear",     "getMonth",        "getUTCMonth",
-                "getDate",         "getUTCDate",         "getDay",          "getUTCDay",
-                "getHours",        "getUTCHours",        "getMinutes",      "getUTCMinutes",
-                "getSeconds",      "getUTCSeconds",      "getMilliseconds", "getUTCMilliseconds",
-                "setFullYear",     "setUTCFullYear",     "setMonth",        "setUTCMonth",
-                "setDate",         "setUTCDate",         "setHours",        "setUTCHours",
-                "setMinutes",      "setUTCMinutes",      "setSeconds",      "setUTCSeconds",
-                "setMilliseconds", "setUTCMilliseconds",
-            };
-
-            for (dm) |s| if (std.mem.eql(u8, name, s)) fail("date methods require direct calls");
+            if (comptime @hasDecl(DateBuiltin, "lookupMethodThunk")) {
+                if (DateBuiltin.lookupMethodThunk(name)) |m| {
+                    return m;
+                }
+            }
             return .undef;
         }
 

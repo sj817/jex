@@ -410,12 +410,12 @@ fn plusSlow(a: V, b: V) V {
         }
         return num(a.number() + b.number());
     }
-    defer a.drop();
     defer b.drop();
     if (comptime feat.symbol) {
         const a_sym = a.isCol() and a.asCol().kind == .symbol;
         const b_sym = b.isCol() and b.asCol().kind == .symbol;
         if (a_sym or b_sym) {
+            a.drop();
             return Flow.throwError("TypeError", "Cannot convert a Symbol value to a string");
         }
     }
@@ -451,6 +451,13 @@ fn plusSlow(a: V, b: V) V {
         NumberBuiltin.fastNumText(b.asNum(), &y)
     else
         b.text(&y);
+    if (a.isHeapStr() and owned_a == null) {
+        var lhs = a;
+        if (String.tryAppend(&lhs, sb)) {
+            return lhs;
+        }
+    }
+    defer a.drop();
     return String.concat(sa, sb);
 }
 

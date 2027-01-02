@@ -45,7 +45,7 @@ pub const ObjectsEnum = struct {
     }
 
     inline fn fillPureShapeKeys(c: *const Collection, kbuf: *[ShapeTable.max_dense_props]V) bool {
-        if (c.shape_id == 0 or c.is_error or c.has_accessor or c.has_proto or !c.isDense()) return false;
+        if (c.shape_id == 0 or c.is_error or c.has_accessor or !c.isDense()) return false;
         if (ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]) != c.items.len) return false;
         for (kbuf[0..c.items.len]) |kv| {
             if (!isPlainKey(kv.asStr().bytes)) return false;
@@ -54,7 +54,7 @@ pub const ObjectsEnum = struct {
     }
 
     inline fn isPureShapeNoIndex(c: *const Collection) bool {
-        if (c.shape_id == 0 or c.is_error or c.has_accessor or c.has_proto) return false;
+        if (c.shape_id == 0 or c.is_error or c.has_accessor) return false;
         if (c.isDense()) {
             var kbuf: [ShapeTable.max_dense_props]V = undefined;
             return fillPureShapeKeys(c, &kbuf);
@@ -112,62 +112,72 @@ pub const ObjectsEnum = struct {
                 var kbuf: [ShapeTable.max_dense_props]V = undefined;
                 if (fillPureShapeKeys(c, &kbuf)) {
                     const out = allocator.alloc(V, items.len) catch @panic("out of memory");
-                    for (out, 0..) |*slot, k| slot.* = RtHelpers.makeStr(kbuf[k].asStr().bytes);
+                    for (out, 0..) |*slot, k| slot.* = kbuf[k].read();
                     return out;
                 }
             } else if (isPureShapeNoIndex(c)) {
                 const out = allocator.alloc(V, items.len >> 1) catch @panic("out of memory");
-                for (out, 0..) |*slot, k| slot.* = RtHelpers.makeStr(items[k << 1].asStr().bytes);
+                for (out, 0..) |*slot, k| slot.* = items[k << 1].read();
                 return out;
             }
         }
-        var seen: std.ArrayList([]const u8) = .empty;
+        const SeenEntry = struct { name: []const u8, val: ?V };
+        var seen: std.ArrayList(SeenEntry) = .empty;
         defer seen.deinit(allocator);
         var numeric_count: usize = 0;
         var dkbuf: [ShapeTable.max_dense_props]V = undefined;
         if (c.isDense()) {
             const kn = ShapeTable.fillKeys(c.shape_id, dkbuf[0..items.len]);
             for (dkbuf[0..kn]) |kv| {
-                const kname = LangOps.ownKeyName(kv.asStr().bytes) orelse continue;
+                const raw = kv.asStr().bytes;
+                const kname = LangOps.ownKeyName(raw) orelse continue;
                 if (skip_error_hidden and LangOps.isErrorHiddenKey(c, kname)) continue;
-                seen.append(allocator, kname) catch @panic("out of memory");
+                const cached: ?V = if (kname.len == raw.len) kv else null;
+                seen.append(allocator, .{ .name = kname, .val = cached }) catch @panic("out of memory");
                 if (arrayIndex(kname) != null) numeric_count += 1;
             }
         }
         var i: usize = if (c.isDense()) items.len else 0;
         while (i < items.len) : (i += 2) {
             if (!items[i].isStr()) continue;
-            const kname = LangOps.ownKeyName(items[i].asStr().bytes) orelse continue;
+            const raw = items[i].asStr().bytes;
+            const kname = LangOps.ownKeyName(raw) orelse continue;
             if (skip_error_hidden and LangOps.isErrorHiddenKey(c, kname)) continue;
             var dup = false;
-            for (seen.items) |prev| if (eq(u8, prev, kname)) {
+            for (seen.items) |prev| if (eq(u8, prev.name, kname)) {
                 dup = true;
                 break;
             };
             if (dup) continue;
-            seen.append(allocator, kname) catch @panic("out of memory");
+            const cached: ?V = if (kname.len == raw.len) items[i] else null;
+            seen.append(allocator, .{ .name = kname, .val = cached }) catch @panic("out of memory");
             if (arrayIndex(kname) != null) numeric_count += 1;
         }
         const out = allocator.alloc(V, seen.items.len) catch @panic("out of memory");
         if (numeric_count == 0) {
-            for (seen.items, 0..) |kname, k| out[k] = RtHelpers.makeStr(kname);
+            for (seen.items, 0..) |e, k| {
+                out[k] = if (e.val) |v| v.read() else RtHelpers.makeStr(e.name);
+            }
             return out;
         }
         const indices = allocator.alloc(IndexPair, numeric_count) catch @panic("out of memory");
         defer allocator.free(indices);
         var ni: usize = 0;
         var si: usize = numeric_count;
-        for (seen.items, 0..) |kname, idx_pos| {
-            if (arrayIndex(kname)) |idx| {
+        for (seen.items, 0..) |e, idx_pos| {
+            if (arrayIndex(e.name)) |idx| {
                 indices[ni] = .{ .index = idx, .pos = idx_pos };
                 ni += 1;
             } else {
-                out[si] = RtHelpers.makeStr(kname);
+                out[si] = if (e.val) |v| v.read() else RtHelpers.makeStr(e.name);
                 si += 1;
             }
         }
         std.mem.sort(IndexPair, indices, {}, lessIndex);
-        for (indices, 0..) |pair, k| out[k] = RtHelpers.makeStr(seen.items[pair.pos]);
+        for (indices, 0..) |pair, k| {
+            const e = seen.items[pair.pos];
+            out[k] = if (e.val) |v| v.read() else RtHelpers.makeStr(e.name);
+        }
         return out;
     }
 
@@ -242,6 +252,16 @@ pub const ObjectsEnum = struct {
         skip_err: bool,
         out_items: *std.ArrayList(V),
     ) bool {
+        if (comptime mode == .keys) {
+            if (!skip_proto and !skip_err and c.items.len > 0 and c.isDense()) {
+                var kbuf: [ShapeTable.max_dense_props]V = undefined;
+                if (fillPureShapeKeys(c, &kbuf)) {
+                    out_items.ensureUnusedCapacity(allocator, c.items.len) catch @panic("out of memory");
+                    for (kbuf[0..c.items.len]) |kv| out_items.appendAssumeCapacity(kv.read());
+                    return true;
+                }
+            }
+        }
         const keys = ownVisibleKeys(c, skip_err);
         defer freeKeys(keys);
         for (keys) |kv| {

@@ -13,6 +13,7 @@ const Flow = _zls.Flow;
 const Frame = _zls.Frame;
 const NodeHttpServer = _zls.NodeHttpServer;
 const Objects = _zls.Objects;
+const ProtoSlackIC = _zls.ProtoSlackIC;
 const RequestBuiltin = _zls.RequestBuiltin;
 const ResponseBuiltin = _zls.ResponseBuiltin;
 const SymbolRuntime = _zls.SymbolRuntime;
@@ -33,6 +34,21 @@ pub const CallablePropsMeta = struct {
     const invokeVal = CallableProps.invokeVal;
     const invokeSlot = CallableProps.invokeSlot;
     const rehydrateOwner = CallableProps.rehydrateOwner;
+    const InstIcEntry = struct {
+        start_proto_id: u64 = 0,
+        target_proto_id: u64 = 0,
+        epoch: u32 = 0,
+        hit: bool = false,
+        valid: bool = false,
+    };
+    const inst_ic_size: usize = 1024;
+    var inst_ic: [inst_ic_size]InstIcEntry = @splat(.{});
+
+    inline fn instIcIdx(start_id: u64, target_id: u64) usize {
+        const h = (start_id *% 0x9e3779b97f4a7c15) ^ (target_id *% 0xbf58476d1ce4e5b9);
+        return @as(usize, @truncate(h ^ (h >> 32))) & (inst_ic_size - 1);
+    }
+
     fn isInstanceOf(value: V, c: Callable) bool {
         if (comptime feat.obj_extra) {
             if (c.code == Es2025Extra.objCtor) return Es2025Extra.isObjectInstance(value);
@@ -73,14 +89,35 @@ pub const CallablePropsMeta = struct {
             }
             return false;
         };
-        var cur = if (start) |s| nextProto(s) else null;
-        var depth: usize = 0;
+        const fp = (if (start) |st| nextProto(st) else null) orelse return false;
+        if (fp.id == target_proto) return true;
+
+        const ep = ProtoSlackIC.epoch();
+        const idx = instIcIdx(fp.id, target_proto);
+        const ent = inst_ic[idx];
+        const ic_hit = ent.valid and ent.epoch == ep and
+            ent.start_proto_id == fp.id and ent.target_proto_id == target_proto;
+        if (ic_hit) return ent.hit;
+
+        var cur = nextProto(fp);
+        var depth: usize = 1;
+        var found = false;
         while (cur) |proto| : (depth += 1) {
-            if (depth >= 32) return false;
-            if (proto.id == target_proto) return true;
+            if (depth >= 32) break;
+            if (proto.id == target_proto) {
+                found = true;
+                break;
+            }
             cur = nextProto(proto);
         }
-        return false;
+        inst_ic[idx] = .{
+            .start_proto_id = fp.id,
+            .target_proto_id = target_proto,
+            .epoch = ep,
+            .hit = found,
+            .valid = true,
+        };
+        return found;
     }
 
     const MetaTarget = struct { props: *Collection, owner: ?*Collection };

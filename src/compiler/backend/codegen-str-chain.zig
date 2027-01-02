@@ -365,6 +365,37 @@ pub fn tryEmitFusedConcatPair(e: anytype, stmts: []const Json, idx: usize) Write
     return true;
 }
 
+pub fn tryEmitSetLocalConcatInPlace(e: anytype, acc: usize, rhs: Json) WriteError!bool {
+    if (e.async_mode or e.entry_chunk_mode or e.has_symbol or e.has_proxy) return false;
+    if (e.isNumSlot(acc) or e.isBoolSlot(acc) or e.isNumArrSlot(acc)) return false;
+    if (rhs != .array or rhs.array.items.len != 3 or !is(tag(rhs), "+")) return false;
+    if (at(rhs, 1) != .array or !is(tag(at(rhs, 1)), "+")) return false;
+
+    var leaves: [32]Json = undefined;
+    var raw_count: usize = 0;
+    if (!flattenAddLeft(at(rhs, 1), &leaves, &raw_count)) return false;
+    if (raw_count >= leaves.len) return false;
+    leaves[raw_count] = at(rhs, 2);
+    raw_count += 1;
+
+    if (raw_count < 3 or !isLocalSlot(leaves[0], acc)) return false;
+    if (!isStrLit(leaves[1])) return false;
+    for (leaves[1..raw_count]) |lf| {
+        if (!isPureConcatNode(e, lf) or nodeMentionsLocal(lf, acc)) return false;
+    }
+
+    try e.put("{\nconst _tail = ");
+    try emitChainFromLeaves(e, leaves[1..raw_count]);
+    try e.out.print(";\nOps.addInPlace(&vars[{d}], _tail);\n}}\n", .{acc});
+    if (e.exceptions) {
+        try e.out.print("if (process_exiting or pending != null) break :exit{d};\n", .{e.zone});
+    }
+    if (e.isStrSlot(acc)) {
+        try e.out.print("sm_{d}.valid = false; sm_{d}.fast_ascii = false;\n", .{ acc, acc });
+    }
+    e.invalidateTypeofSlot(acc);
+    return true;
+}
 pub const isKnownNumLocal = slice_fold.isKnownNumLocal;
 pub const saveKnownNumMask = slice_fold.saveKnownNumMask;
 pub const restoreKnownNumMask = slice_fold.restoreKnownNumMask;

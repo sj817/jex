@@ -193,7 +193,7 @@ pub const CycleGcSweep = struct {
         CycleGc.white_buf.clearRetainingCapacity();
 
         var next_threshold = CycleGc.threshold;
-        if (freed_roots * 8 < scanned_roots) {
+        if (freed_roots * 10 < scanned_roots) {
             next_threshold = @min(CycleGc.max_threshold, next_threshold * 2);
         } else if (freed_roots * 2 >= scanned_roots) {
             next_threshold = @max(CycleGc.min_threshold, next_threshold / 2);

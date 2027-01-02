@@ -2,6 +2,7 @@
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
+const use_arc = _zls.use_arc;
 const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
@@ -32,20 +33,37 @@ pub const CallableProps = struct {
     const ProtoKey = struct { code: usize, env_id: u64 };
     var named_props: std.AutoHashMapUnmanaged(usize, *Collection) = .empty;
     var env_protos: std.AutoHashMapUnmanaged(ProtoKey, V) = .empty;
-    var static_envs: std.ArrayListUnmanaged(*Collection) = .empty;
+    const StaticEnv = struct { owner: *CallableObj, env: *Collection };
+    var static_envs: std.ArrayListUnmanaged(StaticEnv) = .empty;
 
     fn cleanup() void {
-        var it = named_props.valueIterator();
-        while (it.next()) |ptr| ptr.*.drop();
-        var pit = env_protos.valueIterator();
-        while (pit.next()) |vp| vp.drop();
-        for (static_envs.items) |env| env.drop();
-        named_props.deinit(allocator);
-        env_protos.deinit(allocator);
-        static_envs.deinit(allocator);
+        var local_named = named_props;
+        var local_protos = env_protos;
+        var local_envs = static_envs;
         named_props = .empty;
         env_protos = .empty;
         static_envs = .empty;
+        defer local_named.deinit(allocator);
+        defer local_protos.deinit(allocator);
+        defer local_envs.deinit(allocator);
+        for (local_envs.items) |se| se.owner.c.env = null;
+        var it = local_named.valueIterator();
+        while (it.next()) |ptr| {
+            if (comptime use_arc) {
+                if (ptr.*.refs > 0) ptr.*.drop();
+            } else {
+                ptr.*.drop();
+            }
+        }
+        var pit = local_protos.valueIterator();
+        while (pit.next()) |vp| vp.drop();
+        for (local_envs.items) |se| {
+            if (comptime use_arc) {
+                if (se.env.refs > 0) se.env.drop();
+            } else {
+                se.env.drop();
+            }
+        }
         ClassCache.cleanupParentCalls();
         FnOwnerDetach.cleanupWeakFnProps();
         ShapeTable.cleanup();
@@ -73,7 +91,7 @@ pub const CallableProps = struct {
         const env = Collection.make(true, &.{}).asCol();
         o.c.env = env;
         if (o.refs == std.math.maxInt(u32)) {
-            static_envs.append(allocator, env) catch @panic("out of memory");
+            static_envs.append(allocator, .{ .owner = o, .env = env }) catch @panic("out of memory");
         }
         return env;
     }

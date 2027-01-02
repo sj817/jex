@@ -73,6 +73,7 @@ fn tryEmitSetAddInPlace(e: anytype, acc: usize, rhs: Json) WriteError!bool {
     if (!e.async_mode and (e.isNumSlot(acc) or e.isBoolSlot(acc) or e.isNumArrSlot(acc)))
         return false;
     if (rhs != .array or rhs.array.items.len != 3 or !is(tag(rhs), "+")) return false;
+    if (try @import("codegen-str-chain.zig").tryEmitSetLocalConcatInPlace(e, acc, rhs)) return true;
     const lhs = at(rhs, 1);
     const add_rhs = at(rhs, 2);
     if (lhs != .array or lhs.array.items.len != 2 or !is(tag(lhs), "local")) return false;
@@ -126,22 +127,20 @@ fn tryEmitSetAddInPlace(e: anytype, acc: usize, rhs: Json) WriteError!bool {
     }
 
     if (!exprSafeForAddInPlace(add_rhs, acc)) {
-        if (e.async_mode or !e.exceptions) return false;
+        if (e.async_mode) return false;
         if (add_rhs != .array or add_rhs.array.items.len == 0) return false;
         const rop = tag(add_rhs);
         if (!is(rop, "call") and !is(rop, "method") and !is(rop, "invoke")) return false;
         try e.put("{\nconst _air = ");
         try e.emit(add_rhs);
-        try e.out.print(
-            \\;
-            \\if (process_exiting or pending != null) {{
-            \\    _air.drop();
-            \\    break :exit{d};
-            \\}}
-            \\Ops.addInPlace(&
-        ,
-            .{e.zone},
-        );
+        try e.put(";\n");
+        if (e.exceptions) {
+            try e.out.print(
+                "if (process_exiting or pending != null) {{ _air.drop(); break :exit{d}; }}\n",
+                .{e.zone},
+            );
+        }
+        try e.put("Ops.addInPlace(&");
         try @import("codegen-emitter.zig").emitSlotRef(e, acc);
         try e.put(", _air);\n}\n");
         if (e.isStrSlot(acc)) {
@@ -165,6 +164,23 @@ fn tryEmitSetAddInPlace(e: anytype, acc: usize, rhs: Json) WriteError!bool {
             try e.out.print("sm_{d}.valid = false; sm_{d}.fast_ascii = false;\n", .{ acc, acc });
         }
         e.invalidateTypeofSlot(acc);
+    }
+    return true;
+}
+
+fn tryEmitGlobalAddInPlace(e: anytype, gid: i64, rhs: Json) WriteError!bool {
+    if (e.has_proxy or e.has_symbol or e.has_bigint) return false;
+    if (rhs != .array or rhs.array.items.len != 3 or !is(tag(rhs), "+")) return false;
+    const lhs = at(rhs, 1);
+    const add_rhs = at(rhs, 2);
+    if (lhs != .array or lhs.array.items.len != 2 or !is(tag(lhs), "global")) return false;
+    if (at(lhs, 1) != .integer or at(lhs, 1).integer != gid) return false;
+    if (!exprSafeForAddInPlace(add_rhs, std.math.maxInt(usize))) return false;
+    try e.out.print("Ops.addInPlace(globalSlot({d}), ", .{gid});
+    try e.emit(add_rhs);
+    try e.put(");\n");
+    if (e.exceptions and !isNoThrowAddRhs(e, add_rhs)) {
+        try e.out.print("if (process_exiting or pending != null) break :exit{d};\n", .{e.zone});
     }
     return true;
 }
@@ -194,6 +210,7 @@ pub fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool
             .{ args[0].integer, args[0].integer },
         );
     } else if (is(op, "globalSet")) {
+        if (try tryEmitGlobalAddInPlace(e, args[0].integer, args[1])) return true;
         try e.out.print("V.replace(globalSlot({d}), ", .{args[0].integer});
         try e.emit(args[1]);
         try e.put(");\n");

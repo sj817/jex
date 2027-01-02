@@ -24,7 +24,9 @@ pub const String = struct {
         alloc_len: usize,
         cap: usize = 0,
     };
-    const max_shared_alloc: usize = 4096;
+    const max_slab_alloc: usize = 4096;
+    const max_shared_alloc: usize = 65536;
+    const max_growth_cap: usize = 16 * 1024 * 1024;
     const len_shift = @bitSizeOf(usize) - 2;
     const full_mask: usize = (@as(usize, 1) << len_shift) - 1;
     const has_frontier = @bitSizeOf(usize) >= 64;
@@ -72,7 +74,7 @@ pub const String = struct {
     }
 
     inline fn setHdrLen(hdr: *Header, len: usize, flag: u2) void {
-        const front = if (has_frontier and len <= max_shared_alloc)
+        const front = if (has_frontier and len <= max_slab_alloc)
             len << frontier_shift
         else
             0;
@@ -174,7 +176,7 @@ pub const String = struct {
     }
 
     fn allocInlineCap(len: usize, cap_hint: usize) InlineMem {
-        const use_cap = if (has_frontier and cap_hint > len and cap_hint <= max_shared_alloc)
+        const use_cap = if (has_frontier and cap_hint > len and cap_hint <= max_slab_alloc)
             cap_hint
         else
             len;
@@ -201,7 +203,7 @@ pub const String = struct {
             @sizeOf(Header) + len,
         ) catch @panic("out of memory")).ptr;
         const hdr: *Header = @ptrCast(base);
-        const front = if (has_frontier and len <= max_shared_alloc)
+        const front = if (has_frontier and len <= max_slab_alloc)
             len << frontier_shift
         else
             0;
@@ -325,6 +327,7 @@ pub const String = struct {
             return copyAscii(sub);
         }
         const plen = ownerLen(base.owner);
+        if (sub.len <= 24 and sub.len < (plen + 3) / 4) return StringExt.internShortAscii(sub);
         if (plen <= max_shared_alloc or sub.len >= (plen + 3) / 4) {
             @as(*u32, @ptrFromInt(base.owner & ~@as(usize, 1))).* += 1;
             if (sub.ptr == ownerBase(base.owner) and sub.len == plen) return V.mk(V.TAG_HEAP_STR, base.owner);
@@ -332,7 +335,6 @@ pub const String = struct {
             return V.mk(V.TAG_SLICE_STR, @intFromPtr(sl));
         }
 
-        if (sub.len <= 24) return StringExt.internShortAscii(sub);
         return copyAscii(sub);
     }
 
@@ -347,6 +349,8 @@ pub const String = struct {
             return @call(.never_inline, copy, .{sub});
         }
         const plen = ownerLen(base.owner);
+        if (sub.len >= 3 and sub.len <= 24 and sub.len < (plen + 3) / 4)
+            return StringExt.internShortUtf8(sub);
         if (plen <= max_shared_alloc or sub.len >= (plen + 3) / 4) {
             @as(*u32, @ptrFromInt(base.owner & ~@as(usize, 1))).* += 1;
             if (sub.ptr == ownerBase(base.owner) and sub.len == plen) return V.mk(V.TAG_HEAP_STR, base.owner);
@@ -354,7 +358,6 @@ pub const String = struct {
             return V.mk(V.TAG_SLICE_STR, @intFromPtr(sl));
         }
 
-        if (sub.len >= 3 and sub.len <= 24) return StringExt.internShortUtf8(sub);
         return @call(.never_inline, copy, .{sub});
     }
 
@@ -417,15 +420,18 @@ pub const String = struct {
         if (Ops.tryAppendInPlace(a, b)) |res| return res;
         const ascii_a = isAsciiValue(a) or (a.asStr().owner == 0 and shortAscii(ab));
         const ascii_b = isAsciiValue(b) or (b.asStr().owner == 0 and shortAscii(bb));
-        const cap_hint = if ((a.isHeapStr() or a.isSliceStr()) and ab.len + bb.len <= max_shared_alloc)
-            @min(@as(usize, max_shared_alloc), @max(ab.len + bb.len, ab.len * 2))
-        else
-            ab.len + bb.len;
+        const total = ab.len + bb.len;
+        const known_ascii = ascii_a and ascii_b;
         defer {
             a.drop();
             b.drop();
         }
-        return concatWithFlagCap(ab, bb, ascii_a and ascii_b, cap_hint);
+        if (total > max_slab_alloc and ab.len >= 64) return StringExt.allocExtConcat(ab, bb, known_ascii);
+        var cap_hint = total;
+        if ((a.isHeapStr() or a.isSliceStr()) and total <= max_slab_alloc) {
+            cap_hint = @min(max_slab_alloc, @max(total, ab.len * 2));
+        }
+        return concatWithFlagCap(ab, bb, known_ascii, cap_hint);
     }
 
     inline fn decOwner(owner: usize) void {
@@ -503,13 +509,9 @@ pub const String = struct {
         dropOwnerZero(mem.owner);
     }
 
-    const tryAppendExt = StringExt.tryAppendExt;
     pub const tryAppend = StringExt.tryAppend;
-    const fmtNumPart = StringExt.fmtNumPart;
-    const concatChainSlow = StringExt.concatChainSlow;
-    const chainEstLen = StringExt.chainEstLen;
-    const chainChunk = StringExt.chainChunk;
     pub const concatLitIntLit = StringExt.concatLitIntLit;
     pub const concatChain = StringExt.concatChain;
+    pub const concatChainMove = StringExt.concatChainMove;
     const cleanup = StringExt.cleanup;
 };

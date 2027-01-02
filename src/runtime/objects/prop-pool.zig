@@ -212,6 +212,20 @@ pub const CollectionPool = struct {
     // since allocCap overwrites the entire Collection header on the next pop().
     pub inline fn fastDropInline(self: *Collection) bool {
         const b = self.inline_bucket & bucket_mask;
+        if (b == 1) {
+            if (self.cap != 0 or self.items.len != 0 or self.props != null or self.has_weak) return false;
+            const k = self.kind;
+            if (k == .object) {
+                if (self.data.prop_index != null) return false;
+            } else if (k == .array) {
+                if (self.data.array_extra != null) return false;
+            } else return false;
+
+            CycleGc.clearMeta(self);
+            pool0.push(self);
+            return true;
+        }
+
         if (b < 2 or b > 6 or !self.inline_attached or self.props != null or self.has_weak) {
             return false;
         }

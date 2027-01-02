@@ -252,6 +252,7 @@ pub fn emitRuntime(
     try emitFragment(out, rt_embed.read("core/rt-flow.zig"));
     try emitFragment(out, rt_embed.read("core/rt-string.zig"));
     try emitFragment(out, rt_embed.read("core/rt-string-ext.zig"));
+    try emitFragment(out, rt_embed.read("core/rt-string-utf8.zig"));
     try emitFragment(out, rt_embed.read("core/rt-lifecycle.zig"));
     try out.writeAll("const ValueNanbox = struct {\n");
     const nb = rt_embed.read("core/value-nanbox.zig");
