@@ -14,32 +14,10 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
-import {
-  acquireStageSlot,
-  computeBinaryCacheKey,
-  getBinaryCachePath,
-  getZigGlobalCacheDir,
-  getZigLocalCacheDir,
-  getZigVersion,
-  materializeBinary,
-  pruneBinaryCache,
-  pruneGeneratorCache,
-  storeBinaryInCache,
-  touchCacheEntry,
-  writeFileIfChanged,
-  type ZigOptMode,
-} from './src/compiler/backend/build-cache.ts'
-import {
-  compileCIncludeObjects,
-  renderStaticCSymTable,
-} from './src/compiler/backend/c-ffi-build.ts'
-import {
-  buildEmbedManifest,
-  cleanupStageFiles,
-  injectEmbedEntries,
-  isShebangEntry,
-  parseCliOptions,
-} from './src/compiler/backend/cli-opts.ts'
+import * as bc from './src/compiler/backend/build-cache.ts'
+import * as cffi from './src/compiler/backend/c-ffi-build.ts'
+import * as co from './src/compiler/backend/cli-opts.ts'
+import { cleanRunCache, handleRunCommand } from './src/compiler/backend/cli-run.ts'
 import { prepareFnObjBuild } from './src/compiler/backend/fn-obj-build.ts'
 import { ensureNativeDeps } from './src/compiler/backend/native-deps.ts'
 import { prepareRegexObjBuild, splitRegexAotUnit } from './src/compiler/backend/regex-obj-build.ts'
@@ -90,7 +68,8 @@ function clean() {
     }
   }
 
-  console.log(`Jex clean: ${files} cache files, ${bytes} bytes`)
+  const rc = cleanRunCache(cache)
+  console.log(`Jex clean: ${files + rc.files} cache files, ${bytes + rc.bytes} bytes`)
 }
 
 function collectZigFiles(dir: string, out: string[] = []): string[] {
@@ -121,7 +100,7 @@ function zigBuildExe(
   input: string,
   output: string,
   target: ResolvedTarget,
-  optMode: ZigOptMode = 'ReleaseSmall',
+  optMode: bc.ZigOptMode = 'ReleaseSmall',
   extraLibs: string[] = [],
   linkFlags: string[] = [],
   zigLocalCache?: string,
@@ -151,7 +130,7 @@ function zigBuildExe(
     ? {
         ...process.env,
         ZIG_LOCAL_CACHE_DIR: zigLocalCache,
-        ZIG_GLOBAL_CACHE_DIR: getZigGlobalCacheDir(cache),
+        ZIG_GLOBAL_CACHE_DIR: bc.getZigGlobalCacheDir(cache),
       }
     : undefined
   run('zig', args, env)
@@ -195,8 +174,8 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
       ],
       {
         ...process.env,
-        ZIG_LOCAL_CACHE_DIR: getZigLocalCacheDir(cache),
-        ZIG_GLOBAL_CACHE_DIR: getZigGlobalCacheDir(cache),
+        ZIG_LOCAL_CACHE_DIR: bc.getZigLocalCacheDir(cache),
+        ZIG_GLOBAL_CACHE_DIR: bc.getZigGlobalCacheDir(cache),
       },
     )
     try {
@@ -209,7 +188,7 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
   }
 
   if (!hit) {
-    pruneGeneratorCache(cache)
+    bc.pruneGeneratorCache(cache)
   }
   return { compiler, hit }
 }
@@ -218,6 +197,7 @@ const HELP = [
   'jex build <file.ts|file.js> [-o output] [--target <triple>] [--fast | --dev] [--no-arc] [--strict-acyclic] [--no-builtin-compat] [--memory-stats] [--no-cache] [--embed <dir>[:<mount>]] [--include-c <file.c>] [--fn-shards | --no-fn-shards]',
   'jex check <file> [--no-arc] [--strict-acyclic] [--no-builtin-compat]',
   'jex emit-zig <file> -o output.zig [--no-arc] [--strict-acyclic] [--no-builtin-compat] [--memory-stats]',
+  'jex run <file.ts|file.js> [...opts] [--] [...args]',
   'jex clean',
 ].join(String.fromCharCode(10))
 
@@ -240,14 +220,14 @@ async function buildNativeOutput(opts: {
   const { work, zig, native, dst, target, features, dev, fast, stats } = opts
   const { noCache, fnShards, embedSpecs, includeCSources } = opts
   const depLink = await ensureNativeDeps(cache, tmp, features, target)
-  const cFfi = compileCIncludeObjects({ cacheDir: cache, target, sources: includeCSources })
-  const embedManifest = buildEmbedManifest(embedSpecs)
+  const cFfi = cffi.compileCIncludeObjects({ cacheDir: cache, target, sources: includeCSources })
+  const embedManifest = co.buildEmbedManifest(embedSpecs)
   const extraDepLibs = [...depLink.libs, ...cFfi.objects]
   const extraLinkFlags =
     includeCSources.length > 0 && target.os !== 'windows'
       ? [...depLink.linkFlags, '-rdynamic']
       : depLink.linkFlags
-  let optMode: ZigOptMode = fast ? 'ReleaseFast' : 'ReleaseSmall'
+  let optMode: bc.ZigOptMode = fast ? 'ReleaseFast' : 'ReleaseSmall'
   if (dev) {
     optMode = 'Debug'
   }
@@ -255,15 +235,16 @@ async function buildNativeOutput(opts: {
   const selfHosted =
     target.isNative && dev && extraDepLibs.length === 0 && extraLinkFlags.length === 0
   const mcpu = target.isNative && optMode === 'ReleaseFast' ? 'native' : undefined
-  const rawZig = injectEmbedEntries(readFileSync(zig, 'utf8'), embedManifest)
+  const rawZig = co.injectEmbedEntries(readFileSync(zig, 'utf8'), embedManifest)
   const splitRe = !selfHosted ? splitRegexAotUnit(rawZig) : null
   const compacted =
-    compactGeneratedZig(splitRe ? splitRe.mainZig : rawZig) + renderStaticCSymTable(cFfi.symbols)
+    compactGeneratedZig(splitRe ? splitRe.mainZig : rawZig) +
+    cffi.renderStaticCSymTable(cFfi.symbols)
   const compactedRe = splitRe ? compactGeneratedZig(splitRe.regexZig) : undefined
-  const zigVer = getZigVersion()
+  const zigVer = bc.getZigVersion()
   const baseZigSrc = compactedRe ? `${compacted}\0re:\0${compactedRe}` : compacted
   const zigCacheSrc = [baseZigSrc, embedManifest?.contentHash ?? '', cFfi.contentHash].join('\0')
-  const cacheKey = computeBinaryCacheKey({
+  const cacheKey = bc.computeBinaryCacheKey({
     target: target.triple,
     zigVersion: zigVer,
     optMode,
@@ -276,7 +257,7 @@ async function buildNativeOutput(opts: {
     zigSource: zigCacheSrc,
   })
 
-  const cachedBin = getBinaryCachePath(cache, cacheKey, target.suffix)
+  const cachedBin = bc.getBinaryCachePath(cache, cacheKey, target.suffix)
   const needCrt = selfHosted && target.os === 'windows'
   const crtName = 'compiler_rt.dll'
   const nativeCrt = join(work, crtName)
@@ -285,18 +266,18 @@ async function buildNativeOutput(opts: {
   const crtReady = !needCrt || existsSync(cachedCrt)
 
   if (!noCache && existsSync(cachedBin) && crtReady) {
-    touchCacheEntry(cachedBin)
-    materializeBinary(cachedBin, dst)
+    bc.touchCacheEntry(cachedBin)
+    bc.materializeBinary(cachedBin, dst)
     if (needCrt && existsSync(cachedCrt)) {
-      touchCacheEntry(cachedCrt)
-      materializeBinary(cachedCrt, dstCrt)
+      bc.touchCacheEntry(cachedCrt)
+      bc.materializeBinary(cachedCrt, dstCrt)
     }
     return ', binary cache hit'
   }
 
   const compactZigPath = join(work, 'app-compact.zig')
-  const localCache = getZigLocalCacheDir(cache)
-  writeFileIfChanged(compactZigPath, compacted)
+  const localCache = bc.getZigLocalCacheDir(cache)
+  bc.writeFileIfChanged(compactZigPath, compacted)
 
   const reBuild = compactedRe
     ? await prepareRegexObjBuild({
@@ -362,13 +343,13 @@ async function buildNativeOutput(opts: {
     mcpu,
   )
   if (!noCache) {
-    storeBinaryInCache(native, cachedBin)
-    materializeBinary(existsSync(cachedBin) ? cachedBin : native, dst)
+    bc.storeBinaryInCache(native, cachedBin)
+    bc.materializeBinary(existsSync(cachedBin) ? cachedBin : native, dst)
     if (needCrt && existsSync(nativeCrt)) {
-      storeBinaryInCache(nativeCrt, cachedCrt)
-      materializeBinary(existsSync(cachedCrt) ? cachedCrt : nativeCrt, dstCrt)
+      bc.storeBinaryInCache(nativeCrt, cachedCrt)
+      bc.materializeBinary(existsSync(cachedCrt) ? cachedCrt : nativeCrt, dstCrt)
     }
-    pruneBinaryCache(cache, target.suffix)
+    bc.pruneBinaryCache(cache, target.suffix)
     return `, binary cache miss${allStatusSuffix}`
   }
   copyFileSync(native, dst)
@@ -378,26 +359,37 @@ async function buildNativeOutput(opts: {
   return `, binary cache bypass${allStatusSuffix}`
 }
 
-async function main([cmd, file, ...options]: string[]) {
+async function main(
+  [cmd, file, ...options]: string[],
+  silent = false,
+): Promise<string[] | undefined> {
   const start = performance.now()
   if (cmd === 'clean' && file === undefined) {
-    return clean()
+    clean()
+    return
   }
-  const cli = parseCliOptions(options)
+  if (cmd === 'run' && !silent) {
+    process.exitCode = await handleRunCommand({
+      rawArgs: file === undefined ? [] : [file, ...options],
+      cacheDir: cache,
+      hostSuffix,
+      buildForRun: async (entryAbs, outBin, jexOpts) =>
+        (await main(['build', entryAbs, '-o', outBin, ...jexOpts], true)) ?? [],
+    })
+    return
+  }
+  const cli = co.parseCliOptions(options)
   const { noArc, strictAcyclic, stats, fast, dev, noCache, fnShards, fnShardsFlag } = cli
   const { builtinCompat, targetSpec, embedSpecs, includeCSources, rest } = cli
   const target = resolveTarget(targetSpec)
-  if (cmd === 'run' && !target.isNative) {
-    throw Error(
-      `cannot run non-native target ${target.triple}; use jex build --target ${target.raw}`,
-    )
-  }
   const [opt, out, ...extra] = rest
   if (cmd === '--version') {
-    return console.log(version)
+    console.log(version)
+    return
   }
   if (!cmd || cmd === '--help') {
-    return console.log(HELP)
+    console.log(HELP)
+    return
   }
   if (fast && dev) {
     throw Error('cannot combine --fast and --dev')
@@ -420,14 +412,15 @@ async function main([cmd, file, ...options]: string[]) {
     throw Error('invalid arguments, see --help')
   }
 
-  if (!/.[cm]?[jt]s$/i.test(file) && !isShebangEntry(file)) {
+  if (!/.[cm]?[jt]s$/i.test(file) && !co.isShebangEntry(file)) {
     throw Error('expected a JS or TS file')
   }
 
   const ir = lower(file, undefined, { noArc, builtinCompat, strictAcyclic })
   const summary = `${ir.modules} modules, ${ir.removed} unused functions removed`
   if (cmd === 'check') {
-    return console.log(`Jex subset check passed: ${summary}`)
+    console.log(`Jex subset check passed: ${summary}`)
+    return
   }
 
   const emit = cmd === 'emit-zig'
@@ -444,7 +437,7 @@ async function main([cmd, file, ...options]: string[]) {
 
   mkdirSync(cache, { recursive: true })
   mkdirSync(tmp, { recursive: true })
-  const slot = acquireStageSlot(cache)
+  const slot = bc.acquireStageSlot(cache)
   const work = slot.dir
   const input = join(work, 'ir.json')
   const zig = join(work, 'app.zig')
@@ -477,12 +470,15 @@ async function main([cmd, file, ...options]: string[]) {
       })
     }
 
-    console.log(`Jex ${version} → ${dst}`)
-    console.log(
-      `${summary}, generator cache ${hit ? 'hit' : 'miss'}${binStatus}, ${statSync(dst).size} bytes, ${(performance.now() - start).toFixed(1)} ms`,
-    )
+    if (!silent) {
+      console.log(`Jex ${version} → ${dst}`)
+      console.log(
+        `${summary}, generator cache ${hit ? 'hit' : 'miss'}${binStatus}, ${statSync(dst).size} bytes, ${(performance.now() - start).toFixed(1)} ms`,
+      )
+    }
+    return ir.moduleFiles
   } finally {
-    cleanupStageFiles([input, native, join(work, 'compiler_rt.dll')])
+    co.cleanupStageFiles([input, native, join(work, 'compiler_rt.dll')])
     slot.release()
   }
 }

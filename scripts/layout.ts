@@ -275,7 +275,9 @@ function visit(dir: string) {
         '.cmd',
       ].includes(ext)
     ) {
-      failures.push(`${file} must be a native Node .ts script`)
+      if (file !== 'scripts/install.sh' && file !== 'scripts/install.ps1') {
+        failures.push(`${file} must be a native Node .ts script`)
+      }
     } else if (ext === '.ts' && !sample && file !== 'jex.ts' && !sourceDirs.has(area)) {
       failures.push(`${file} belongs in src, scripts or tests`)
     } else if (

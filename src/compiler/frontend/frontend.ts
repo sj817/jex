@@ -1,3 +1,4 @@
+import { basename, dirname, relative, resolve } from 'node:path'
 import type { Node, Function as OxcFunction } from 'oxc-parser'
 import { inlineSmallFunctions, scanOptFlags } from '../midend/inline.ts'
 import {
@@ -390,7 +391,8 @@ export function lower(
       if (n.generator && state.noArc) {
         unit.fail(n, 'generators require ARC')
       }
-      state.fnMeta[id] = [n.id?.name ?? '', unit.file, unit.lineOf(n.start)]
+      const [fnLine, fnCol] = unit.locOf(n.start)
+      state.fnMeta[id] = [n.id?.name ?? '', unit.file, fnLine, fnCol]
       state.all[id] = compileFunction(state, unit, n.params, n.body?.body ?? [], {
         hasThis: true,
         hasArguments: true,
@@ -405,6 +407,25 @@ export function lower(
   }
 
   const entryFile = graph.units.at(-1)?.file ?? file
+  const norm = (s: string) => s.replaceAll('\\', '/')
+  const sanitize = (raw: string): string => {
+    const nm = norm(raw).indexOf('node_modules/')
+    if (nm >= 0) {
+      return norm(raw).slice(nm)
+    }
+    const cwdRel = norm(relative(process.cwd(), resolve(raw)))
+    if (cwdRel && !cwdRel.startsWith('..')) {
+      return cwdRel
+    }
+    const entRel = norm(relative(dirname(resolve(entryFile)), resolve(raw)))
+    if (entRel && !entRel.startsWith('..')) {
+      return entRel
+    }
+    return basename(raw)
+  }
+  const sanMeta = state.fnMeta.map((m) =>
+    m ? ([m[0], sanitize(m[1]), m[2], m[3] ?? 1] as [string, string, number, number]) : m,
+  )
   const pureFnIds = new Set<number>()
 
   for (const unit of graph.units) {
@@ -417,9 +438,9 @@ export function lower(
 
   const initialShake = treeShake(
     entry,
-    ['', entryFile, 1],
+    ['', sanitize(entryFile), 1, 1],
     state.all,
-    state.fnMeta,
+    sanMeta,
     state.nextId,
     pureFnIds,
     hasTopAwait,
@@ -460,6 +481,7 @@ export function lower(
     globals: state.globals,
     modules: graph.units.length,
     entryPath: entryFile,
+    moduleFiles: graph.units.map((u) => u.file),
     regexAotZig: emitRegexAotPayload(),
     classCapHints: getClassCapHints(),
     removed,

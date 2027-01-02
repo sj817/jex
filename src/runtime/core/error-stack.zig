@@ -21,7 +21,7 @@ var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;
 // @jex-zls:end
 pub const CallStack = struct {
-    const Meta = struct { name: []const u8, file: []const u8, line: u32 };
+    const Meta = struct { name: []const u8, file: []const u8, line: u32, col: u32 = 1 };
 
     var frames: [256]usize = undefined;
     var depth: usize = 0;
@@ -85,7 +85,10 @@ pub const CallStack = struct {
 
     fn appendSite(out: *std.ArrayList(u8), m: Meta) void {
         var lbuf: [32]u8 = undefined;
+        var cbuf: [32]u8 = undefined;
         const line_s = std.fmt.bufPrint(&lbuf, "{d}", .{m.line}) catch "1";
+        const col_n: u32 = if (m.col > 0) m.col else 1;
+        const col_s = std.fmt.bufPrint(&cbuf, "{d}", .{col_n}) catch "1";
         if (m.name.len > 0) {
             out.appendSlice(allocator, m.name) catch @panic("out of memory");
             out.appendSlice(allocator, " (") catch @panic("out of memory");
@@ -93,8 +96,9 @@ pub const CallStack = struct {
         out.appendSlice(allocator, m.file) catch @panic("out of memory");
         out.append(allocator, ':') catch @panic("out of memory");
         out.appendSlice(allocator, line_s) catch @panic("out of memory");
-        const suffix = if (m.name.len > 0) ":1)" else ":1";
-        out.appendSlice(allocator, suffix) catch @panic("out of memory");
+        out.append(allocator, ':') catch @panic("out of memory");
+        out.appendSlice(allocator, col_s) catch @panic("out of memory");
+        if (m.name.len > 0) out.append(allocator, ')') catch @panic("out of memory");
     }
 
     fn formatAt(skip_fn_id: ?usize, err_name: []const u8, err_msg: []const u8) V {
@@ -146,7 +150,7 @@ pub const CallStack = struct {
                     0 => if (m.name.len > 0) str(m.name) else .nil,
                     1 => if (m.file.len > 0) str(m.file) else .nil,
                     2 => num(@floatFromInt(m.line)),
-                    3 => num(1),
+                    3 => num(@floatFromInt(if (m.col > 0) m.col else 1)),
                     4 => .nil,
                     5 => .undef,
                     6 => boolean(m.name.len == 0),
@@ -280,6 +284,10 @@ pub const CallStack = struct {
         return prepare_stack_trace.read();
     }
 
+    fn metaCol(m: Meta) u32 {
+        return if (m.col > 0) m.col else 1;
+    }
+
     fn getCallSites(args: []const V) V {
         defer Builtins.release(args);
         var max_count: usize = 10;
@@ -298,7 +306,7 @@ pub const CallStack = struct {
                 str("functionName"), str(meta.name),
                 str("scriptName"),   str(meta.file),
                 str("lineNumber"),   num(@floatFromInt(meta.line)),
-                str("columnNumber"), num(1),
+                str("columnNumber"), num(@floatFromInt(metaCol(meta))),
             }));
         }
         return Collection.make(true, pack.values.items);
