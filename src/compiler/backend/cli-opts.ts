@@ -11,6 +11,7 @@ export type ParsedCliOptions = {
   noCache: boolean
   fnShards: boolean
   fnShardsFlag: boolean
+  fnShardsMode: 'on' | 'off' | 'auto'
   builtinCompat: boolean
   targetSpec: string | undefined
   embedSpecs: string[]
@@ -45,10 +46,16 @@ export function parseCliOptions(options: string[]): ParsedCliOptions {
   const fast = options.includes('--fast')
   const dev = options.includes('--dev')
   const noCache = options.includes('--no-cache')
+  const hasFnShardsOn = options.includes('--fn-shards') || process.env.JEX_FN_SHARDS === '1'
+  const hasFnShardsOff = options.includes('--no-fn-shards') || process.env.JEX_FN_SHARDS === '0'
   const fnShardsFlag = options.includes('--fn-shards') || options.includes('--no-fn-shards')
-  const fnShards =
-    !options.includes('--no-fn-shards') &&
-    (options.includes('--fn-shards') || process.env.JEX_FN_SHARDS === '1')
+  let fnShardsMode: 'on' | 'off' | 'auto' = 'auto'
+  if (hasFnShardsOff) {
+    fnShardsMode = 'off'
+  } else if (hasFnShardsOn) {
+    fnShardsMode = 'on'
+  }
+  const fnShards = fnShardsMode === 'on'
   const builtinCompat = !options.includes('--no-builtin-compat')
   const flags = new Set([
     '--no-arc',
@@ -105,6 +112,7 @@ export function parseCliOptions(options: string[]): ParsedCliOptions {
     noCache,
     fnShards,
     fnShardsFlag,
+    fnShardsMode,
     builtinCompat,
     targetSpec,
     embedSpecs,

@@ -2,10 +2,19 @@ import {
   buildFnAbiHeader,
   buildShardMainBridge,
   computeFnAbiHash,
+  type DirectShardSig,
   type NumShardSig,
+  rewriteDirectShardDecl,
   rewriteNumShardDecl,
   rewriteShardFnDecl,
 } from './fn-abi-emit.ts'
+import {
+  collectExternalFnRefs,
+  emitCrossShardExterns,
+  hasShardBlocker,
+  parseShardableDirect,
+  rewriteShardBody,
+} from './fn-shard-rewrite.ts'
 
 export const DEFAULT_FN_SHARD_MIN_BYTES = 4096
 export const DEFAULT_FN_SHARD_TARGET_BYTES = 393216
@@ -139,31 +148,23 @@ function isPinnedName(name: string): boolean {
     name === 'entry' ||
     name.startsWith('jex_native_') ||
     name.startsWith('jex_bool_') ||
-    name.startsWith('jex_direct_') ||
     name.startsWith('jex_raw_') ||
     name.startsWith('jex_init_chunk_')
   )
 }
-
-const UNBRIDGED_RT_RE = new RegExp(
-  `${BS}b(?:V|Frame|Flow|CallStack|Builtins|RtHelpers|Callable|GeneratorOps|AsyncFrame|PropIC|MethodIC|DefineIC|globals|prop_ics|method_ics|lit_shapes|define_ics|globalSlot|fail|jex_init_|jex_step_|jex_direct_|jex_native_|jex_bool_|jex_raw_|jex_fn_)`,
-)
 
 function isShardableFn(decl: string, name: string | null): boolean {
   if (!name?.startsWith('jex_fn_') || isPinnedName(name)) {
     return false
   }
   const sigRx = new RegExp(
-    `^fn${BS}s+${name}${BS}s*${BS}(${BS}s*frame${BS}s*:${BS}s*abi${BS}.Frame${BS}s*${BS})${BS}s*abi${BS}.V${BS}s*${BS}{`,
+    `^fn${BS}s+${name}${BS}s*${BS}(${BS}s*frame${BS}s*:${BS}s*(?:abi${BS}.)?Frame${BS}s*${BS})${BS}s*(?:abi${BS}.)?V${BS}s*${BS}{`,
   )
   if (!sigRx.test(decl)) {
     return false
   }
-  if (decl.includes('@import(') || decl.includes('comptime ')) {
-    return false
-  }
   const body = decl.slice(decl.indexOf('{') + 1)
-  return !UNBRIDGED_RT_RE.test(body)
+  return !hasShardBlocker(body)
 }
 
 const SCALAR_TYPES = new Set(['f64', 'i32', 'i64', 'u32', 'u64', 'bool'])
@@ -213,6 +214,66 @@ function parseShardableNum(decl: string, name: string | null): NumShardSig | nul
   return { name, params: paramsRaw, paramNames, retType, alignAttr }
 }
 
+type ShardCandidate = {
+  name: string
+  decl: string
+  numSig: NumShardSig | null
+  directSig: DirectShardSig | null
+}
+
+function parseDirectSigAny(decl: string, name: string): DirectShardSig | null {
+  const m = new RegExp(
+    `^fn${BS}s+(jex_direct_${BS}d+)${BS}s*${BS}(([^)]*)${BS})${BS}s*V${BS}s*${BS}{`,
+  ).exec(decl)
+  if (!m) {
+    return null
+  }
+  const raw = m[2].trim()
+  const paramNames: string[] = []
+  const paramTypes: string[] = []
+  if (raw.length > 0) {
+    for (const part of raw.split(',')) {
+      const seg = part.trim().split(':')
+      if (seg.length !== 2) {
+        return null
+      }
+      paramNames.push(seg[0].trim())
+      paramTypes.push(seg[1].trim() === 'V' ? 'u64' : seg[1].trim())
+    }
+  }
+  return { name, paramNames, paramTypes, retType: 'u64' }
+}
+
+function emitRewrittenDecl(
+  item: ShardCandidate,
+  shardedSet: ReadonlySet<string>,
+): {
+  text: string
+  needsAbi: boolean
+} {
+  if (item.numSig) {
+    return { text: rewriteNumShardDecl(item.decl, item.numSig), needsAbi: false }
+  }
+
+  const brace = item.decl.indexOf('{')
+  const declHead = brace >= 0 ? item.decl.slice(0, brace + 1) : item.decl
+  const declBody = brace >= 0 ? item.decl.slice(brace + 1) : ''
+  const headerRewritten = item.directSig
+    ? rewriteDirectShardDecl(declHead, item.directSig)
+    : rewriteShardFnDecl(declHead, item.name)
+
+  const bodyRewritten = rewriteShardBody(declBody).replace(
+    new RegExp(`${BS}b(jex_(?:fn|direct)_${BS}d+)${BS}(`, 'g'),
+    (_full, id: string) => {
+      if (id === item.name) {
+        return `jex_shard_${id}(`
+      }
+      return shardedSet.has(id) ? `jex_shard_${id}(` : `jex_main_${id}(`
+    },
+  )
+  return { text: headerRewritten + bodyRewritten, needsAbi: true }
+}
+
 export function splitFnSectionIntoShards(
   rawZig: string,
   options?: { minBytes?: number; targetBytes?: number; maxShards?: number },
@@ -233,15 +294,30 @@ export function splitFnSectionIntoShards(
 
   const decls = splitTopLevelDecls(body)
   const pinned: string[] = []
-  const candidates: { name: string; decl: string; numSig: NumShardSig | null }[] = []
+  const candidates: ShardCandidate[] = []
+  const directMap = new Map<string, DirectShardSig>()
 
   for (const decl of decls) {
     const name = parseFnName(decl)
     const numSig = parseShardableNum(decl, name)
     if (numSig && name) {
-      candidates.push({ name, decl, numSig })
-    } else if (isShardableFn(decl, name) && name) {
-      candidates.push({ name, decl, numSig: null })
+      candidates.push({ name, decl, numSig, directSig: null })
+      continue
+    }
+    const directSig = parseShardableDirect(decl, name)
+    if (directSig && name) {
+      directMap.set(name, directSig)
+      candidates.push({ name, decl, numSig: null, directSig })
+      continue
+    }
+    if (name?.startsWith('jex_direct_')) {
+      const ps = parseDirectSigAny(decl, name)
+      if (ps) {
+        directMap.set(name, ps)
+      }
+    }
+    if (isShardableFn(decl, name) && name) {
+      candidates.push({ name, decl, numSig: null, directSig: null })
     } else {
       pinned.push(decl)
     }
@@ -250,6 +326,7 @@ export function splitFnSectionIntoShards(
     return null
   }
 
+  const shardedSet = new Set(candidates.map((c) => c.name))
   const totalCandBytes = candidates.reduce((acc, c) => acc + c.decl.length + 1, 0)
   const adaptiveTarget =
     totalCandBytes < targetBytes && candidates.length >= 4
@@ -259,17 +336,37 @@ export function splitFnSectionIntoShards(
   const shards: FnShardUnit[] = []
   const abiHeader = buildFnAbiHeader()
   const abiHash = computeFnAbiHash(abiHeader)
+  const pinnedFnRefs = new Set<string>()
+  const pinnedDirectRefs = new Map<string, DirectShardSig>()
   let curDecls: string[] = []
   let curIds: string[] = []
   let curBytes = 0
-
   let curNeedsAbi = false
+
   const flush = () => {
     if (curDecls.length === 0) {
       return
     }
-    const header = curNeedsAbi ? `const abi = @import("fn_rt_abi.zig");${NL}` : ''
-    const source = `${header}${curDecls.join(NL)}${NL}`
+    const joined = curDecls.join(NL)
+    const ownSet = new Set(curIds)
+    const extRefs = collectExternalFnRefs(joined, ownSet)
+    for (const ref of extRefs) {
+      if (!shardedSet.has(ref)) {
+        if (ref.startsWith('jex_fn_')) {
+          pinnedFnRefs.add(ref)
+        } else {
+          const ds = directMap.get(ref)
+          if (ds) {
+            pinnedDirectRefs.set(ref, ds)
+          }
+        }
+      }
+    }
+    const header = curNeedsAbi
+      ? `const abi = @import("fn_rt_abi.zig");${NL}const V = abi.V;${NL}const Frame = abi.Frame;${NL}`
+      : ''
+    const externs = curNeedsAbi ? emitCrossShardExterns(extRefs, shardedSet, directMap) : ''
+    const source = `${header}${externs}${joined}${NL}`
     shards.push({ name: `fn_shard_${shards.length}`, source, fnIds: curIds })
     curDecls = []
     curIds = []
@@ -286,11 +383,10 @@ export function splitFnSectionIntoShards(
     ) {
       flush()
     }
-    if (item.numSig) {
-      curDecls.push(rewriteNumShardDecl(item.decl, item.numSig))
-    } else {
+    const { text, needsAbi } = emitRewrittenDecl(item, shardedSet)
+    curDecls.push(text)
+    if (needsAbi) {
       curNeedsAbi = true
-      curDecls.push(rewriteShardFnDecl(item.decl, item.name))
     }
     curIds.push(item.name)
     curBytes += nextSize
@@ -300,15 +396,20 @@ export function splitFnSectionIntoShards(
     return null
   }
 
-  const allShardIds = candidates.filter((c) => !c.numSig).map((c) => c.name)
+  const allShardIds = candidates.filter((c) => !c.numSig && !c.directSig).map((c) => c.name)
+  const allDirectSigs = candidates.flatMap((c) => (c.directSig ? [c.directSig] : []))
   const allNumSigs = candidates.flatMap((c) => (c.numSig ? [c.numSig] : []))
   const bridge = buildShardMainBridge({
     shardFnIds: allShardIds,
+    directShards: allDirectSigs,
     numShards: allNumSigs,
+    pinnedFnIds: [...pinnedFnRefs].sort(),
+    pinnedDirectSigs: [...pinnedDirectRefs.values()],
     hasDefineIc: rawZig.includes('var define_ics:'),
     hasFnMeta: rawZig.includes('const fn_meta'),
     hasLazyGlobal: rawZig.includes('fn initLazyGlobal('),
   })
+
   const mainBody = `${pinned.join(NL)}${NL}${bridge}${NL}`
   const mainZig = `${rawZig.slice(0, span.start)}${mainBody}${rawZig.slice(span.end)}`
   return {
