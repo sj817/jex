@@ -192,13 +192,15 @@ pub const BuiltinsDispatch = struct {
                 if (c.lookup(name)) |slot| return CallableProps.invokeSlot(slot, base, args);
                 if (c.has_accessor) {
                     if (LangOps.lookupAccessor(c, "\x00g:", name)) |g| {
-                        const gf = g.read();
+                        const gf = CallableProps.rehydrateOwner(g.*, base);
                         defer gf.drop();
-
-                        return CallableProps.invokeVal(if (gf.isCall())
+                        const gv = if (gf.isCall())
                             gf.asCall().callWithReceiver(base, &.{})
+                        else if ((comptime feat.proxy) and ProxyOps.isProxy(gf))
+                            ProxyOps.trapApply(gf, base, &.{})
                         else
-                            V.undef, base, args);
+                            V.undef;
+                        return CallableProps.invokeVal(gv, base, args);
                     }
                 }
 
@@ -206,6 +208,15 @@ pub const BuiltinsDispatch = struct {
                 if (c.has_proto) {
                     if (CallableProps.lookupProtoProp(base, c, name)) |fv| {
                         return CallableProps.invokeVal(fv, base, args);
+                    }
+                }
+                if (comptime feat.obj_extra) {
+                    const op = Objects.protoSentinel(0, &.{});
+                    defer op.drop();
+                    if (op.isCol()) {
+                        if (CallableProps.lookupMethodVal(base, op.asCol(), name)) |fv| {
+                            return CallableProps.invokeVal(fv, base, args);
+                        }
                     }
                 }
             }
@@ -239,6 +250,15 @@ pub const BuiltinsDispatch = struct {
             }
         }
 
+        if (base.isStr()) {
+            if (eq(u8, name, "toLocaleLowerCase")) {
+                return Builtins.method("toLowerCase", base, args);
+            }
+            if (eq(u8, name, "toLocaleUpperCase")) {
+                return Builtins.method("toUpperCase", base, args);
+            }
+        }
+
         return null;
     }
 
@@ -248,6 +268,10 @@ pub const BuiltinsDispatch = struct {
             defer base.drop();
             defer release(args);
             return Flow.throwError("TypeError", "Property is not a function");
+        }
+        if (base.isUndef() or base.isNil()) {
+            defer release(args);
+            return Flow.throwError("TypeError", "Cannot read properties of null or undefined");
         }
         CallableProps.failMethod(name, base);
     }

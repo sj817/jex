@@ -129,6 +129,28 @@ pub const ObjectExtra = struct {
         if (owner) |o| {
             if (isCyclic(val, o)) fail("cyclic reference");
         }
+
+        if (comptime feat.lang_ops) {
+            if (!c.is_frozen) {
+                const kname = key.asStr().bytes;
+
+                if (kname.len <= 125) {
+                    var buf: [128]u8 = undefined;
+                    inline for (.{ "\x00g:", "\x00s:" }) |prefix| {
+                        @memcpy(buf[0..3], prefix);
+                        @memcpy(buf[3 .. 3 + kname.len], kname);
+                        _ = LangOps.removeRawKey(c, buf[0 .. 3 + kname.len]);
+                    }
+                } else {
+                    inline for (.{ "\x00g:", "\x00s:" }) |prefix| {
+                        const ak = std.mem.concat(allocator, u8, &.{ prefix, kname }) catch
+                            @panic("out of memory");
+                        defer allocator.free(ak);
+                        _ = LangOps.removeRawKey(c, ak);
+                    }
+                }
+            }
+        }
         return writeProp(
             c,
             key,

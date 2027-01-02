@@ -21,6 +21,7 @@ const Ops = _zls.Ops;
 const PropIC = _zls.PropIC;
 const ShapeTable = _zls.ShapeTable;
 const ShapeTableIcOps = _zls.ShapeTableIcOps;
+const StringMethodsThunk = _zls.StringMethodsThunk;
 const StubCache = _zls.StubCache;
 const SymbolRuntime = _zls.SymbolRuntime;
 const V = _zls.V;
@@ -275,6 +276,16 @@ pub const ShapeTableIcMethod = struct {
             }
             return .undef;
         }
+        if (comptime @hasDecl(@import("root"), "StringMethodsThunk")) {
+            const Smt = @import("root").StringMethodsThunk;
+            if (std.mem.eql(u8, name, "constructor")) {
+                if (Smt.lookupInstanceCtor(self.kind)) |ctor| return ctor;
+            }
+            if (self.kind == .array) {
+                if (Smt.lookupArrayMethod(name)) |m| return m;
+            }
+        }
+
         if (self.kind == .date) {
             if (comptime @hasDecl(DateBuiltin, "lookupMethodThunk")) {
                 if (DateBuiltin.lookupMethodThunk(name)) |m| {

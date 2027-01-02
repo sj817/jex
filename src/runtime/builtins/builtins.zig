@@ -326,6 +326,7 @@ pub const Builtins = struct {
                 c.resizeItems(c.items.len + 1);
 
                 c.items[c.items.len - 1] = val;
+                c.markHasRef(val);
 
                 return size(c.items.len);
             }

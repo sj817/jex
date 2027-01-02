@@ -155,6 +155,9 @@ pub const ObjectExtraMeta = struct {
         }
         if (CallableProps.resolveMetaTarget(v, false)) |t| {
             if (t.props.lookup("\x00proto")) |sl| return sl.read();
+            if (t.props.has_proto) {
+                if (ProtoSlackIC.getProto(t.props)) |pr| return V.makeCol(pr).read();
+            }
         }
         if (v.isCol() and v.asCol().kind == .object) {
             if (Objects.proto_sentinels[0]) |op| {

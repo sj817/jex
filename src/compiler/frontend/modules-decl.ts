@@ -231,7 +231,7 @@ export function registerJsonModule(state: LinkerState, file: string, compact: st
   return jsonRec.exports
 }
 
-const BUILTIN_COMPAT: ReadonlyMap<string, string> = new Map([['dayjs', 'dayjs.ts']])
+const BUILTIN_COMPAT: ReadonlyMap<string, string> = new Map()
 
 export function resolveEffectiveCompat(
   state: LinkerState,

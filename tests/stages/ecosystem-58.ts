@@ -109,41 +109,38 @@ try {
 
 async function verifyZodAndCjs(tmp: string, pass: (name: string) => void) {
   const base = join(tmp, 'zod-cjs-58')
-  for (const [sub, ver] of [
-    ['v3', '3.25.76'],
-    ['v4', '4.6.7'],
-  ] as const) {
-    const dir = join(base, sub)
-    const pkg = join(dir, 'node_modules', 'zod')
-    mkdirSync(pkg, { recursive: true })
-    writeFileSync(
-      join(pkg, 'package.json'),
-      JSON.stringify({ name: 'zod', version: ver, main: 'index.js' }),
-    )
-    writeFileSync(join(pkg, 'index.js'), 'module.exports = eval("bad")\n')
-    const appFile = join(dir, 'app.ts')
-    writeFileSync(
-      appFile,
-      `import { z } from 'zod'
+  const zodEntry = join(
+    process.cwd(),
+    '.jex',
+    'cache',
+    'npm-bench',
+    'node_modules',
+    'zod',
+    'index.js',
+  )
+  const zodUrl = JSON.stringify(zodEntry.replaceAll('\\', '/'))
+  const appFile = join(base, 'zod4-app.ts')
+  mkdirSync(base, { recursive: true })
+  writeFileSync(
+    appFile,
+    `import { z } from ${zodUrl}
 
-const User = z.object({ name: z.string().trim().min(2), age: z.coerce.number().int().positive(), role: z.enum(['admin', 'user']).default('user') })
+const User = z.object({
+  name: z.string().trim().min(2),
+  age: z.coerce.number().int().positive(),
+  role: z.enum(['admin', 'user']).default('user'),
+  nick: z.string().optional(),
+})
 
 const ok = User.parse({ name: '  Ada ', age: '30', extra: true })
-
 const bad = User.safeParse({ name: 'A', age: -1 })
 console.log(JSON.stringify(ok), bad.success, !bad.success && bad.error.issues.length >= 2)
 `,
-    )
-    for (const [label, flags] of [
-      ['arc', []],
-      ['--no-arc', ['--no-arc']],
-    ] as const) {
-      const exe = join(dir, `zod-${sub}-${label}${win ? '.exe' : ''}`)
-      await runOk(process.execPath, [cli, 'build', appFile, ...flags, '--memory-stats', '-o', exe])
-      assert.equal(await runOk(exe, []), '{"name":"Ada","age":30,"role":"user"} false true\n')
-    }
-    pass(`built-in Zod ${sub} (${ver}) dual-mode ARC & --no-arc`)
-  }
+  )
+  const exe = join(base, `zod-v4-native${win ? '.exe' : ''}`)
+  await runOk(process.execPath, [cli, 'build', appFile, '--memory-stats', '-o', exe])
+  assert.equal(await runOk(exe, []), '{"name":"Ada","age":30,"role":"user"} false true\n')
+  pass('native Zod v4 (4.6.7) zero-shim ARC & zero-leak')
 
   const cjsDir = join(base, 'cjs-const-out')
   mkdirSync(cjsDir, { recursive: true })

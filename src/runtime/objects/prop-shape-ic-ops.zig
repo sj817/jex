@@ -78,7 +78,7 @@ pub const ShapeTableIcOps = struct {
         } else if (base.isStr()) {
             if (std.mem.eql(u8, key, "length")) {
                 if (String.isAscii(base.asStr())) return Builtins.size(base.asStr().bytes.len);
-            } else if (comptime !feat.obj_extra) {
+            } else if (comptime !feat.obj_extra and !@hasDecl(@import("root"), "StringMethodsThunk")) {
                 if (key.len == 0 or key[0] < '0' or key[0] > '9') return .undef;
             }
         }
@@ -137,11 +137,13 @@ pub const ShapeTableIcOps = struct {
                 if (safe_val) {
                     if (s == ic.mono_shape and s != 0 and ic.pos_epoch == ep and (ic.can_set_mask & 1) != 0) {
                         PropIC.slotMutAt(c, ic.slots[0]).replace(value);
+                        c.markHasRef(value);
                         ProtoSlackIC.bumpIfProtoObj(c);
                         return;
                     }
                     if (ic.lookupOrStub(s, key, true, 0)) |slot_idx| {
                         PropIC.slotMutAt(c, slot_idx).replace(value);
+                        c.markHasRef(value);
                         ProtoSlackIC.bumpIfProtoObj(c);
                         return;
                     }
@@ -156,6 +158,7 @@ pub const ShapeTableIcOps = struct {
                                 if (c.items.len >= c.cap) c.reserveItems(c.items.len + 1);
                                 c.items = c.items.ptr[0 .. ws + 1];
                                 c.items[ws] = value;
+                                c.markHasRef(value);
                                 c.shape_id = ic.w_to[ti];
                                 ProtoSlackIC.bumpIfProtoObj(c);
                                 return;
@@ -167,6 +170,7 @@ pub const ShapeTableIcOps = struct {
                     if (c.kind == .object and !c.has_accessor and !c.has_proto and key_ok and cls_ok) {
                         if (c.lookup(key)) |dest| {
                             dest.replace(value);
+                            c.markHasRef(value);
                             ProtoSlackIC.bumpIfProtoObj(c);
                             if (c.isDense() and s != dict_shape) {
                                 ic.recordKey(s, @intCast(c.slotIndex(dest)), key, true);

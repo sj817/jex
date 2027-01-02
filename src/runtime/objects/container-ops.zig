@@ -13,6 +13,7 @@ const ContainerCycle = _zls.ContainerCycle;
 const ContainerSet = _zls.ContainerSet;
 const Es2025Extra = _zls.Es2025Extra;
 const Flow = _zls.Flow;
+const Frame = _zls.Frame;
 const LangOps = _zls.LangOps;
 const NodeCrypto = _zls.NodeCrypto;
 const NodeDispatch = _zls.NodeDispatch;
@@ -23,6 +24,7 @@ const ProxyHooks = _zls.ProxyHooks;
 const ProxyOps = _zls.ProxyOps;
 const RegexBuiltin = _zls.RegexBuiltin;
 const ShapeTable = _zls.ShapeTable;
+const StringMethodsThunk = _zls.StringMethodsThunk;
 const SymbolRuntime = _zls.SymbolRuntime;
 const TextCodecBuiltin = _zls.TextCodecBuiltin;
 const UrlBuiltin = _zls.UrlBuiltin;
@@ -184,7 +186,21 @@ pub const CollectionOps = struct {
                 break :blk .undef;
             } else unreachable,
             .regexp => if (comptime feat.regex) blk: {
-                if (std.mem.eql(u8, name, "toString")) fail("prototype property");
+                if (std.mem.eql(u8, name, "toString")) {
+                    const S = struct {
+                        fn run(frame: Frame) V {
+                            defer Builtins.release(frame.args);
+                            if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .regexp) {
+                                return Flow.throwError(
+                                    "TypeError",
+                                    "RegExp.prototype.toString requires a RegExp receiver",
+                                );
+                            }
+                            return RegexBuiltin.formatRegex(frame.receiver.asCol().data.regex.?);
+                        }
+                    };
+                    break :blk V.makeCall(.{ .code = S.run, .arity = 0, .named = 0x5245_5801, .env = null });
+                }
                 const rv = RegexBuiltin.getProperty(self.data.regex.?, name);
                 if (rv.isUndef() and self.props != null) {
                     if (CallableProps.lookupExpandoProp(self, name)) |ev| break :blk ev;
@@ -198,10 +214,12 @@ pub const CollectionOps = struct {
                     fail("promise methods require direct calls");
                 break :blk .undef;
             },
+
             .bytes => blk: {
                 if (comptime feat.binary) break :blk BufferBuiltin.getProperty(self.data.bytes.?, name);
                 unreachable;
             },
+
             .url => blk: {
                 if (comptime feat.url) break :blk UrlBuiltin.getProperty(self.data.url.?, name);
                 unreachable;
@@ -250,7 +268,15 @@ pub const CollectionOps = struct {
         if (base.isCall()) return CallableProps.getProp(base, str(name));
         if (base.isStr()) {
             const sv = Builtins.stringProperty(base.asStr(), name);
-            if (!sv.isUndef() or (comptime !feat.obj_extra)) return sv;
+            if (!sv.isUndef()) return sv;
+            if (comptime @hasDecl(@import("root"), "StringMethodsThunk")) {
+                if (std.mem.eql(u8, name, "constructor")) {
+                    if (@import("root").StringMethodsThunk.lookupPrimCtor(base)) |ctor| return ctor;
+                } else if (@import("root").StringMethodsThunk.lookupStringMethod(name)) |m| {
+                    return m;
+                }
+            }
+            if (comptime !feat.obj_extra) return .undef;
             const sp = Objects.protoSentinel(2, &.{});
             defer sp.drop();
             if (sp.asCol().lookup(name)) |sl| return sl.read();
@@ -264,6 +290,11 @@ pub const CollectionOps = struct {
             return Flow.throwError("TypeError", msg);
         }
         if (base.isNum() or base.isBool()) {
+            if (comptime @hasDecl(@import("root"), "StringMethodsThunk")) {
+                if (std.mem.eql(u8, name, "constructor")) {
+                    if (@import("root").StringMethodsThunk.lookupPrimCtor(base)) |ctor| return ctor;
+                }
+            }
             if (comptime feat.obj_extra) {
                 if (base.isNum()) {
                     const np = Objects.protoSentinel(3, &.{});

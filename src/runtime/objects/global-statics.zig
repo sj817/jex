@@ -238,15 +238,16 @@ pub const GlobalStatics = struct {
                 .{ "of", BufferOps.uint8Of, 0, 171 },
             }) |e| put(p, str(e[0]), wrapFn(e[1], e[2], e[3])),
             .prom => if (comptime feat.async_rt) inline for (.{
-                .{ "resolve", PromiseComb.resolve, 1, 175 },
-                .{ "reject", PromiseComb.reject, 1, 176 },
-                .{ "all", PromiseComb.all, 1, 177 },
-                .{ "allSettled", PromiseComb.allSettled, 1, 178 },
-                .{ "race", PromiseComb.race, 1, 179 },
-                .{ "any", PromiseComb.any, 1, 180 },
-                .{ "try", PromiseComb.tryCall, 1, 181 },
-                .{ "withResolvers", PromiseComb.withResolvers, 0, 182 },
-            }) |e| put(p, str(e[0]), wrapFn(e[1], e[2], e[3])),
+                .{ "resolve", "resolve", 1, 175 },
+                .{ "reject", "reject", 1, 176 },
+                .{ "all", "all", 1, 177 },
+                .{ "allSettled", "allSettled", 1, 178 },
+                .{ "race", "race", 1, 179 },
+                .{ "any", "any", 1, 180 },
+                .{ "try", "tryCall", 1, 181 },
+                .{ "withResolvers", "withResolvers", 0, 182 },
+            }) |e| if (comptime @hasDecl(PromiseComb, e[1]))
+                put(p, str(e[0]), wrapFn(@field(PromiseComb, e[1]), e[2], e[3])),
         }
     }
 };

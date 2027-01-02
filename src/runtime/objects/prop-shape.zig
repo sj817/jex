@@ -23,8 +23,8 @@ var pending: ?V = null;
 // @jex-zls:end
 pub const ShapeTable = struct {
     const defineStrIC = DefineIC.defineStr;
-    const dict_shape: u32 = 0;
-    const empty_obj_shape: u32 = 1;
+    pub const dict_shape: u32 = 0;
+    pub const empty_obj_shape: u32 = 1;
     const max_shapes: u32 = 8192;
     const max_dense_props: usize = 64;
 
@@ -106,7 +106,7 @@ pub const ShapeTable = struct {
         return child;
     }
 
-    inline fn isUnsafeSpecialKey(key: []const u8) bool {
+    pub inline fn isUnsafeSpecialKey(key: []const u8) bool {
         if (key.len == 0 or key[0] != 0) return false;
         if (key.len >= 3 and (key[1] == 'g' or key[1] == 's') and key[2] == ':') return true;
         if (key.len >= 4 and key[1] == 's' and (key[2] == 'g' or key[2] == 's') and key[3] == ':') {
@@ -151,7 +151,7 @@ pub const ShapeTable = struct {
         return null;
     }
 
-    fn transition(parent: u32, key: []const u8) u32 {
+    pub fn transition(parent: u32, key: []const u8) u32 {
         if (parent == dict_shape or key.len == 0 or key.len > 65535 or isUnsafeSpecialKey(key)) {
             return dict_shape;
         }

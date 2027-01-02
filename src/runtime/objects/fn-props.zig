@@ -204,6 +204,9 @@ pub const CallableProps = struct {
         const gf = rehydrateOwner(g.*, base);
         defer gf.drop();
         if (gf.isCall()) return gf.asCall().callWithReceiver(base, &.{});
+        if (comptime feat.proxy) {
+            if (ProxyOps.isProxy(gf)) return ProxyOps.trapApply(gf, base, &.{});
+        }
         return .undef;
     }
 
