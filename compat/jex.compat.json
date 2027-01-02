@@ -37,11 +37,6 @@
     "depd": {
       "target": "./depd.ts",
       "notes": "Built-in depd shim replacing V8-specific Error.prepareStackTrace CallSite API"
-    },
-    "safe-buffer": {
-      "target": "node:buffer",
-      "exact": true,
-      "notes": "Zero-code redirect to native node:buffer avoiding legacy Node 0.12 SlowBuffer access"
     }
   }
 }

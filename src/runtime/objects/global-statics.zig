@@ -129,6 +129,17 @@ pub const GlobalStatics = struct {
         return V.makeCall(.{ .code = S.run, .arity = 1, .named = BASE_ID + id, .env = null });
     }
 
+    fn objHasOwnStatic(frame: Frame) V {
+        const key = Builtins.arg(frame.args, 0).read();
+        Builtins.release(frame.args);
+        return Objects.objectHasOwn(&.{ frame.receiver.read(), key });
+    }
+
+    fn objToStringStatic(frame: Frame) V {
+        Builtins.release(frame.args);
+        return str("function Object() { [native code] }");
+    }
+
     fn attachObject(p: *Collection) void {
         inline for (.{
             .{ "keys", .keys, 100 },
@@ -158,6 +169,14 @@ pub const GlobalStatics = struct {
         }) |e| CallableProps.appendRaw(p, str(e[0]), wrapFn(e[1], e[2], e[3]));
         if (comptime feat.symbol) {
             CallableProps.appendRaw(p, str("getOwnPropertySymbols"), wrapFn(SymbolRuntime.getOwnPropertySymbols, 1, 122));
+        }
+        inline for (.{
+            .{ "hasOwnProperty", objHasOwnStatic, 1, 123 },
+            .{ "propertyIsEnumerable", objHasOwnStatic, 1, 124 },
+            .{ "toString", objToStringStatic, 0, 125 },
+        }) |e| {
+            const fn_v = V.makeCall(.{ .code = e[1], .arity = e[2], .named = BASE_ID + e[3], .env = null });
+            CallableProps.appendRaw(p, str(e[0]), fn_v);
         }
     }
 

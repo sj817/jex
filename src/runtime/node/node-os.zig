@@ -146,7 +146,7 @@ pub const NodeOs = struct {
             const raw = ProcessBuiltin.envMap().get("COMPUTERNAME") orelse "localhost";
             return String.adopt(allocator.dupe(u8, raw) catch @panic("out of memory"));
         }
-        var buf: [256]u8 = undefined;
+        var buf: [std.posix.HOST_NAME_MAX]u8 = undefined;
         const raw = std.posix.gethostname(&buf) catch "localhost";
         return String.adopt(allocator.dupe(u8, raw) catch @panic("out of memory"));
     }

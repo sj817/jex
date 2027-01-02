@@ -23,17 +23,9 @@ function makeUniqueCtorFn(env: ScopeEnv, name: string): IR {
 export function materializeBuiltinCtor(env: ScopeEnv, site: Node, name: string): IR {
   if (name === 'Buffer') {
     const bufFns: IR[] = []
-    for (const m of [
-      'from',
-      'alloc',
-      'allocUnsafe',
-      'concat',
-      'isBuffer',
-      'isEncoding',
-      'byteLength',
-      'compare',
-      'of',
-    ]) {
+    for (const m of 'from alloc allocUnsafe allocUnsafeSlow concat isBuffer isEncoding byteLength compare of'.split(
+      ' ',
+    )) {
       env.state.objectMethods.add(m)
       bufFns.push(
         ['str', m],
@@ -241,11 +233,15 @@ export function lowerProcessMember(
     ) {
       return ['undefined']
     }
+
     if (prop === 'connected') {
       return ['builtin', 'process_connected']
     }
     if (prop === 'send') {
       return ['builtin', 'process_get_send']
+    }
+    if (prop === 'getBuiltinModule') {
+      return ['named', getBuiltinModuleDynId(env, n), 1]
     }
     if (prop === 'stdin' || prop === 'stdout' || prop === 'stderr') {
       return ['get', ['builtin', 'process_object'], ['str', prop]]
@@ -318,6 +314,40 @@ export function lowerProcessMember(
   return null
 }
 
+function getBuiltinModuleDynId(env: ScopeEnv, site: Node): number {
+  const key = 'process_get_builtin_module_dyn'
+  let id = env.state.builtinWrappers.get(key)
+  if (id === undefined) {
+    id = ++env.state.nextId
+    const stmts: IR[] = [['init', 0, ['parameter', 0]]]
+    for (const m of DYNAMIC_BUILTIN_MODULES) {
+      const mod = resolveBuiltinModule(m)
+      if (!mod) {
+        continue
+      }
+      stmts.push([
+        'if',
+        [
+          'lazy',
+          '||',
+          ['===', ['local', 0], ['str', m]],
+          ['===', ['local', 0], ['str', `node:${m}`]],
+        ],
+        ['return', materializeNamespace(env, site, mod)],
+      ])
+    }
+    stmts.push(['return', ['undefined']])
+    env.state.all[id] = [1, 1, stmts]
+    env.state.builtinWrappers.set(key, id)
+  }
+  return id
+}
+
+const DYNAMIC_BUILTIN_MODULES =
+  'crypto buffer util path path/posix path/win32 url os events fs querystring string_decoder'.split(
+    ' ',
+  )
+
 const procEvents = new Set([
   'on',
   'addListener',
@@ -355,15 +385,18 @@ export function lowerProcessCall(
     }
     if (name === 'getBuiltinModule') {
       const arg0 = n.arguments[0]
-      if (arg0?.type !== 'Literal' || typeof arg0.value !== 'string') {
-        env.unit.fail(n, 'process.getBuiltinModule requires a static module specifier string')
-      }
-      const mod = resolveBuiltinModule(arg0.value)
-      if (!mod) {
+      if (!arg0) {
         return ['undefined']
       }
-      return materializeNamespace(env, n, mod)
+      if (arg0.type === 'Literal' && typeof arg0.value === 'string') {
+        const mod = resolveBuiltinModule(arg0.value)
+        return mod ? materializeNamespace(env, n, mod) : ['undefined']
+      }
+      const id = getBuiltinModuleDynId(env, n)
+      const args = evalArgs()
+      return args.length ? ['call', id, args[0]] : ['undefined']
     }
+
     if (name === 'setUncaughtExceptionCaptureCallback') {
       if (env.state.noArc) {
         env.unit.fail(n, 'process uncaught capture requires ARC')
@@ -398,6 +431,7 @@ export function lowerProcessCall(
     ) {
       return ['builtin', `process_${name}`, ...evalArgs()]
     }
+
     if (name === 'send' || name === 'disconnect') {
       if (env.state.noArc) {
         env.unit.fail(n, `process.${name} requires ARC`)
@@ -412,6 +446,7 @@ export function lowerProcessCall(
       env.state.control = env.state.exceptions = true
       return ['builtin', `process_${name}`, ...evalArgs()]
     }
+
     if (name === 'binding') {
       env.state.control = env.state.exceptions = true
       return ['builtin', 'process_binding', ...evalArgs()]

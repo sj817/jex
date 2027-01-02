@@ -343,6 +343,16 @@ export function lowerBuiltinStaticFnValue(
     return wrapConsoleMethod(env, site, prop)
   }
 
+  if (env.builtin(obj, 'Symbol') && (prop === 'for' || prop === 'keyFor')) {
+    return wrapBuiltinFn(env, site, {
+      kind: 'builtin_fn',
+      op: `symbol_${prop}`,
+      arity: 1,
+      throws: prop === 'keyFor',
+      needsArc: true,
+      arcMsg: `Symbol.${prop} requires ARC`,
+    })
+  }
   if (env.builtin(obj, 'performance') && perfCalls.has(prop)) {
     return wrapPerfMethod(env, site, prop)
   }

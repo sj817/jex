@@ -233,6 +233,9 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     if (op === 'mod_dynamic_import') {
       f.async_rt = f.json = f.fs_core = f.url = true
     }
+    if (op === 'mod_createRequire' || op === 'mod_extensions' || op === 'mod_dynamic_import') {
+      f.napi = true
+    }
   } else {
     markUtilWebOp(f, op)
   }

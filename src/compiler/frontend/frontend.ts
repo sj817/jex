@@ -459,6 +459,7 @@ export function lower(
     hasAccessors: state.hasAccessors,
     globals: state.globals,
     modules: graph.units.length,
+    entryPath: entryFile,
     regexAotZig: emitRegexAotPayload(),
     classCapHints: getClassCapHints(),
     removed,

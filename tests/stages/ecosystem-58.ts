@@ -166,11 +166,16 @@ export function stage28Ecosystem58Tests({
   compare,
   checkCollections,
   rejectCall,
+  checkUncaught,
 }: RunnerHooks) {
   testRejects58()
   compare('examples/ecosystem-58.ts')
   checkCollections('tests/fixtures/ecosystem-58.ts', [], [[], ['long']], async (bin) => {
-    await rejectCall(bin, 'method-xray', /\(\.resolve on undef\)/)
+    await checkUncaught(
+      bin,
+      'method-xray',
+      /TypeError: Cannot read properties of null or undefined/,
+    )
   })
   checkCollections('tests/fixtures/ecosystem-58.ts', ['--strict-acyclic'], [[]], async (bin) => {
     await rejectCall(bin, 'array-cycle', /cyclic reference/)

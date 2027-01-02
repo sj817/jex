@@ -116,6 +116,10 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
     if (prop === 'prototype') {
       return ['builtin', 'proto_object']
     }
+    const fnVal = lowerBuiltinStaticFnValue(env, n, obj, prop)
+    if (fnVal) {
+      return fnVal
+    }
     env.unit.fail(n, `unsupported Symbol.${prop}`)
   }
 
