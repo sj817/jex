@@ -12,6 +12,7 @@ const NodeTty = _zls.NodeTty;
 const ProcessBuiltin = _zls.ProcessBuiltin;
 const ProxyOps = _zls.ProxyOps;
 const RtHelpers = _zls.RtHelpers;
+const SharedArrayBufferBuiltin = _zls.SharedArrayBufferBuiltin;
 const String = _zls.String;
 const TypedArrayObj = _zls.TypedArrayObj;
 const V = _zls.V;
@@ -433,9 +434,12 @@ pub const NodeUtilTypesExtra = struct {
             if (comptime feat.proxy) return ProxyOps.isProxy(v);
             return false;
         }
+        if (comptime eq(u8, name, "isSharedArrayBuffer")) {
+            if (comptime feat.binary) return SharedArrayBufferBuiltin.isSharedArrayBuffer(v);
+            return false;
+        }
         if (comptime eq(u8, name, "isArgumentsObject") or eq(u8, name, "isExternal") or
-            eq(u8, name, "isModuleNamespaceObject") or
-            eq(u8, name, "isSharedArrayBuffer"))
+            eq(u8, name, "isModuleNamespaceObject"))
         {
             return false;
         }

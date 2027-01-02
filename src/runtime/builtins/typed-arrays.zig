@@ -12,6 +12,7 @@ pub const ArrayBufferObj = struct {
     storage: *ByteStorage,
     detached: bool = false,
     resizable: bool = false,
+    is_shared: bool = false,
     max_byte_len: usize = 0,
 
     fn wrap(st: *ByteStorage) *ArrayBufferObj {
@@ -40,6 +41,7 @@ pub const ArrayBufferObj = struct {
         const ab = wrap(ByteStorage.adopt(copy));
         ab.detached = self.detached;
         ab.resizable = self.resizable;
+        ab.is_shared = self.is_shared;
         ab.max_byte_len = self.max_byte_len;
         return ab;
     }

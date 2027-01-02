@@ -5,6 +5,7 @@ const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
 const feat = _zls.feat;
+const AtomicsBuiltin = _zls.AtomicsBuiltin;
 const BinaryViews = _zls.BinaryViews;
 const BufferBuiltin = _zls.BufferBuiltin;
 const Builtins = _zls.Builtins;
@@ -24,6 +25,7 @@ const PromiseBuiltin = _zls.PromiseBuiltin;
 const RegexBuiltin = _zls.RegexBuiltin;
 const RegexEscape = _zls.RegexEscape;
 const SetExtra = _zls.SetExtra;
+const SharedArrayBufferBuiltin = _zls.SharedArrayBufferBuiltin;
 const String = _zls.String;
 const SymbolRuntime = _zls.SymbolRuntime;
 const V = _zls.V;
@@ -185,6 +187,27 @@ pub const GlobalThisOps = struct {
         return p;
     }
 
+    fn populateSabAndAtomics(col: *Collection) void {
+        const put = CallableProps.appendRaw;
+        _ = addCtor(col, "SharedArrayBuffer", wrapFn(SharedArrayBufferBuiltin.create, 1, 18), 0);
+        const at = Collection.make(false, &.{});
+        inline for (.{
+            .{ "load", AtomicsBuiltin.load, 2, 240 },
+            .{ "store", AtomicsBuiltin.store, 3, 241 },
+            .{ "add", AtomicsBuiltin.add, 3, 242 },
+            .{ "sub", AtomicsBuiltin.sub, 3, 243 },
+            .{ "and", AtomicsBuiltin.andOp, 3, 244 },
+            .{ "or", AtomicsBuiltin.orOp, 3, 245 },
+            .{ "xor", AtomicsBuiltin.xor, 3, 246 },
+            .{ "exchange", AtomicsBuiltin.exchange, 3, 247 },
+            .{ "compareExchange", AtomicsBuiltin.compareExchange, 4, 248 },
+            .{ "isLockFree", AtomicsBuiltin.isLockFree, 1, 249 },
+            .{ "wait", AtomicsBuiltin.wait, 4, 250 },
+            .{ "notify", AtomicsBuiltin.notify, 3, 251 },
+        }) |e| put(at.asCol(), str(e[0]), wrapFn(e[1], e[2], e[3]));
+        put(col, str("Atomics"), at);
+    }
+
     fn populate(col: *Collection) void {
         const put = CallableProps.appendRaw;
         const gfn: V = V.makeCall(.{ .code = getGlobal, .arity = 0, .named = 0, .env = null });
@@ -263,6 +286,7 @@ pub const GlobalThisOps = struct {
             put(ab_ctor, str("isView"), wrapFn(BinaryViews.isView, 1, 187));
             _ = addCtor(col, "DataView", wrapFn(BinaryViews.dataViewNew, 1, 15), 0);
             GlobalStatics.attachCommon(addCtor(col, "Buffer", wrapFn(BufferBuiltin.bufferFrom, 1, 16), 0), .buf);
+            populateSabAndAtomics(col);
         }
 
         if ((comptime feat.async_rt) and use_arc) {

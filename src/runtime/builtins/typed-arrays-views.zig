@@ -113,7 +113,9 @@ pub const BinaryViews = struct {
             const start = Builtins.position(Builtins.arg(args, 0), bytes.len, 0, true);
             const end = Builtins.position(Builtins.arg(args, 1), bytes.len, bytes.len, true);
             const copy = allocator.dupe(u8, bytes[@min(start, end)..end]) catch @panic("out of memory");
-            return Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(copy)));
+            const out_ab = ArrayBufferObj.wrap(ByteStorage.adopt(copy));
+            out_ab.is_shared = ab.is_shared;
+            return Collection.makeArrayBuffer(out_ab);
         }
 
         if (comptime eq(u8, name, "resize")) return ArrayBufferTransfer.resize(base, args);
