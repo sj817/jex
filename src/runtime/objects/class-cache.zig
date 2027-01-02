@@ -18,12 +18,10 @@ const globalSlot = _zls.globalSlot;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
 pub const ClassCache = struct {
-    const table = &Class.table;
     const Kind = Class.Kind;
     const invalidateProto = Class.invalidateProto;
     const find = Class.find;
     const bumpProtoEpoch = Class.bumpProtoEpoch;
-    const any_computed_accessor = &Class.any_computed_accessor;
     const ParentCall = struct { slot: usize, val: V };
     var parent_calls: std.ArrayList(ParentCall) = .empty;
 
@@ -62,9 +60,9 @@ pub const ClassCache = struct {
         const fn_v = Builtins.arg(args, 4);
         const cls = globalSlot(slot).asCol();
         if (!std.mem.eql(u8, kind, "method")) {
-            table[slot].has_accessors = true;
-            any_computed_accessor.* = true;
-            table[slot].method_const = false;
+            Class.table[slot].has_accessors = true;
+            Class.any_computed_accessor = true;
+            Class.table[slot].method_const = false;
             bumpProtoEpoch();
         } else if (!is_static) invalidateProto(slot);
         const dst = if (is_static) cls else CallableProps.ensureExpando(cls);
@@ -120,7 +118,7 @@ pub const ClassCache = struct {
         const gk = std.fmt.bufPrint(&sbuf, "\x00sg:{d}", .{sid}) catch unreachable;
         var pbuf: [40]u8 = undefined;
         const sk = std.fmt.bufPrint(&pbuf, "\x00ss:{d}", .{sid}) catch unreachable;
-        while (cursor) |id| : (cursor = table[id].parent) {
+        while (cursor) |id| : (cursor = Class.table[id].parent) {
             const cls = globalSlot(id).asCol();
             const src = if (self.is_class) cls else (cls.props orelse continue);
             if (src.lookupSymbol(sid)) |sl| return sl.read();
@@ -150,7 +148,7 @@ pub const ClassCache = struct {
         if (comptime globals.len == 0) return null;
         if (cid >= globals.len) return null;
         if (c.is_class) {
-            const pid = table[cid].parent orelse return null;
+            const pid = Class.table[cid].parent orelse return null;
             if (pid < globals.len and globals[pid] != null) {
                 return globals[pid].?.read();
             }
@@ -159,7 +157,7 @@ pub const ClassCache = struct {
 
         const cls_v = globals[cid] orelse return null;
         if (cls_v.asCol().props != null and cls_v.asCol().props.?.id == c.id) {
-            const pid = table[cid].parent orelse return null;
+            const pid = Class.table[cid].parent orelse return null;
             if (pid < globals.len and globals[pid] != null) {
                 return ensurePrototype(globals[pid].?.asCol());
             }
@@ -172,7 +170,7 @@ pub const ClassCache = struct {
     fn lookupDynProp(self: *Collection, name: []const u8, base: V) ?V {
         if (self.is_class) return null;
         var cursor = self.class_id;
-        while (cursor) |id| : (cursor = table[id].parent) {
+        while (cursor) |id| : (cursor = Class.table[id].parent) {
             const p = globalSlot(id).asCol().props orelse continue;
             if (p.lookup(name)) |sl| return sl.read();
             if (LangOps.lookupAccessor(p, "\x00g:", name)) |g| {
@@ -197,7 +195,7 @@ pub const ClassCache = struct {
         else
             .method;
         var cursor: ?usize = start;
-        while (cursor) |slot| : (cursor = table[slot].parent) {
+        while (cursor) |slot| : (cursor = Class.table[slot].parent) {
             if (find(slot, kind, name)) |m| {
                 return m.code(.{ .receiver = receiver, .args = args });
             }

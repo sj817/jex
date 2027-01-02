@@ -298,6 +298,11 @@ pub const CallableProps = struct {
         }
         var buf: [64]u8 = undefined;
         const name = Collection.property(key, &buf);
+        if (name.len >= 3 and name[0] == 0 and name[1] == 's' and name[2] == ':') {
+            if ((p.inline_bucket & ProtoSlackIC.PROTO_OBJ_BIT) != 0) {
+                ProtoSlackIC.markProtoSetter();
+            }
+        }
         if (p.lookup(name) == null) {
             if (LangOps.lookupAccessor(p, "\x00s:", name)) |s| {
                 const sf = rehydrateOwner(s.*, receiver);
@@ -378,10 +383,7 @@ pub const CallableProps = struct {
         defineOnProps(V.makeCol(self), p, self, key, value);
     }
 
-    fn construct(c: Callable, args: []const V) V {
-        const proto = ensurePrototype(c);
-        defer proto.drop();
-        const receiver = ProtoSlackIC.constructObj(c, proto);
+    fn finishConstruct(c: Callable, receiver: V, args: []const V) V {
         const ret = c.callWithReceiver(receiver, args);
         if (pending != null) {
             ret.drop();
@@ -398,6 +400,18 @@ pub const CallableProps = struct {
         ret.drop();
         ProtoSlackIC.recordCtorObj(c, receiver);
         return receiver;
+    }
+
+    fn construct(c: Callable, args: []const V) V {
+        if (c.env != null or c.named == 0) {
+            if (ProtoSlackIC.constructCached(c)) |receiver| {
+                return finishConstruct(c, receiver, args);
+            }
+        }
+        const proto = ensurePrototype(c);
+        defer proto.drop();
+        const receiver = ProtoSlackIC.constructObj(c, proto);
+        return finishConstruct(c, receiver, args);
     }
 
     const isInstanceOf = CallablePropsMeta.isInstanceOf;

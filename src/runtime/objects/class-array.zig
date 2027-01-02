@@ -17,13 +17,12 @@ const globalSlot = _zls.globalSlot;
 var pending: ?V = null;
 // @jex-zls:end
 pub const ClassArray = struct {
-    const table = &Class.table;
     const ensureEpoch = Class.ensureEpoch;
     const find = Class.find;
     const lookupDynProp = ClassCache.lookupDynProp;
     fn isArrayBase(start: usize) bool {
         ensureEpoch(start);
-        return table[start].is_array;
+        return Class.table[start].is_array;
     }
 
     fn initBuiltinArray(receiver: V, args: []const V) void {
@@ -49,7 +48,7 @@ pub const ClassArray = struct {
 
     fn getArrayClassProp(base: V, self: *Collection, name: []const u8) ?V {
         var next = self.class_id;
-        while (next) |id| : (next = table[id].parent) {
+        while (next) |id| : (next = Class.table[id].parent) {
             if (find(id, .getter, name)) |m| {
                 const guard = base.read();
                 defer guard.drop();
@@ -65,8 +64,8 @@ pub const ClassArray = struct {
 
     fn tryCallArrayMethod(name: []const u8, base: V, args: []const V) ?V {
         var cursor = base.asCol().class_id;
-        while (cursor) |slot| : (cursor = table[slot].parent) {
-            if (!table[slot].method_const) {
+        while (cursor) |slot| : (cursor = Class.table[slot].parent) {
+            if (!Class.table[slot].method_const) {
                 if (globalSlot(slot).asCol().props) |p| {
                     if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, base, args);
                 }

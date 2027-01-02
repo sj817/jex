@@ -90,6 +90,7 @@ pub const ShapeTableIcOps = struct {
     }
 
     inline fn noProtoSetter(c: *Collection, key: []const u8) bool {
+        if (!ProtoSlackIC.hasAnyProtoSetter()) return true;
         if (comptime @hasDecl(CallableProps, "hasProtoSetter")) {
             return !CallableProps.hasProtoSetter(c, key);
         }
@@ -125,9 +126,14 @@ pub const ShapeTableIcOps = struct {
             if (c.shape_id != dict_shape and dense_ok and !c.is_frozen) {
                 const s = c.shape_id;
                 const ep = StubCache.curEpoch();
+
+                const is_strict = comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic;
                 const safe_val = if (!value.isCall()) blk: {
                     if (!use_arc or !value.isCol()) break :blk true;
                     const vc = value.asCol();
+                    if (!is_strict and c.kind == .object and !c.has_weak and vc.id != c.id) {
+                        break :blk true;
+                    }
                     const empty_obj = vc.kind == .object and vc.data.prop_index == null;
                     const empty_arr = vc.kind == .array and vc.data.array_extra == null;
                     const empty_vc = vc.items.len == 0 and vc.props == null and (empty_obj or empty_arr);

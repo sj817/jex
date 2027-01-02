@@ -68,10 +68,6 @@ pub const CollectionBuilders = struct {
     const Kind = Collection.Kind;
     const create = Collection.create;
     const createWithCap = Collection.createWithCap;
-    const next_id = &Collection.next_id;
-    const created = &Collection.created;
-    const peak = &Collection.peak;
-    const destroyed = &Collection.destroyed;
     const Payload = Collection.Payload;
     fn ensurePairs(self: *Collection) void {
         if (!self.isDense()) return;
@@ -162,8 +158,8 @@ pub const CollectionBuilders = struct {
 
     fn appendSymbolSide(self: *Collection, key: V, value: V) void {
         const side = self.props orelse blk: {
-            next_id.* += 1;
-            const pr = create(.object, 0, next_id.*);
+            Collection.next_id += 1;
+            const pr = create(.object, 0, Collection.next_id);
             pr.setDense(false);
             pr.shape_id = 0;
             self.props = pr;
@@ -252,8 +248,9 @@ pub const CollectionBuilders = struct {
     }
 
     fn make(array: bool, items: []const V) V {
-        next_id.* += 1;
-        const self = create(if (array) .array else .object, items.len, next_id.*);
+        Collection.next_id += 1;
+        const kind: Kind = if (array) .array else .object;
+        const self = create(kind, items.len, Collection.next_id);
         if (items.len > 0) {
             @memcpy(self.items, items);
             self.markHasRefSlice(items);
@@ -263,8 +260,8 @@ pub const CollectionBuilders = struct {
     }
 
     fn makeTable(kind: Kind) V {
-        next_id.* += 1;
-        const self = create(kind, 0, next_id.*);
+        Collection.next_id += 1;
+        const self = create(kind, 0, Collection.next_id);
         const table = allocator.create(MapTable) catch @panic("out of memory");
         table.* = .{};
         self.data = .{ .table = table };
@@ -272,8 +269,8 @@ pub const CollectionBuilders = struct {
     }
 
     fn makeIterator(target: *Collection, mode: IterMode) V {
-        next_id.* += 1;
-        const self = create(.iterator, 0, next_id.*);
+        Collection.next_id += 1;
+        const self = create(.iterator, 0, Collection.next_id);
         const owned = target.read().asCol();
         if (owned.kind == .map or owned.kind == .set) owned.data.table.?.iterators += 1;
         const state = allocator.create(IterState) catch @panic("out of memory");
@@ -283,8 +280,8 @@ pub const CollectionBuilders = struct {
     }
 
     fn makeDate(ms: f64) V {
-        next_id.* += 1;
-        const self = create(.date, 0, next_id.*);
+        Collection.next_id += 1;
+        const self = create(.date, 0, Collection.next_id);
         self.data = .{ .time_ms = ms };
         return V.makeCol(self);
     }
@@ -294,8 +291,8 @@ pub const CollectionBuilders = struct {
     }
 
     fn makeRegexIterator(re: *RegexObject, input_v: V, start_pos: usize) V {
-        next_id.* += 1;
-        const self = create(.iterator, 0, next_id.*);
+        Collection.next_id += 1;
+        const self = create(.iterator, 0, Collection.next_id);
         const state = allocator.create(IterState) catch @panic("out of memory");
         state.* = .{
             .regex = re,
@@ -308,8 +305,8 @@ pub const CollectionBuilders = struct {
     }
 
     fn makePromise() V {
-        next_id.* += 1;
-        const self = create(.promise, 0, next_id.*);
+        Collection.next_id += 1;
+        const self = create(.promise, 0, Collection.next_id);
         const state = allocator.create(PromiseState) catch @panic("out of memory");
         state.* = .{};
         self.data = .{ .promise = state };
@@ -317,11 +314,16 @@ pub const CollectionBuilders = struct {
     }
 
     pub fn initEmbeddedAsyncFrame(af: *AsyncFrame) V {
-        next_id.* += 1;
-        af.shell = .{ .items = &.{}, .id = next_id.*, .data = .{ .async_frame = af }, .kind = .async_frame };
+        Collection.next_id += 1;
+        af.shell = .{
+            .items = &.{},
+            .id = Collection.next_id,
+            .data = .{ .async_frame = af },
+            .kind = .async_frame,
+        };
         if (report_memory) {
-            created.* += 1;
-            peak.* = @max(peak.*, created.* - destroyed.*);
+            Collection.created += 1;
+            Collection.peak = @max(Collection.peak, Collection.created - Collection.destroyed);
         }
         return V.makeCol(&af.shell);
     }
@@ -336,8 +338,8 @@ pub const CollectionBuilders = struct {
     }
 
     fn makePtr(comptime kind: Kind, comptime field: []const u8, ptr: anytype) V {
-        next_id.* += 1;
-        const self = create(kind, 0, next_id.*);
+        Collection.next_id += 1;
+        const self = create(kind, 0, Collection.next_id);
         self.data = @unionInit(Payload, field, ptr);
         return V.makeCol(self);
     }

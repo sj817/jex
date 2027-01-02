@@ -6,6 +6,7 @@ const use_arc = _zls.use_arc;
 const Callable = _zls.Callable;
 const CallableProps = _zls.CallableProps;
 const Collection = _zls.Collection;
+const CollectionPool = _zls.CollectionPool;
 const PropIndex = _zls.PropIndex;
 const ShapeTable = _zls.ShapeTable;
 const V = _zls.V;
@@ -13,7 +14,9 @@ const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
 pub const ProtoSlackIC = struct {
-    const max_shapes: usize = 8192;
+    const max_shapes: usize = 32768;
+    const ctor_slack_cap: usize = 1024;
+    const ctor_cache_sets: usize = 512;
     const max_key_len: usize = 32;
 
     const CtorSlack = struct {
@@ -21,6 +24,17 @@ pub const ProtoSlackIC = struct {
         env_id: u64 = 0,
         samples: u8 = 0,
         max_len: u8 = 8,
+        valid: bool = false,
+    };
+
+    const CtorEntry = struct {
+        code_addr: usize = 0,
+        env_id: u64 = 0,
+        proto: ?*Collection = null,
+        proto_id: u64 = 0,
+        proto_root: u32 = 0,
+        slack_cap: u8 = 8,
+        epoch: u32 = 0,
         valid: bool = false,
     };
 
@@ -38,10 +52,12 @@ pub const ProtoSlackIC = struct {
 
     pub const PROTO_OBJ_BIT: u8 = 0x40;
     var proto_lookup_epoch: u32 = 1;
+    var any_proto_setter: bool = false;
     var shape_root: [max_shapes]u32 = @splat(0);
     var proto_roots: [max_shapes]?*Collection = @splat(null);
     var proto_id_map: std.AutoHashMapUnmanaged(u64, u32) = .empty;
-    var ctor_slack: [256]CtorSlack = @splat(.{});
+    var ctor_slack: [ctor_slack_cap]CtorSlack = @splat(.{});
+    var ctor_cache: [ctor_cache_sets][2]CtorEntry = @splat(@splat(.{}));
     var proto_hits: [512]ProtoHit = @splat(.{});
 
     pub inline fn epoch() u32 {
@@ -55,6 +71,14 @@ pub const ProtoSlackIC = struct {
 
     pub inline fn bumpIfProtoObj(c: *const Collection) void {
         if ((c.inline_bucket & PROTO_OBJ_BIT) != 0) bumpProtoEpoch();
+    }
+
+    pub inline fn hasAnyProtoSetter() bool {
+        return any_proto_setter;
+    }
+
+    pub inline fn markProtoSetter() void {
+        any_proto_setter = true;
     }
 
     pub fn ensureProtoRoot(proto: *Collection) u32 {
@@ -103,7 +127,70 @@ pub const ProtoSlackIC = struct {
 
     inline fn ctorIdx(c: Callable) usize {
         const eid: u64 = if (c.env) |env| env.id else 0;
-        return ((@intFromPtr(c.code) *% 2654435761) ^ @as(usize, @truncate(eid *% 40503))) & 255;
+        const h = (@intFromPtr(c.code) *% 2654435761) ^ @as(usize, @truncate(eid *% 40503));
+        return h & (ctor_slack_cap - 1);
+    }
+
+    inline fn ctorCacheIdx(code_addr: usize, eid: u64) usize {
+        const h = (code_addr *% 2654435761) ^ @as(usize, @truncate(eid *% 40503));
+        return h & (ctor_cache_sets - 1);
+    }
+
+    inline fn bumpCreated() void {
+        Collection.created += 1;
+        Collection.peak = @max(Collection.peak, Collection.created - Collection.destroyed);
+    }
+
+    pub fn constructCached(c: Callable) ?V {
+        if (comptime !use_arc) return null;
+        if (c.env == null and c.named != 0) return null;
+        const code_addr = @intFromPtr(c.code);
+        const eid: u64 = if (c.env) |env| env.id else 0;
+        const ways = ctor_cache[ctorCacheIdx(code_addr, eid)];
+        inline for (ways) |e| {
+            if (e.valid and e.epoch == proto_lookup_epoch and
+                e.code_addr == code_addr and e.env_id == eid)
+            {
+                const p = e.proto orelse return null;
+                if (p.id != e.proto_id or e.proto_root == 0) return null;
+                const col = CollectionPool.allocCtorDense(e.slack_cap, true);
+                bumpCreated();
+                col.shape_id = e.proto_root;
+                return V.makeCol(col);
+            }
+        }
+        return null;
+    }
+
+    fn recordCtorCache(c: Callable, proto: *Collection, root: u32, cap: u8) void {
+        if (c.env == null and c.named != 0) return;
+        const code_addr = @intFromPtr(c.code);
+        const eid: u64 = if (c.env) |env| env.id else 0;
+        const ways = &ctor_cache[ctorCacheIdx(code_addr, eid)];
+        const ce = CtorEntry{
+            .code_addr = code_addr,
+            .env_id = eid,
+            .proto = proto,
+            .proto_id = proto.id,
+            .proto_root = root,
+            .slack_cap = cap,
+            .epoch = proto_lookup_epoch,
+            .valid = true,
+        };
+        if (ways[0].valid and ways[0].code_addr == code_addr and ways[0].env_id == eid) {
+            ways[0] = ce;
+            return;
+        }
+        if (ways[1].valid and ways[1].code_addr == code_addr and ways[1].env_id == eid) {
+            ways[1] = ce;
+            return;
+        }
+        if (!ways[0].valid or ways[0].epoch != proto_lookup_epoch) {
+            ways[0] = ce;
+            return;
+        }
+        ways[1] = ways[0];
+        ways[0] = ce;
     }
 
     inline fn hitIdx(first_proto_id: u64, kh: u32) usize {
@@ -116,15 +203,14 @@ pub const ProtoSlackIC = struct {
             if (root != 0) {
                 const eid: u64 = if (c.env) |env| env.id else 0;
                 const e = ctor_slack[ctorIdx(c)];
-                const cap: usize = if (e.valid and e.code == @intFromPtr(c.code) and e.env_id == eid)
-                    @min(@as(usize, e.max_len), 64)
+                const cap: u8 = if (e.valid and e.code == @intFromPtr(c.code) and e.env_id == eid)
+                    @min(e.max_len, 64)
                 else
                     8;
-                Collection.next_id += 1;
-                const col = Collection.createWithCap(.object, 0, cap, Collection.next_id);
+                recordCtorCache(c, proto.asCol(), root, cap);
+                const col = CollectionPool.allocCtorDense(cap, true);
+                bumpCreated();
                 col.shape_id = root;
-                col.setDense(true);
-                col.has_proto = true;
                 return V.makeCol(col);
             }
         }
@@ -149,7 +235,15 @@ pub const ProtoSlackIC = struct {
         }
         if (e.samples < 8) {
             e.samples += 1;
-            if (clamped > e.max_len) e.max_len = clamped;
+            if (clamped > e.max_len) {
+                e.max_len = clamped;
+                const ways = &ctor_cache[ctorCacheIdx(code_ptr, eid)];
+                for (ways) |*ce| {
+                    if (ce.valid and ce.code_addr == code_ptr and ce.env_id == eid) {
+                        ce.slack_cap = clamped;
+                    }
+                }
+            }
         }
     }
 
@@ -193,7 +287,9 @@ pub const ProtoSlackIC = struct {
         proto_id_map.deinit(allocator);
         proto_id_map = .empty;
         @memset(&ctor_slack, CtorSlack{});
+        @memset(&ctor_cache, @as([2]CtorEntry, @splat(.{})));
         @memset(&proto_hits, ProtoHit{});
         proto_lookup_epoch = 1;
+        any_proto_setter = false;
     }
 };

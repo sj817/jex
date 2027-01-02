@@ -19,7 +19,6 @@ const globalSlot = _zls.globalSlot;
 var pending: ?V = null;
 // @jex-zls:end
 pub const ClassInvoke = struct {
-    const table = &Class.table;
     const Kind = Class.Kind;
     const Method = Class.Method;
     const Target = Class.Target;
@@ -55,9 +54,9 @@ pub const ClassInvoke = struct {
             .static_method
         else
             .method;
-        var cursor = table[slot].parent;
-        while (cursor) |id| : (cursor = table[id].parent) {
-            if (!receiver.asCol().is_class and !table[id].method_const) {
+        var cursor = Class.table[slot].parent;
+        while (cursor) |id| : (cursor = Class.table[id].parent) {
+            if (!receiver.asCol().is_class and !Class.table[id].method_const) {
                 if (globalSlot(id).asCol().props) |p| {
                     if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, receiver, args);
                 }
@@ -79,10 +78,10 @@ pub const ClassInvoke = struct {
     }
 
     fn run(slot: usize, receiver: V, args: []const V) ?V {
-        const ctor = table[slot].ctor_code;
+        const ctor = Class.table[slot].ctor_code;
         // Explicit derived constructors run the field initializers after
         // their super call. Implicit constructors forward the original args.
-        if (table[slot].parent) |parent| {
+        if (Class.table[slot].parent) |parent| {
             if (ctor == null) {
                 const over = run(parent, receiver, args);
 
@@ -93,7 +92,7 @@ pub const ClassInvoke = struct {
                 fields(slot, over orelse receiver, .fields);
                 return over;
             }
-        } else if (table[slot].parent_is_call) {
+        } else if (Class.table[slot].parent_is_call) {
             if (ctor == null) {
                 ClassCache.callParentBase(slot, receiver, args);
 
@@ -101,7 +100,7 @@ pub const ClassInvoke = struct {
                 fields(slot, receiver, .fields);
                 return null;
             }
-        } else if (table[slot].builtin_error) |err_name| {
+        } else if (Class.table[slot].builtin_error) |err_name| {
             if (ctor == null) {
                 ContainerSet.initBuiltinBase(err_name, receiver, args);
 
@@ -132,8 +131,8 @@ pub const ClassInvoke = struct {
         else
             .method;
         var cursor: ?usize = start;
-        while (cursor) |slot| : (cursor = table[slot].parent) {
-            if (!receiver.asCol().is_class and !table[slot].method_const) {
+        while (cursor) |slot| : (cursor = Class.table[slot].parent) {
+            if (!receiver.asCol().is_class and !Class.table[slot].method_const) {
                 if (globalSlot(slot).asCol().props) |p| {
                     if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, receiver, args);
                 }
@@ -180,7 +179,7 @@ pub const ClassInvoke = struct {
                     return CallableProps.construct(target.base.asCall(), args);
                 }
                 const slot = idOf(target.base);
-                const cls = &table[slot];
+                const cls = &Class.table[slot];
                 const is_arr = if (cls.valid_epoch == Class.proto_epoch)
                     cls.is_array
                 else
@@ -227,11 +226,11 @@ pub const ClassInvoke = struct {
                 return receiver;
             },
             .base => {
-                if (table[target.slot].parent) |parent| {
+                if (Class.table[target.slot].parent) |parent| {
                     if (run(parent, target.base, args)) |ov| ov.drop();
-                } else if (table[target.slot].parent_is_call) {
+                } else if (Class.table[target.slot].parent_is_call) {
                     ClassCache.callParentBase(target.slot, target.base, args);
-                } else if (table[target.slot].builtin_error) |err_name| {
+                } else if (Class.table[target.slot].builtin_error) |err_name| {
                     ContainerSet.initBuiltinBase(err_name, target.base, args);
                 } else unreachable;
 
@@ -252,7 +251,7 @@ pub const ClassInvoke = struct {
         const expected = idOf(constructor);
         if (!value.isCol() or value.asCol().is_class) return boolean(false);
         var cursor = value.asCol().class_id;
-        while (cursor) |slot| : (cursor = table[slot].parent) {
+        while (cursor) |slot| : (cursor = Class.table[slot].parent) {
             if (slot == expected) return boolean(true);
         }
         return boolean(false);

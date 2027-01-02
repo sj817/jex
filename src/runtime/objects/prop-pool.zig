@@ -205,6 +205,49 @@ pub const CollectionPool = struct {
         return self;
     }
 
+    pub fn allocCtorDense(cap: u8, proto_flag: bool) *Collection {
+        const id = Collection.next_id + 1;
+        Collection.next_id = id;
+        const pool_specs = .{
+            .{ &pool8, 8, 3 },
+            .{ &pool16, 16, 4 },
+            .{ &pool32, 32, 5 },
+            .{ &pool64, 64, 6 },
+        };
+        inline for (pool_specs) |spec| {
+            if (cap <= spec[1]) {
+                const node = spec[0].pop();
+                node.col = .{
+                    .kind = .object,
+                    .id = id,
+                    .items = node.tail[0..0],
+                    .cap = spec[1],
+                    .inline_bucket = spec[2],
+                    .inline_attached = true,
+                    .has_proto = proto_flag,
+                    .data = .{ .prop_index = null },
+                };
+                node.col.setDense(true);
+                return &node.col;
+            }
+        }
+        const want_cap: usize = cap;
+        const self = allocator.create(Collection) catch @panic("out of memory");
+        const items = allocator.alloc(V, want_cap) catch @panic("out of memory");
+        self.* = .{
+            .kind = .object,
+            .id = id,
+            .items = items[0..0],
+            .cap = @intCast(want_cap),
+            .inline_bucket = 0,
+            .inline_attached = false,
+            .has_proto = proto_flag,
+            .data = .{ .prop_index = null },
+        };
+        self.setDense(true);
+        return self;
+    }
+
     pub const bucket_mask: u8 = 0x07;
 
     // Fast path for pure inline pool4..pool64 objects & arrays whose refs hit 0.
